@@ -126,8 +126,8 @@ async def run_admin_copilot_turn(
                 {
                     "type": "action_chips",
                     "chips": [
-                        {"label": "Show Remaining Hot Leads", "message": "Aaj ke kitne leads aaye?"},
-                        {"label": "Email Hot Leads", "message": "Hot leads ko mail kar do"},
+                        {"label": "Show Remaining Hot Leads", "message": "How many leads came in today?"},
+                        {"label": "Email Hot Leads", "message": "Send follow-up email to hot leads"},
                     ],
                 },
             ],
@@ -151,8 +151,8 @@ async def run_admin_copilot_turn(
                 {
                     "type": "action_chips",
                     "chips": [
-                        {"label": "Show Today's Leads", "message": "Aaj ke kitne leads aaye?"},
-                        {"label": "Pending Follow-Ups", "message": "Kounsa lead follow up ke liye hai?"},
+                        {"label": "Show Today's Leads", "message": "How many leads came in today?"},
+                        {"label": "Pending Follow-Ups", "message": "Which leads are pending follow-up?"},
                     ],
                 },
             ],
@@ -191,8 +191,8 @@ async def run_admin_copilot_turn(
                 {
                     "type": "action_chips",
                     "chips": [
-                        {"label": "Email Hot Leads", "message": "Hot leads ko mail kar do"},
-                        {"label": "Skip Cold Leads", "message": "Cold leads ko skip kar do"},
+                        {"label": "Email Hot Leads", "message": "Send follow-up email to hot leads"},
+                        {"label": "Skip Cold Leads", "message": "Skip all cold leads"},
                     ],
                 },
             ],
@@ -245,10 +245,10 @@ async def run_admin_copilot_turn(
             {
                 "type": "action_chips",
                 "chips": [
-                    {"label": "Pending Follow-Ups", "message": "Kounsa lead follow up ke liye hai?"},
-                    {"label": "Email Hot Leads", "message": "Hot leads ko mail kar do"},
-                    {"label": "Skip Cold Leads", "message": "Cold leads ko skip kar do"},
-                    {"label": "Show Specialist Agents", "message": "Har agent ka task dikhao"},
+                    {"label": "Pending Follow-Ups", "message": "Which leads are pending follow-up?"},
+                    {"label": "Email Hot Leads", "message": "Send follow-up email to hot leads"},
+                    {"label": "Skip Cold Leads", "message": "Skip all cold leads"},
+                    {"label": "Show Specialist Agents", "message": "Show tasks for every agent"},
                 ],
             },
         ],

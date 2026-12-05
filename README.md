@@ -9,7 +9,7 @@ Designed so a single control plane powers completely isolated AI assistants acro
 ## Live Platform Screenshots
 
 ### 1. Admin AI Copilot (`Ask Puruva AI`) & Live Dashboard
-Admins can query live workspace data in natural language (*"Aaj ke kitne leads aaye?"*, *"Hot leads ko mail kar do"*, *"Cold leads ko skip kar do"*) and receive live **KPI cards, SVG bar charts, data tables, and one-click action chips**.
+Admins can query live workspace data in natural language (*"How many leads came in today?"*, *"Send follow-up email to hot leads"*, *"Skip all cold leads"*) and receive live **KPI cards, SVG bar charts, data tables, and one-click action chips**.
 ![Admin AI Copilot](docs/screenshots/admin-copilot.png)
 
 ### 2. Rich Generative UI & Infinite Scroll Chat (`Puruva AI`)
@@ -97,11 +97,11 @@ Every tenant can spin up connected specialist agents (**+ 3 Specialist Agents Pa
 
 | Admin Prompt | What the AI Executes | Output Returned in Chat |
 | --- | --- | --- |
-| *"Aaj ke kitne leads aaye?"* | Queries live `lead_records` for today + total | **KPI Row + Lead Score Bar Chart + Recent Leads Table** |
-| *"Kounsa lead follow up ke liye hai?"* | Filters pending `follow_up_at` / qualified leads | **Pending Follow-Ups Table + Quick Action Chips** |
-| *"Hot leads ko mail kar do"* | Dispatches real emails via `mailer`, logs `AuditLog`, marks `contacted` | **Confirmation KPI + Emailed Leads Table** |
-| *"Cold leads ko skip kar do"* | Updates cold leads to `status = 'skipped'` + logs `AuditLog` | **Skipped Leads Table + Next Action Chips** |
-| *"Har agent ka task dikhao"* | Lists all connected specialist agents & their task scopes | **Connected Agents Table** |
+| *"How many leads came in today?"* | Queries live `lead_records` for today + total | **KPI Row + Lead Score Bar Chart + Recent Leads Table** |
+| *"Which leads are pending follow-up?"* | Filters pending `follow_up_at` / qualified leads | **Pending Follow-Ups Table + Quick Action Chips** |
+| *"Send follow-up email to hot leads"* | Dispatches real emails via `mailer`, logs `AuditLog`, marks `contacted` | **Confirmation KPI + Emailed Leads Table** |
+| *"Skip all cold leads"* | Updates cold leads to `status = 'skipped'` + logs `AuditLog` | **Skipped Leads Table + Next Action Chips** |
+| *"Show tasks for every agent"* | Lists all connected specialist agents & their task scopes | **Connected Agents Table** |
 
 ---
 

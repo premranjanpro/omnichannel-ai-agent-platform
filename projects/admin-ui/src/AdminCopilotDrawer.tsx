@@ -9,11 +9,11 @@ interface CopilotMessage {
 }
 
 const QUICK_PROMPTS = [
-  "Aaj ke kitne leads aaye?",
-  "Kounsa lead follow up ke liye hai?",
-  "Hot leads ko mail kar do",
-  "Cold leads ko skip kar do",
-  "Har agent ka task dikhao",
+  "How many leads came in today?",
+  "Which leads are pending follow-up?",
+  "Send follow-up email to hot leads",
+  "Skip all cold leads",
+  "Show tasks for every agent",
 ];
 
 export default function AdminCopilotDrawer({
