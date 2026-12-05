@@ -590,3 +590,13 @@ async def receive_whatsapp_webhook(
                 processed += 1
 
     return {"status": "ok", "processed_messages": processed, "deduplicated": deduplicated}
+
+
+_WA_STATUS_ORDER = {"queued": 0, "sent": 1, "delivered": 2, "read": 3, "failed": 4}
+
+
+def should_apply_wa_status_transition(current_status: str | None, next_status: str) -> bool:
+    """Prevent out-of-order WhatsApp delivery callbacks from regressing status (e.g. read -> sent)."""
+    cur_rank = _WA_STATUS_ORDER.get((current_status or "queued").lower(), 0)
+    next_rank = _WA_STATUS_ORDER.get((next_status or "").lower(), 0)
+    return next_rank >= cur_rank

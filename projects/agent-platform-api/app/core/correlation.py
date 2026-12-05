@@ -26,3 +26,19 @@ def ensure_correlation_id(incoming: str | None = None) -> str:
         cid = f"cid_{uuid4().hex[:16]}"
         _correlation_id_var.set(cid)
     return cid
+
+
+def log_structured_error(component: str, error: Exception | str, **context: object) -> dict[str, object]:
+    """Emit structured JSON error log entry with active correlation ID."""
+    import json
+    import logging
+
+    payload: dict[str, object] = {
+        "level": "ERROR",
+        "component": component,
+        "correlation_id": get_correlation_id(),
+        "error": str(error),
+        **context,
+    }
+    logging.getLogger("agentos").error(json.dumps(payload, default=str))
+    return payload

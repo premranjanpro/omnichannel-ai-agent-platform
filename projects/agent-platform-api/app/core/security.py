@@ -55,3 +55,39 @@ def decode_access_token(token: str) -> dict[str, Any]:
     """Decode and validate a JWT access token."""
     settings = get_settings()
     return jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
+
+
+_REVOKED_TOKENS_MEM: set[str] = set()
+
+
+def revoke_access_token(token: str, *, ttl_seconds: int = 86400) -> str:
+    """Revoke a JWT access token in Redis (with in-memory fallback) until expiry."""
+    import hashlib
+    from app.core.redis_client import get_sync_redis
+
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
+    _REVOKED_TOKENS_MEM.add(digest)
+    r = get_sync_redis()
+    if r is not None:
+        try:
+            r.set(f"agentos:revoked_jwt:{digest}", "1", ex=ttl_seconds)
+        except Exception:
+            pass
+    return digest
+
+
+def is_access_token_revoked(token: str) -> bool:
+    """Check whether a JWT access token has been revoked."""
+    import hashlib
+    from app.core.redis_client import get_sync_redis
+
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
+    if digest in _REVOKED_TOKENS_MEM:
+        return True
+    r = get_sync_redis()
+    if r is not None:
+        try:
+            return bool(r.exists(f"agentos:revoked_jwt:{digest}"))
+        except Exception:
+            return False
+    return False

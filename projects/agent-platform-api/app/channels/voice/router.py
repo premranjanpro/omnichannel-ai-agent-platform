@@ -578,3 +578,22 @@ async def warm_transfer_voice_call(
         "transferred_to": body.target_sip_or_phone,
         **transfer_res,
     }
+
+
+async def handle_voice_transfer_failure(
+    db: AsyncSession,
+    call: VoiceCall,
+    *,
+    reason: str = "Human transfer unavailable",
+) -> VoiceCall:
+    """Return a transferred voice call back to active AI handling when human transfer fails."""
+    if call.status in {"completed", "failed"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot recover transfer on terminal voice call '{call.status}'",
+        )
+    call.status = "active"
+    call.ended_at = None
+    call.transcript_summary = f"{call.transcript_summary}\n[Transfer Failed - Returned to AI]: {reason}".strip()
+    await db.commit()
+    return call

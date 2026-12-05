@@ -159,3 +159,65 @@ async def enforce_tenant_budget_quota(db: AsyncSession, *, tenant_id: UUID) -> N
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
             detail=f"Tenant monthly token quota exceeded ({used_tokens}/{quota.monthly_token_limit})",
         )
+
+
+def evaluate_subscription_state(
+    *,
+    status: str,
+    trial_ends_at: datetime | None = None,
+    grace_ends_at: datetime | None = None,
+    now: datetime | None = None,
+) -> str:
+    """Evaluate deterministic SaaS subscription lifecycle state: trial, active, grace, suspended, or cancelled."""
+    cur = now or datetime.now(UTC)
+    st = (status or "trial").strip().lower()
+    if st in {"cancelled", "suspended", "active"}:
+        return st
+    if st == "trial":
+        if trial_ends_at is not None:
+            t_end = trial_ends_at if trial_ends_at.tzinfo is not None else trial_ends_at.replace(tzinfo=UTC)
+            if cur > t_end:
+                return "grace"
+        return "trial"
+    if st == "grace":
+        if grace_ends_at is not None:
+            g_end = grace_ends_at if grace_ends_at.tzinfo is not None else grace_ends_at.replace(tzinfo=UTC)
+            if cur > g_end:
+                return "suspended"
+        return "grace"
+    return st
+
+
+async def reconcile_provider_usage(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    provider_reported_tokens: int,
+    days: int = 30,
+) -> dict:
+    """Reconcile internal CostLedgerEntry token usage against external provider billing totals."""
+    since = datetime.now(UTC) - timedelta(days=days)
+    internal_tokens = int(
+        (
+            await db.execute(
+                select(
+                    func.coalesce(
+                        func.sum(CostLedgerEntry.input_tokens + CostLedgerEntry.output_tokens), 0
+                    )
+                ).where(
+                    CostLedgerEntry.tenant_id == tenant_id,
+                    CostLedgerEntry.created_at >= since,
+                )
+            )
+        ).scalar()
+        or 0
+    )
+    drift = provider_reported_tokens - internal_tokens
+    return {
+        "tenant_id": str(tenant_id),
+        "days": days,
+        "internal_tokens": internal_tokens,
+        "provider_reported_tokens": provider_reported_tokens,
+        "drift_tokens": drift,
+        "reconciled": abs(drift) == 0,
+    }

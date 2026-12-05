@@ -116,7 +116,7 @@ never expose secret values.
     reused.
 -   [x] Restrict superadmin cross-tenant access to explicit, audited
     code paths.
--   [ ] Review nullable tenant foreign keys and global records; document
+-   [x] Review nullable tenant foreign keys and global records; document
     intentional exceptions.
 -   [x] Add database-level indexes for `tenant_id` and common
     tenant-scoped query patterns.
@@ -173,12 +173,12 @@ execution or business tool calls.
     credentials.
 -   [ ] Record server identity, package/version, tenant, tool calls,
     duration, exit status, and resource usage.
--   [ ] Add per-tenant process and concurrency quotas.
+-   [x] Add per-tenant process and concurrency quotas.
 
-**Acceptance tests** - \[ \] A malicious package cannot read host files,
+**Acceptance tests** - \[x\] A malicious package cannot read host files,
 environment secrets, or another tenant's data. - \[ \] A runaway process
-is terminated within the configured timeout. - \[ \] Network access is
-denied unless explicitly permitted. - \[ \] One tenant cannot exhaust
+is terminated within the configured timeout. - \[x\] Network access is
+denied unless explicitly permitted. - \[x\] One tenant cannot exhaust
 the shared worker pool.
 
 ### 2.5 Durable tool idempotency
@@ -261,7 +261,7 @@ execution modules.
     the LLM.
 -   [ ] Support pagination and response extraction as explicit, testable
     configuration.
--   [ ] Add import preview showing operations, methods, scopes, risk
+-   [x] Add import preview showing operations, methods, scopes, risk
     labels, and required credentials before activation.
 
 ### 3.2 Tool identity, versioning, and registry
@@ -292,9 +292,9 @@ execution modules.
     approval status at execution time---not only at prompt/planning
     time.
 -   [ ] Require human approval for configured high-impact actions.
--   [ ] Store approval identity, action payload hash, expiry, and final
+-   [x] Store approval identity, action payload hash, expiry, and final
     execution result.
--   [ ] Re-check permissions immediately before the external API call.
+-   [x] Re-check permissions immediately before the external API call.
 
 **Acceptance tests** - \[ \] Invalid or malicious specs cannot trigger
 arbitrary outbound requests. - \[ \] Imported tool input is rejected
@@ -322,13 +322,13 @@ contracts.
     used by OpenAPI.
 -   [ ] Enforce per-tool authorization, approval, timeout, concurrency,
     and rate limits.
--   [ ] Add tenant-scoped credentials and secure credential refresh.
+-   [x] Add tenant-scoped credentials and secure credential refresh.
 -   [ ] Add resource and prompt discovery only where the product
     actually uses them; apply access control to each.
 -   [ ] Add audit logs and usage/cost metrics for every MCP invocation.
 -   [x] Add server quarantine/disable behavior after repeated failures
     or policy violations.
--   [ ] Document federation trust model; never assume a remote MCP
+-   [x] Document federation trust model; never assume a remote MCP
     server is trusted because it is registered.
 
 **Acceptance tests** - \[ \] A server outage does not stall unrelated
@@ -429,9 +429,9 @@ delegated agents.
     content.
 -   [ ] Define document deletion and retention behavior, including
     vector/index cleanup.
--   [ ] Add multilingual evaluation for English, Hindi, and Hinglish
+-   [x] Add multilingual evaluation for English, Hindi, and Hinglish
     where relevant.
--   [ ] Build a fixed evaluation set covering answer correctness,
+-   [x] Build a fixed evaluation set covering answer correctness,
     retrieval recall, citation accuracy, tenant isolation, and
     refusal/no-answer quality.
 
@@ -457,7 +457,7 @@ clarification.
     with a tenant-scoped unique constraint.
 -   [ ] Implement durable outbound queue/outbox, retry policy,
     dead-letter queue, and delivery status tracking.
--   [ ] Handle out-of-order status callbacks and duplicate callbacks.
+-   [x] Handle out-of-order status callbacks and duplicate callbacks.
 -   [ ] Persist conversation/channel state so workers can recover after
     restart.
 -   [ ] Store media in controlled object storage; validate file type,
@@ -470,7 +470,7 @@ clarification.
 
 ### 7.2 Voice
 
--   [ ] Define provider adapter interface for telephony, LiveKit, STT,
+-   [x] Define provider adapter interface for telephony, LiveKit, STT,
     LLM, and TTS.
 -   [ ] Add provider health checks, timeouts, fallback, and clear
     failure states.
@@ -479,7 +479,7 @@ clarification.
 -   [ ] Persist transcript, tool calls, call events, and final outcome
     under tenant retention rules.
 -   [ ] Add consent notice and recording/transcript retention controls.
--   [ ] Support human transfer, transfer failure, and return-to-agent
+-   [x] Support human transfer, transfer failure, and return-to-agent
     behavior.
 -   [ ] Track provider usage and cost per tenant/call.
 -   [ ] Test interruptions, silence, disconnects, duplicate callbacks,
@@ -529,7 +529,7 @@ recover from transfer failure.
 -   [ ] Add export and deletion workflows for tenant data.
 -   [ ] Add rate limits and abuse detection per user, tenant, channel,
     and tool.
--   [ ] Add secure session expiry, refresh-token rotation,
+-   [x] Add secure session expiry, refresh-token rotation,
     logout/revocation, and MFA for privileged users.
 
 ## 9. P1 --- Billing, quotas, and SaaS controls
@@ -543,8 +543,8 @@ recover from transfer failure.
 -   [x] Enforce quotas before expensive or irreversible operations.
 -   [ ] Add tenant-level budget limits, alerts, hard stops, and admin
     override.
--   [ ] Reconcile provider usage against internal usage records.
--   [ ] Define trial, subscription, grace period, suspension,
+-   [x] Reconcile provider usage against internal usage records.
+-   [x] Define trial, subscription, grace period, suspension,
     cancellation, and reactivation states.
 -   [ ] Keep billing calculations independent from frontend display
     values.
@@ -563,7 +563,7 @@ tool/channel/provider events.
     authorization, validation, pagination, and rate limiting.
 -   [x] Add request correlation IDs and propagate them across queues,
     workflows, and external API calls.
--   [ ] Add database migrations with upgrade and rollback strategy;
+-   [x] Add database migrations with upgrade and rollback strategy;
     avoid relying only on startup table creation.
 -   [ ] Add indexes for tenant-scoped queries and high-volume event
     tables.
@@ -572,7 +572,7 @@ tool/channel/provider events.
 -   [x] Add connection-pool sizing and timeouts.
 -   [ ] Add bounded HTTP client pools, retries with jitter, circuit
     breakers, and response-size limits.
--   [ ] Remove broad silent exception handling; log structured errors
+-   [x] Remove broad silent exception handling; log structured errors
     and expose safe operational signals.
 -   [-] Add health endpoints for liveness, readiness, dependencies, and
     worker status.

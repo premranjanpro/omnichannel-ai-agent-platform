@@ -23,3 +23,15 @@
 - Sensitive tools (`requires_confirmation=True`) pause execution for explicit confirmation.
 - `restricted` tools are excluded from public discovery and blocked from AI execution.
 - `redact_sensitive()` masks `token`, `password`, `secret`, `api_key`, `authorization`, `otp`, and `cvv` in Run Replay and MCP logs.
+
+
+---
+
+## Nullable `tenant_id` & Intentional Global Record Exceptions
+
+| Table | `tenant_id` Nullability | Reason & RLS Policy Behavior |
+| :--- | :--- | :--- |
+| `users` | Not tenant-owned (linked via `tenant_memberships`) | Platform identity; `is_superadmin` users can access cross-tenant only through explicit `set_tenant_rls_context(..., is_superadmin=True)` |
+| `secret_vault_entries` | Nullable | `NULL` reserved for platform-wide LLM/SMTP defaults; tenant-scoped vault entries require `tenant_id = app.current_tenant_id` |
+| `ai_model_configs` | Nullable | `NULL` represents platform Fast/Deep baseline models shared across tenants; tenant-custom models are strictly tenant-scoped |
+| `audit_logs` & `api_request_logs` | Nullable | Platform-level auth/superadmin actions have `tenant_id = NULL`; tenant audit queries enforce strict `tenant_id` match |

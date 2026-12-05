@@ -16,6 +16,23 @@ MAX_STDIO_PER_TENANT = 2
 _TENANT_STDIO_ACTIVE: dict[str, int] = {}
 
 
+def acquire_stdio_slot(tenant_id: str) -> None:
+    """Enforce per-tenant concurrent STDIO process quota."""
+    cur = _TENANT_STDIO_ACTIVE.get(tenant_id, 0)
+    if cur >= MAX_STDIO_PER_TENANT:
+        raise ValueError(f"Tenant STDIO concurrency quota exceeded ({MAX_STDIO_PER_TENANT})")
+    _TENANT_STDIO_ACTIVE[tenant_id] = cur + 1
+
+
+def release_stdio_slot(tenant_id: str) -> None:
+    """Release a tenant STDIO concurrency slot."""
+    cur = _TENANT_STDIO_ACTIVE.get(tenant_id, 0)
+    if cur <= 1:
+        _TENANT_STDIO_ACTIVE.pop(tenant_id, None)
+    else:
+        _TENANT_STDIO_ACTIVE[tenant_id] = cur - 1
+
+
 def validate_stdio_command(command_str: str) -> tuple[str, list[str]]:
     """Validate and parse an allowlisted STDIO MCP command without shell execution."""
     if any(tok in command_str for tok in _DISALLOWED_SHELL_TOKENS):
@@ -244,3 +261,26 @@ async def render_mcp_prompt(
             for m in (res.messages or [])
         ]
         return {"prompt_name": prompt_name, "description": res.description or "", "messages": messages}
+
+
+async def refresh_mcp_oauth_token(
+    token_url: str,
+    *,
+    client_id: str,
+    client_secret: str,
+    refresh_token: str,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> dict[str, Any]:
+    """Refresh an expired tenant MCP OAuth2 access token using refresh_token grant."""
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=False, transport=transport) as client:
+        resp = await client.post(
+            token_url,
+            data={
+                "grant_type": "refresh_token",
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": refresh_token,
+            },
+        )
+        resp.raise_for_status()
+        return resp.json()

@@ -19,3 +19,13 @@
 - **Distinct Primitives**: Tools (`list_tools` / `call_tool`), Resources (`list_resources` / `read_resource`), and Prompts (`list_prompts` / `get_prompt`).
 - **Federation (`hub.py`)**: `get_federated_mcp_catalog` and `collect_agent_tools` merge tools across all active tenant MCP servers.
 - **Resilience**: After 3 consecutive failures, `circuit_state` flips to `open`, blocks further calls until `refresh_mcp_connection` succeeds, and logs a deduplicated `PlatformIncident(source="mcp_server")`.
+
+
+---
+
+## MCP Federation Trust Model
+
+1. **Zero Implicit Trust**: Registering a remote MCP server never grants it trust over platform policies, tool permissions, or other tenants' data.
+2. **Untrusted Output Boundary**: All MCP tool/resource/prompt outputs are treated strictly as untrusted data and redacted (`redact_value`) before persistence.
+3. **Transport Policy**: `streamable_http` is the primary production transport; `sse` is compatibility-only; `stdio` is disabled in production unless `mcp_stdio_sandbox_enabled=true` (isolated `--read-only --network=none --user=65534:65534` container with `MAX_STDIO_PER_TENANT=2` concurrency quota).
+4. **Quarantine & Circuit Breaker**: 3 consecutive failures open the circuit breaker (`open_circuit`); 5 consecutive failures automatically quarantine the server (`status="quarantined"`).

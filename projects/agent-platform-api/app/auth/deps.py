@@ -40,6 +40,13 @@ async def get_current_auth(
             detail="Missing authentication token",
         )
 
+    from app.core.security import is_access_token_revoked
+
+    if is_access_token_revoked(credentials.credentials):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication token has been revoked",
+        )
     try:
         payload = decode_access_token(credentials.credentials)
     except jwt.PyJWTError as exc:

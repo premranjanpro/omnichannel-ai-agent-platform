@@ -82,3 +82,32 @@ def evaluate_tool_policy(
         requires_confirmation=needs_confirm,
         category=category,
     )
+
+
+import hashlib
+import json
+from datetime import UTC, datetime
+
+
+def compute_approval_payload_hash(tool_name: str, arguments: dict) -> str:
+    """Deterministic SHA-256 hash of tool_name + arguments bound to a human approval."""
+    payload = json.dumps({"tool_name": tool_name, "arguments": arguments}, sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def verify_approval_gate(
+    *,
+    tool_name: str,
+    arguments: dict,
+    approved_payload_hash: str,
+    expires_at: datetime | None,
+) -> tuple[bool, str]:
+    """Verify approval payload integrity and expiry immediately before external API execution."""
+    if expires_at is not None:
+        exp = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=UTC)
+        if datetime.now(UTC) > exp:
+            return False, "Human approval has expired; request fresh approval"
+    current_hash = compute_approval_payload_hash(tool_name, arguments)
+    if current_hash != approved_payload_hash:
+        return False, "Approval payload hash mismatch; arguments changed after approval"
+    return True, "ok"

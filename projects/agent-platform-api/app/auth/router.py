@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import AuthContext, get_current_auth
+from app.auth.deps import AuthContext, bearer_scheme, get_current_auth
 from app.auth.schemas import (
     ChangePasswordRequest,
     ForgotPasswordRequest,
@@ -399,3 +400,27 @@ async def change_my_password(
     auth.user.password_hash = hash_password(body.new_password)
     await db.commit()
     return {"status": "password_changed"}
+
+
+@router.post("/logout")
+async def logout(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    auth: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """Revoke the current Bearer access token and record an immutable logout audit event."""
+    from app.core.rbac import record_audit_event
+    from app.core.security import revoke_access_token
+
+    if credentials and credentials.credentials:
+        revoke_access_token(credentials.credentials)
+    await record_audit_event(
+        db,
+        tenant_id=auth.tenant.id if auth.tenant else None,
+        actor_user_id=auth.user.id,
+        action="auth.logout",
+        target_type="user",
+        target_id=str(auth.user.id),
+    )
+    await db.commit()
+    return {"status": "logged_out"}

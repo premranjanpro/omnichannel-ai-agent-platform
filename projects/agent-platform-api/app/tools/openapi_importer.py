@@ -534,3 +534,24 @@ def diff_openapi_tools(
         "breaking_changes": breaking_changes,
         "has_breaking_changes": bool(breaking_changes),
     }
+
+
+def preview_openapi_import(spec: dict[str, Any]) -> dict[str, Any]:
+    """Return an import preview (operations, methods, risk labels, auth schemes) before persistence."""
+    parsed_tools = parse_openapi_spec(spec)
+    security_schemes = list(((spec.get("components") or {}).get("securitySchemes") or spec.get("securityDefinitions") or {}).keys())
+    return {
+        "total_operations": len(parsed_tools),
+        "security_schemes": security_schemes,
+        "operations": [
+            {
+                "name": t.name,
+                "method": t.http_method,
+                "path": t.path,
+                "risk_level": t.risk_level,
+                "requires_confirmation": t.requires_confirmation,
+                "parameter_count": len((t.parameters_schema or {}).get("properties") or {}),
+            }
+            for t in parsed_tools
+        ],
+    }
