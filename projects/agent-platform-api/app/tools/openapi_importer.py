@@ -12,6 +12,7 @@ class ParsedSecurityScheme:
     auth_type: str  # "api_key" | "bearer" | "basic" | "oauth2" | "none"
     header_name: str | None = None
     location: str = "header"  # "header" | "query"
+    token_url: str | None = None
 
 
 @dataclass
@@ -21,8 +22,9 @@ class ParsedOpenAPITool:
     http_method: str
     path: str
     parameters_schema: dict[str, Any]
-    risk_level: str  # "read" | "write" | "sensitive" | "restricted"
+    risk_level: str  # "read" | "write" | "write_confirm" | "sensitive" | "restricted"
     requires_confirmation: bool = False
+    content_type: str = "application/json"
     example_input: dict[str, Any] = field(default_factory=dict)
     example_output: dict[str, Any] = field(default_factory=dict)
 
@@ -65,6 +67,11 @@ def _sanitize_name(raw: str) -> str:
     return cleaned[:100] or "unnamed_tool"
 
 
+def _normalize_description(raw: str) -> str:
+    clean = re.sub(r"<[^>]+>", " ", raw or "")
+    return re.sub(r"\s+", " ", clean).strip()[:1000]
+
+
 def load_openapi_spec(raw: str | dict[str, Any]) -> dict[str, Any]:
     """Load an OpenAPI/Swagger spec from a dict, JSON string, or YAML string."""
     if isinstance(raw, dict):
@@ -84,33 +91,38 @@ def load_openapi_spec(raw: str | dict[str, Any]) -> dict[str, Any]:
     return loaded
 
 
-def _resolve_ref(spec: dict[str, Any], node: Any, seen: set[str] | None = None) -> Any:
-    """Resolve local $ref pointers and merge allOf schemas safely (cycle-guarded)."""
-    if not isinstance(node, dict):
+def _resolve_ref(
+    spec: dict[str, Any],
+    node: Any,
+    seen: set[str] | None = None,
+    depth: int = 0,
+) -> Any:
+    """Deeply resolve local $ref, allOf, oneOf, anyOf, arrays, and nested object properties."""
+    if depth > 8 or not isinstance(node, dict):
         return node
     seen = seen or set()
+
     if "$ref" in node and isinstance(node["$ref"], str):
         ref = node["$ref"]
         if ref in seen or not ref.startswith("#/"):
             return node
         seen = seen | {ref}
-        parts = ref[2:].split("/")
         target: Any = spec
-        for part in parts:
+        for part in ref[2:].split("/"):
             part_unescaped = part.replace("~1", "/").replace("~0", "~")
             if isinstance(target, dict) and part_unescaped in target:
                 target = target[part_unescaped]
             else:
                 target = {}
                 break
-        return _resolve_ref(spec, target, seen)
+        return _resolve_ref(spec, target, seen, depth + 1)
 
     if "allOf" in node and isinstance(node["allOf"], list):
         merged_props: dict[str, Any] = {}
         merged_req: list[str] = []
         merged_desc = node.get("description", "")
         for sub in node["allOf"]:
-            resolved_sub = _resolve_ref(spec, sub, seen)
+            resolved_sub = _resolve_ref(spec, sub, seen, depth + 1)
             if isinstance(resolved_sub, dict):
                 merged_props.update(resolved_sub.get("properties") or {})
                 for r in resolved_sub.get("required") or []:
@@ -120,18 +132,71 @@ def _resolve_ref(spec: dict[str, Any], node: Any, seen: set[str] | None = None) 
                     merged_desc = resolved_sub["description"]
         return {
             "type": "object",
-            "description": merged_desc,
+            "description": _normalize_description(str(merged_desc)),
             "properties": merged_props,
             "required": merged_req,
         }
-    return node
+
+    for composite_key in ("oneOf", "anyOf"):
+        if composite_key in node and isinstance(node[composite_key], list):
+            resolved_variants = [
+                _resolve_ref(spec, v, seen, depth + 1)
+                for v in node[composite_key]
+                if isinstance(v, dict)
+            ]
+            # Filter out OpenAPI 3.1 null variant when present
+            non_null = [v for v in resolved_variants if v.get("type") != "null"]
+            variants = non_null or resolved_variants
+            if len(variants) == 1:
+                return variants[0]
+            return {
+                **{k: v for k, v in node.items() if k != composite_key},
+                composite_key: variants,
+            }
+
+    out = dict(node)
+    if "properties" in out and isinstance(out["properties"], dict):
+        out["properties"] = {
+            k: _resolve_ref(spec, v, seen, depth + 1)
+            for k, v in out["properties"].items()
+        }
+    if "items" in out and isinstance(out["items"], dict):
+        out["items"] = _resolve_ref(spec, out["items"], seen, depth + 1)
+    return out
+
+
+def _normalize_prop_schema(prop_def: Any, location: str) -> dict[str, Any]:
+    if not isinstance(prop_def, dict):
+        return {"type": "string", "in": location}
+    entry: dict[str, Any] = {"in": location}
+    if "oneOf" in prop_def:
+        entry["oneOf"] = prop_def["oneOf"]
+    elif "anyOf" in prop_def:
+        entry["anyOf"] = prop_def["anyOf"]
+    else:
+        p_type = prop_def.get("type", "string")
+        if isinstance(p_type, list):
+            non_null = [t for t in p_type if t != "null"]
+            p_type = non_null[0] if non_null else "string"
+        entry["type"] = p_type
+    if prop_def.get("format"):
+        entry["format"] = prop_def["format"]
+    if prop_def.get("description"):
+        entry["description"] = _normalize_description(str(prop_def["description"]))
+    if prop_def.get("enum"):
+        entry["enum"] = prop_def["enum"]
+    if prop_def.get("items"):
+        entry["items"] = prop_def["items"]
+    if prop_def.get("properties"):
+        entry["properties"] = prop_def["properties"]
+        if prop_def.get("required"):
+            entry["required"] = prop_def["required"]
+    return entry
 
 
 def _extract_security_schemes(spec: dict[str, Any]) -> list[ParsedSecurityScheme]:
     schemes: list[ParsedSecurityScheme] = []
-    # OpenAPI 3.x
     raw_schemes = (spec.get("components") or {}).get("securitySchemes") or {}
-    # Swagger 2.0
     if not raw_schemes:
         raw_schemes = spec.get("securityDefinitions") or {}
 
@@ -168,12 +233,21 @@ def _extract_security_schemes(spec: dict[str, Any]) -> list[ParsedSecurityScheme
                 )
             )
         elif s_type == "oauth2":
+            flows = cfg.get("flows") or {}
+            flow_cfg = (
+                flows.get("clientCredentials")
+                or flows.get("authorizationCode")
+                or flows.get("password")
+                or {}
+            )
+            token_url = cfg.get("tokenUrl") or flow_cfg.get("tokenUrl")
             schemes.append(
                 ParsedSecurityScheme(
                     name=str(name),
                     auth_type="oauth2",
                     header_name="Authorization",
                     location="header",
+                    token_url=str(token_url) if token_url else None,
                 )
             )
     return schemes
@@ -195,14 +269,20 @@ def _extract_base_url(spec: dict[str, Any]) -> str | None:
 
 
 def _example_from_schema(spec: dict[str, Any], schema: Any, depth: int = 0) -> Any:
-    if depth > 3 or not isinstance(schema, dict):
+    if depth > 4 or not isinstance(schema, dict):
         return None
     schema = _resolve_ref(spec, schema)
     if not isinstance(schema, dict):
         return None
     if "example" in schema:
         return schema["example"]
+    if schema.get("oneOf"):
+        return _example_from_schema(spec, schema["oneOf"][0], depth + 1)
+    if schema.get("anyOf"):
+        return _example_from_schema(spec, schema["anyOf"][0], depth + 1)
     s_type = schema.get("type", "string")
+    if isinstance(s_type, list):
+        s_type = next((t for t in s_type if t != "null"), "string")
     if s_type == "object" or "properties" in schema:
         out: dict[str, Any] = {}
         for k, v in (schema.get("properties") or {}).items():
@@ -234,7 +314,7 @@ def _classify_risk(method: str, path: str, name: str, description: str) -> tuple
 
 
 def parse_openapi_bundle(raw_spec: str | dict[str, Any]) -> ParsedOpenAPISpec:
-    """Parse OpenAPI 3.0/3.1 or Swagger 2.0 (JSON or YAML) into full metadata + AI tools."""
+    """Parse OpenAPI 3.0/3.1 or Swagger 2.0 (JSON or YAML) with deep schema, header/cookie, and multipart support."""
     spec = load_openapi_spec(raw_spec)
     paths = spec.get("paths")
     if not isinstance(paths, dict) or not paths:
@@ -268,8 +348,8 @@ def parse_openapi_bundle(raw_spec: str | dict[str, Any]) -> ParsedOpenAPISpec:
                 suffix += 1
             seen_names.add(name)
 
-            summary = str(op.get("summary") or "").strip()
-            desc = str(op.get("description") or "").strip()
+            summary = _normalize_description(str(op.get("summary") or ""))
+            desc = _normalize_description(str(op.get("description") or ""))
             description = summary or desc or f"{method.upper()} {path}"
             if summary and desc and desc != summary:
                 description = f"{summary} — {desc[:300]}"
@@ -277,6 +357,7 @@ def parse_openapi_bundle(raw_spec: str | dict[str, Any]) -> ParsedOpenAPISpec:
             properties: dict[str, Any] = {}
             required: list[str] = []
             example_input: dict[str, Any] = {}
+            content_type = "application/json"
 
             op_params = op.get("parameters") if isinstance(op.get("parameters"), list) else []
             for raw_param in [*path_params, *op_params]:
@@ -284,81 +365,68 @@ def parse_openapi_bundle(raw_spec: str | dict[str, Any]) -> ParsedOpenAPISpec:
                 if not isinstance(param, dict) or not param.get("name"):
                     continue
                 p_name = str(param["name"])
-                p_in = str(param.get("in") or "query")
+                p_in = str(param.get("in") or "query").lower()
 
-                # Swagger 2.0 body parameter
                 if p_in == "body" and isinstance(param.get("schema"), dict):
                     body_schema = _resolve_ref(spec, param["schema"])
                     if isinstance(body_schema, dict):
                         for prop_name, prop_def in (body_schema.get("properties") or {}).items():
                             r_prop = _resolve_ref(spec, prop_def)
-                            p_obj: dict[str, Any] = {
-                                "type": r_prop.get("type", "string") if isinstance(r_prop, dict) else "string",
-                                "in": "body",
-                            }
-                            if isinstance(r_prop, dict):
-                                if r_prop.get("description"):
-                                    p_obj["description"] = r_prop["description"]
-                                if r_prop.get("enum"):
-                                    p_obj["enum"] = r_prop["enum"]
-                            properties[prop_name] = p_obj
+                            properties[prop_name] = _normalize_prop_schema(r_prop, "body")
                             example_input[prop_name] = _example_from_schema(spec, r_prop)
                         for req_field in body_schema.get("required") or []:
                             if req_field not in required:
                                 required.append(req_field)
                     continue
 
+                if p_in == "formdata":
+                    content_type = "multipart/form-data"
+                    p_schema = _resolve_ref(spec, param.get("schema") or {"type": param.get("type", "string")})
+                    properties[p_name] = _normalize_prop_schema(p_schema, "multipart")
+                    if param.get("required") and p_name not in required:
+                        required.append(p_name)
+                    continue
+
                 p_schema = _resolve_ref(spec, param.get("schema") or {"type": param.get("type", "string")})
-                if not isinstance(p_schema, dict):
-                    p_schema = {"type": "string"}
-                prop_entry: dict[str, Any] = {
-                    "type": p_schema.get("type", "string"),
-                    "in": p_in,
-                    "description": str(param.get("description") or p_schema.get("description") or ""),
-                }
-                if p_schema.get("enum"):
-                    prop_entry["enum"] = p_schema["enum"]
+                prop_entry = _normalize_prop_schema(p_schema, p_in)
+                if param.get("description") and not prop_entry.get("description"):
+                    prop_entry["description"] = _normalize_description(str(param["description"]))
                 properties[p_name] = prop_entry
-                if param.get("required"):
+                if param.get("required") or p_in == "path":
                     if p_name not in required:
                         required.append(p_name)
                 example_input[p_name] = param.get("example") or _example_from_schema(spec, p_schema)
 
-            # OpenAPI 3.x requestBody
             req_body = _resolve_ref(spec, op.get("requestBody"))
             if isinstance(req_body, dict):
                 content = req_body.get("content") or {}
-                app_json = (
-                    content.get("application/json")
-                    or content.get("application/*+json")
-                    or (next(iter(content.values())) if content else {})
-                    or {}
-                )
-                body_schema = _resolve_ref(spec, app_json.get("schema") or {})
+                if "multipart/form-data" in content and "application/json" not in content:
+                    content_type = "multipart/form-data"
+                    media_obj = content.get("multipart/form-data") or {}
+                    body_loc = "multipart"
+                else:
+                    media_obj = (
+                        content.get("application/json")
+                        or content.get("application/*+json")
+                        or (next(iter(content.values())) if content else {})
+                        or {}
+                    )
+                    body_loc = "body"
+                body_schema = _resolve_ref(spec, media_obj.get("schema") or {})
                 if isinstance(body_schema, dict):
                     for prop_name, prop_def in (body_schema.get("properties") or {}).items():
                         r_prop = _resolve_ref(spec, prop_def)
-                        p_obj = {
-                            "type": r_prop.get("type", "string") if isinstance(r_prop, dict) else "string",
-                            "in": "body",
-                        }
-                        if isinstance(r_prop, dict):
-                            if r_prop.get("description"):
-                                p_obj["description"] = r_prop["description"]
-                            if r_prop.get("enum"):
-                                p_obj["enum"] = r_prop["enum"]
-                        properties[prop_name] = p_obj
+                        properties[prop_name] = _normalize_prop_schema(r_prop, body_loc)
                         example_input[prop_name] = _example_from_schema(spec, r_prop)
                     for req_field in body_schema.get("required") or []:
                         if req_field not in required:
                             required.append(req_field)
 
-            # Extract response example (200 / 201)
             example_output: dict[str, Any] = {}
             responses = op.get("responses") or {}
             ok_resp = _resolve_ref(spec, responses.get("200") or responses.get("201") or {})
             if isinstance(ok_resp, dict):
-                resp_schema = ok_resp.get("schema")  # Swagger 2.0
+                resp_schema = ok_resp.get("schema")
                 if not resp_schema and isinstance(ok_resp.get("content"), dict):
                     json_resp = ok_resp["content"].get("application/json") or {}
                     resp_schema = json_resp.get("schema")
@@ -380,11 +448,13 @@ def parse_openapi_bundle(raw_spec: str | dict[str, Any]) -> ParsedOpenAPISpec:
                         "type": "object",
                         "properties": properties,
                         "required": required,
+                        "x_content_type": content_type,
                     },
                     risk_level=risk_level,
                     requires_confirmation=requires_confirmation,
                     example_input=example_input,
                     example_output=example_output,
+                    content_type=content_type,
                 )
             )
 

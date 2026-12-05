@@ -108,6 +108,12 @@ class ConnectionCredentialsRequest(BaseModel):
     token: str | None = None
     username: str | None = None
     password: str | None = None
+    token_url: str | None = Field(default=None, max_length=500)
+    client_id: str | None = None
+    client_secret: str | None = None
+    refresh_token: str | None = None
+    expires_in: int | None = None
+    scope: str | None = None
 
 
 class UpdateToolRequest(BaseModel):
@@ -632,6 +638,19 @@ async def configure_connection_credentials(
         secret_payload["username"] = body.username
     if body.password:
         secret_payload["password"] = body.password
+    if body.token_url:
+        secret_payload["token_url"] = body.token_url
+    if body.client_id:
+        secret_payload["client_id"] = body.client_id
+    if body.client_secret:
+        secret_payload["client_secret"] = body.client_secret
+    if body.refresh_token:
+        secret_payload["refresh_token"] = body.refresh_token
+    if body.scope:
+        secret_payload["scope"] = body.scope
+    if body.expires_in:
+        import time as _time
+        secret_payload["expires_at"] = str(int(_time.time()) + int(body.expires_in))
 
     if conn.vault_entry_id is not None:
         vault = await db.get(SecretVaultEntry, conn.vault_entry_id)

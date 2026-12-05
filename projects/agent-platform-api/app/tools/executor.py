@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.redaction import redact_summary, redact_text, redact_value
 from app.core.vault import decrypt_secret_dict
 from app.database.models import ApiConnection, ApiTool, SecretVaultEntry, ToolExecution
+from app.tools.oauth import get_valid_oauth2_token
 from app.tools.policy import requires_tool_confirmation
 from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
 
@@ -89,28 +90,42 @@ def _build_request_parts(
     path: str,
     parameters_schema: dict[str, Any],
     arguments: dict[str, Any],
-) -> tuple[str, dict[str, Any], dict[str, Any]]:
+) -> tuple[str, dict[str, Any], dict[str, str], dict[str, str], str, dict[str, Any]]:
     resolved_path = path
     query_params: dict[str, Any] = {}
-    json_body: dict[str, Any] = {}
+    header_params: dict[str, str] = {}
+    cookie_params: dict[str, str] = {}
+    body_payload: dict[str, Any] = {}
     props = parameters_schema.get("properties") or {}
+    content_type = str(parameters_schema.get("x_content_type") or "application/json")
+    body_mode = "multipart" if content_type == "multipart/form-data" else "json"
 
     for key, val in arguments.items():
         placeholder = f"{{{key}}}"
-        if placeholder in resolved_path:
+        loc = str((props.get(key) or {}).get("in") or "").lower()
+        if placeholder in resolved_path or loc == "path":
             resolved_path = resolved_path.replace(placeholder, quote(str(val), safe=""))
-        elif props.get(key, {}).get("in") == "query":
+        elif loc == "query":
             query_params[key] = val
+        elif loc == "header":
+            header_params[key] = str(val)
+        elif loc == "cookie":
+            cookie_params[key] = str(val)
+        elif loc == "multipart":
+            body_mode = "multipart"
+            body_payload[key] = val
         else:
-            json_body[key] = val
+            body_payload[key] = val
 
     full_url = f"{base_url.rstrip('/')}/{resolved_path.lstrip('/')}"
-    return full_url, query_params, json_body
+    return full_url, query_params, header_params, cookie_params, body_mode, body_payload
 
 
 async def _resolve_connection_auth(
     db: AsyncSession,
     connection: ApiConnection,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[dict[str, str], dict[str, Any]]:
     """Decrypt per-tenant credentials into outbound headers/query params without logging secrets."""
     headers: dict[str, str] = {}
@@ -124,7 +139,11 @@ async def _resolve_connection_auth(
 
     secrets = decrypt_secret_dict(vault.encrypted_blob)
     auth_type = (connection.auth_type or "none").lower()
-    if auth_type in {"bearer", "oauth2"}:
+    if auth_type == "oauth2":
+        token = await get_valid_oauth2_token(db, connection, vault, transport=transport)
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    elif auth_type == "bearer":
         token = secrets.get("token") or secrets.get("api_key") or ""
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -272,7 +291,7 @@ async def execute_api_tool(
             latency_ms=0,
         )
 
-    full_url, query_params, json_body = _build_request_parts(
+    full_url, query_params, header_params, cookie_params, body_mode, body_payload = _build_request_parts(
         connection.base_url, tool.path, tool.parameters_schema, arguments
     )
 
@@ -312,7 +331,9 @@ async def execute_api_tool(
             if time.monotonic() - cached_ts < _IDEMPOTENCY_TTL_SEC:
                 return cached_res
 
-    auth_headers, auth_query = await _resolve_connection_auth(db, connection)
+    auth_headers, auth_query = await _resolve_connection_auth(db, connection, transport=transport)
+    if header_params:
+        auth_headers = {**header_params, **auth_headers}
     if auth_query:
         query_params.update(auth_query)
     if computed_idem_key:
@@ -323,20 +344,39 @@ async def execute_api_tool(
     resp: httpx.Response | None = None
     max_attempts = 3
 
+    req_kwargs: dict[str, Any] = {
+        "method": tool.http_method,
+        "url": full_url,
+        "headers": auth_headers or None,
+        "params": query_params or None,
+    }
+    if tool.http_method.upper() != "GET" and body_payload:
+        if body_mode == "multipart":
+            files_part: dict[str, Any] = {}
+            data_part: dict[str, Any] = {}
+            props = (tool.parameters_schema or {}).get("properties") or {}
+            for k, v in body_payload.items():
+                if (props.get(k) or {}).get("format") == "binary":
+                    raw_b = v.encode("utf-8") if isinstance(v, str) else v
+                    files_part[k] = (f"{k}.bin", raw_b, "application/octet-stream")
+                else:
+                    data_part[k] = str(v)
+            if files_part:
+                req_kwargs["files"] = files_part
+            if data_part:
+                req_kwargs["data"] = data_part
+        else:
+            req_kwargs["json"] = body_payload
+
     for attempt in range(max_attempts):
         try:
             async with httpx.AsyncClient(
                 timeout=15.0,
                 follow_redirects=False,
+                cookies=cookie_params or None,
                 transport=transport,
             ) as client:
-                resp = await client.request(
-                    method=tool.http_method,
-                    url=full_url,
-                    headers=auth_headers or None,
-                    params=query_params or None,
-                    json=json_body if tool.http_method.upper() != "GET" and json_body else None,
-                )
+                resp = await client.request(**req_kwargs)
             if resp.status_code in _RETRYABLE_STATUSES and attempt < max_attempts - 1:
                 await asyncio.sleep(0.2 * (attempt + 1))
                 continue
