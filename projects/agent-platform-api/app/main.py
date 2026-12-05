@@ -23,8 +23,8 @@ from app.core.governance import extract_client_ip, mask_sensitive_payload
 from app.core.industry_seed import ensure_5_industry_tenants
 from app.core.security import decode_access_token
 from app.core.seed import ensure_demo_agent, ensure_superadmin
-from app.database.models import ApiRequestLog
-from app.database.session import AsyncSessionLocal, get_db
+from app.database.models import ApiRequestLog, Base
+from app.database.session import AsyncSessionLocal, engine, get_db
 from app.files.router import router as files_router
 from app.integrations.router import router as integrations_router
 from app.models_registry.router import router as models_router
@@ -43,6 +43,8 @@ from app.workflows.router import router as workflows_router
 async def lifespan(_app: FastAPI):
     """Best-effort superuser seed on startup when database is reachable."""
     try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
         async with AsyncSessionLocal() as session:
             try:
                 await session.execute(
