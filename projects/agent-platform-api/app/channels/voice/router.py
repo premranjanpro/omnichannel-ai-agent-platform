@@ -59,6 +59,7 @@ class CallEndRequest(BaseModel):
     duration_seconds: int = Field(default=0, ge=0)
     recording_url: str | None = Field(default=None, max_length=500)
     transcript_summary: str = Field(default="", max_length=16000)
+    consent_granted: bool = True
     status: str = Field(default="completed", pattern=r"^(completed|transferred|failed)$")
 
 
@@ -326,7 +327,8 @@ async def voice_call_end(
 
     call.status = body.status
     call.duration_seconds = body.duration_seconds
-    call.recording_url = body.recording_url
+    # Enforce voice recording consent policy: never persist recording_url when caller declined
+    call.recording_url = body.recording_url if body.consent_granted else None
     call.transcript_summary = body.transcript_summary
     call.ended_at = datetime.now(UTC)
     await db.commit()
