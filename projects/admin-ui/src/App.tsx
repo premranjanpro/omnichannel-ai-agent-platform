@@ -240,7 +240,7 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(false);
 
   useEffect(() => {
-    if (!token || !me) {
+    if (!token) {
       const authPath =
         authMode === 'signup'
           ? '/signup'
@@ -252,6 +252,10 @@ export default function App() {
       if (window.location.pathname !== authPath || window.location.search) {
         window.history.replaceState(null, '', authPath);
       }
+      return;
+    }
+    if (!me) {
+      // Wait for /api/v1/auth/me to resolve without overwriting the current URL on reload
       return;
     }
 
