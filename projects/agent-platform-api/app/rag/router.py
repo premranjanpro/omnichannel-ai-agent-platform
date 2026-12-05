@@ -36,6 +36,17 @@ class CreateKBRequest(BaseModel):
     audience_role: str = Field(default="all", max_length=64)
 
 
+class UpdateKBRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    audience_role: str = Field(default="all", max_length=64)
+
+
+class PasteTextRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=120)
+    content: str = Field(min_length=5, max_length=200000)
+
+
 class KBOut(BaseModel):
     id: UUID
     tenant_id: UUID
@@ -332,3 +343,185 @@ async def search_knowledge_base(
         )
         for h in hits
     ]
+
+
+@router.put("/knowledge-bases/{kb_id}", response_model=KBOut)
+async def update_knowledge_base(
+    kb_id: UUID,
+    body: UpdateKBRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> KBOut:
+    assert auth.tenant is not None
+    kb = (
+        await db.execute(
+            select(KnowledgeBase).where(
+                KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == auth.tenant.id
+            )
+        )
+    ).scalar_one_or_none()
+    if kb is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="KnowledgeBase not found")
+    kb.name = body.name.strip()
+    kb.description = body.description.strip()
+    kb.audience_role = body.audience_role.strip() or "all"
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="kb.updated",
+            target_type="knowledge_base",
+            target_id=str(kb.id),
+            details_json={"name": kb.name, "audience_role": kb.audience_role},
+        )
+    )
+    await db.commit()
+    await db.refresh(kb)
+    return KBOut(
+        id=kb.id,
+        tenant_id=kb.tenant_id,
+        name=kb.name,
+        description=kb.description,
+        embedding_provider=kb.embedding_provider,
+        embedding_model=kb.embedding_model,
+        embedding_dimensions=kb.embedding_dimensions,
+        audience_role=kb.audience_role,
+        created_at=kb.created_at,
+    )
+
+
+@router.delete("/knowledge-bases/{kb_id}")
+async def delete_knowledge_base(
+    kb_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    assert auth.tenant is not None
+    kb = (
+        await db.execute(
+            select(KnowledgeBase).where(
+                KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == auth.tenant.id
+            )
+        )
+    ).scalar_one_or_none()
+    if kb is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="KnowledgeBase not found")
+    await db.delete(kb)
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="kb.deleted",
+            target_type="knowledge_base",
+            target_id=str(kb_id),
+            details_json={"name": kb.name},
+        )
+    )
+    await db.commit()
+    return {"deleted": True, "id": str(kb_id)}
+
+
+@router.post("/knowledge-bases/{kb_id}/text", response_model=DocumentUploadResponse, status_code=status.HTTP_201_CREATED)
+async def paste_text_to_kb(
+    kb_id: UUID,
+    body: PasteTextRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentUploadResponse:
+    """Ingest pasted FAQ / policy / product text directly into a RAG Knowledge Group."""
+    assert auth.tenant is not None
+    kb = (
+        await db.execute(
+            select(KnowledgeBase).where(
+                KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == auth.tenant.id
+            )
+        )
+    ).scalar_one_or_none()
+    if kb is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="KnowledgeBase not found")
+
+    safe_title = "".join(c if c.isalnum() or c in "-_." else "_" for c in body.title.strip())[:80] or "snippet"
+    filename = safe_title if safe_title.endswith(".txt") else f"{safe_title}.txt"
+    doc = Document(
+        tenant_id=auth.tenant.id,
+        knowledge_base_id=kb.id,
+        filename=filename,
+        content_type="text/plain",
+        storage_path=f"paste://{auth.tenant.slug}/{filename}",
+        status="pending",
+    )
+    db.add(doc)
+    await db.flush()
+    job = IngestionJob(
+        tenant_id=auth.tenant.id,
+        knowledge_base_id=kb.id,
+        document_id=doc.id,
+        status="queued",
+    )
+    db.add(job)
+    await db.flush()
+    await run_ingestion_job(db, job_id=job.id, file_bytes=body.content.strip().encode("utf-8"))
+    await db.commit()
+    await db.refresh(doc)
+    await db.refresh(job)
+    return DocumentUploadResponse(
+        document_id=doc.id,
+        job_id=job.id,
+        filename=doc.filename,
+        status=job.status,
+        chunks_created=job.chunks_created,
+    )
+
+
+@router.get("/knowledge-bases/{kb_id}/documents/{doc_id}/chunks")
+async def get_document_chunks(
+    kb_id: UUID,
+    doc_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, object]]:
+    assert auth.tenant is not None
+    rows = (
+        await db.execute(
+            select(DocumentChunk)
+            .where(
+                DocumentChunk.knowledge_base_id == kb_id,
+                DocumentChunk.document_id == doc_id,
+                DocumentChunk.tenant_id == auth.tenant.id,
+            )
+            .order_by(DocumentChunk.chunk_index)
+        )
+    ).scalars().all()
+    return [
+        {
+            "id": str(c.id),
+            "chunk_index": c.chunk_index,
+            "page_number": c.page_number,
+            "content": c.content,
+        }
+        for c in rows
+    ]
+
+
+@router.delete("/knowledge-bases/{kb_id}/documents/{doc_id}")
+async def delete_document_from_kb(
+    kb_id: UUID,
+    doc_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    assert auth.tenant is not None
+    doc = (
+        await db.execute(
+            select(Document).where(
+                Document.id == doc_id,
+                Document.knowledge_base_id == kb_id,
+                Document.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    await db.delete(doc)
+    await db.commit()
+    return {"deleted": True, "id": str(doc_id)}

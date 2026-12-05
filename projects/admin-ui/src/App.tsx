@@ -10,6 +10,7 @@ import LiveInbox from './LiveInbox';
 import Modal from './Modal';
 import PaymentsPanel from './PaymentsPanel';
 import PluginsApisPanel from './PluginsApisPanel';
+import RagPanel, { RagKBItem } from './RagPanel';
 import ReportsPanel from './ReportsPanel';
 import SettingsPanel from './SettingsPanel';
 import { DefaultQuotaModal, TenantQuotaModal } from './SuperadminQuotaModal';
@@ -334,7 +335,7 @@ export default function App() {
   const [conversations, setConversations] = useState<ConvItem[]>([]);
 
   // RAG state
-  const [kbs, setKbs] = useState<KBItem[]>([]);
+  const [kbs, setKbs] = useState<RagKBItem[]>([]);
   const [newKbName, setNewKbName] = useState('');
   const [selectedKbId, setSelectedKbId] = useState('');
   const [uploadFile, setUploadFile] = useState<File | null>(null);
@@ -1727,99 +1728,16 @@ export default function App() {
       {tab === 'flows' && <FlowBuilder token={token} agentId={selectedAgentId} />}
 
       {tab === 'rag' && (
-        <div className="card" style={{ display: 'grid', gap: 16 }}>
-          <h3 style={{ marginTop: 0 }}>Role-Scoped RAG Knowledge Groups &amp; PDF Ingestion</h3>
-          <form onSubmit={createKb} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <input value={newKbName} onChange={(e) => setNewKbName(e.target.value)} placeholder="Knowledge Group Name (e.g. Driver Policies)" required style={{ flex: 1 }} />
-            <select value={kbRole} onChange={(e) => setKbRole(e.target.value)}>
-              <option value="all">Role: All Users</option>
-              <option value="customer">Role: customer</option>
-              <option value="driver">Role: driver</option>
-              <option value="vendor">Role: vendor</option>
-              <option value="corporate">Role: corporate</option>
-              {rolesList.filter((r) => !['customer', 'driver', 'vendor', 'corporate'].includes(r.role_key)).map((r) => (
-                <option key={r.id} value={r.role_key}>Role: {r.role_key}</option>
-              ))}
-            </select>
-            <button type="submit" className="btn-primary">Create RAG Group</button>
-          </form>
-          <form onSubmit={handleUploadDoc} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <select value={selectedKbId} onChange={(e) => setSelectedKbId(e.target.value)} style={{ padding: 8 }}>
-              {kbs.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
-            </select>
-            <input type="file" onChange={(e) => setUploadFile(e.target.files?.[0] || null)} />
-            <button type="submit">Upload &amp; Index</button>
-          </form>
-          <form onSubmit={handleRagSearch} style={{ display: 'flex', gap: 8 }}>
-            <input value={ragQuery} onChange={(e) => setRagQuery(e.target.value)} placeholder="Test RAG query..." style={{ padding: 8, flex: 1 }} />
-            <button type="submit">Search KB</button>
-          </form>
-          {ragHits && <pre style={{ background: '#f8fafc', padding: 12, borderRadius: 8 }}>{ragHits}</pre>}
-
-          <div style={{ marginTop: 4 }}>
-            <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>
-              Role-Scoped Knowledge Groups &amp; Indexed Documents ({kbs.length})
-            </div>
-            {kbs.length === 0 ? (
-              <div style={{ fontSize: 13, color: '#64748b', padding: 12, background: '#f8fafc', borderRadius: 8 }}>
-                No RAG groups yet for this tenant. Create a group above and upload a TXT/PDF/MD document.
-              </div>
-            ) : (
-              <div style={{ overflowX: 'auto' }}>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Knowledge Group</th>
-                      <th>User Role</th>
-                      <th>Indexed Documents &amp; Chunks</th>
-                      <th>Quick Test</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {kbs.map((k) => (
-                      <tr key={k.id}>
-                        <td>
-                          <div style={{ fontWeight: 600 }}>{k.name}</div>
-                          <div style={{ fontSize: 11, color: '#64748b' }}>{k.embedding_model}</div>
-                        </td>
-                        <td>
-                          <span className="badge" style={{ textTransform: 'capitalize' }}>
-                            {k.audience_role || 'all'}
-                          </span>
-                        </td>
-                        <td>
-                          {k.documents && k.documents.length > 0 ? (
-                            <div style={{ display: 'grid', gap: 4 }}>
-                              {k.documents.map((d) => (
-                                <div key={d.id} style={{ fontSize: 12 }}>
-                                  <code>{d.filename}</code>{' '}
-                                  <span style={{ color: '#64748b' }}>({d.chunks} chunks • {d.status})</span>
-                                </div>
-                              ))}
-                            </div>
-                          ) : (
-                            <span style={{ fontSize: 12, color: '#94a3b8' }}>No documents uploaded</span>
-                          )}
-                        </td>
-                        <td>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedKbId(k.id);
-                              setRagQuery(k.name.split(' ')[0] || 'policy');
-                            }}
-                          >
-                            Select &amp; Prefill
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
+        <RagPanel
+          token={token}
+          kbs={kbs}
+          rolesList={rolesList}
+          selectedAgentId={selectedAgentId}
+          onRefresh={async () => {
+            if (me) await refreshTenantData(token, me);
+          }}
+          onNotice={setNotice}
+        />
       )}
 
       {tab === 'plugins' && (
