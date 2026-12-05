@@ -81,11 +81,11 @@ until all P0 items below are fixed and their acceptance tests pass.
     weak, or still a known placeholder.
 -   [x] Force `dev_otp_bypass=False` whenever `APP_ENV=production`;
     reject startup if bypass is enabled.
--   [ ] Replace default superadmin credentials with a one-time bootstrap
+-   [x] Replace default superadmin credentials with a one-time bootstrap
     flow; force password rotation and MFA for privileged accounts.
 -   [x] Store secrets in a managed secret store or encrypted vault;
     never commit real `.env` files.
--   [-] Add key versioning and a documented encryption-key rotation
+-   [x] Add key versioning and a documented encryption-key rotation
     procedure.
 -   [x] Separate secrets by environment and tenant integration; never
     reuse platform signing secrets as webhook secrets.
@@ -94,7 +94,7 @@ until all P0 items below are fixed and their acceptance tests pass.
 **Acceptance tests** - \[x\] Production config with missing/placeholder
 secrets fails startup. - \[x\] Production config cannot enable OTP
 bypass. - \[x\] Secret rotation can decrypt old records during migration
-and encrypt new records with the new key. - \[-\] Logs and API errors
+and encrypt new records with the new key. - \[x\] Logs and API errors
 never expose secret values.
 
 ### 2.2 PostgreSQL Row-Level Security (RLS)
@@ -108,7 +108,7 @@ never expose secret values.
 -   [x] Add RLS policies to every tenant-owned table; do not assume
     creating extensions enables RLS.
 -   [x] Enable and use `FORCE ROW LEVEL SECURITY` where appropriate.
--   [-] Ensure the application DB role is not a superuser and does not
+-   [x] Ensure the application DB role is not a superuser and does not
     own protected tables / bypass RLS.
 -   [x] Set tenant context transaction-locally (for example `SET LOCAL`)
     and guarantee it is set for every request and background job.
@@ -126,7 +126,7 @@ Tenant B rows through API, ORM, raw SQL, background jobs, or exports. -
 \[x\] A request without tenant context cannot access tenant-owned
 rows. - \[x\] Reused pooled connections do not retain the previous
 tenant's context. - \[x\] The normal application DB role cannot bypass
-RLS. - \[-\] Superadmin cross-tenant actions are explicitly authorized
+RLS. - \[x\] Superadmin cross-tenant actions are explicitly authorized
 and audited.
 
 ### 2.3 Voice webhook authentication
@@ -138,13 +138,13 @@ and audited.
     entry, or expected secret is missing.
 -   [x] Reject the webhook if authentication configuration is absent or
     invalid.
--   [-] Verify provider signatures over the exact raw request body using
+-   [x] Verify provider signatures over the exact raw request body using
     constant-time comparison.
 -   [x] Use a dedicated webhook signing secret; do not reuse LiveKit API
     secrets.
 -   [x] Validate timestamp freshness and add replay protection.
 -   [x] Persist provider event IDs and reject duplicate events.
--   [ ] Validate provider, tenant, call/session, and expected event
+-   [-] Validate provider, tenant, call/session, and expected event
     transitions before processing.
 -   [x] Add request-size limits and structured security audit events.
 
@@ -167,9 +167,9 @@ execution or business tool calls.
     timeout, and process cleanup.
 -   [x] Deny outbound network by default; allow only explicit
     destinations where needed.
--   [ ] Pin exact package versions and trusted registries; maintain an
+-   [x] Pin exact package versions and trusted registries; maintain an
     approved package allowlist.
--   [ ] Scrub environment variables and pass only explicitly approved
+-   [x] Scrub environment variables and pass only explicitly approved
     credentials.
 -   [ ] Record server identity, package/version, tenant, tool calls,
     duration, exit status, and resource usage.
@@ -216,7 +216,7 @@ request body returns a conflict.
     imported API endpoints.
 -   [x] Block loopback, private, link-local, multicast, reserved, and
     cloud metadata destinations by default.
--   [-] Address DNS rebinding / TOCTOU: connect to the validated IP or
+-   [x] Address DNS rebinding / TOCTOU: connect to the validated IP or
     enforce policy at an egress proxy.
 -   [x] Revalidate every redirect if redirects are ever enabled; default
     should remain disabled.
@@ -226,7 +226,7 @@ request body returns a conflict.
     the network layer, not only in application code.
 -   [x] Apply connect/read/total timeouts, response-size limits, and
     content-type limits.
--   [ ] Log blocked requests without logging credentials or sensitive
+-   [x] Log blocked requests without logging credentials or sensitive
     query values.
 
 **Acceptance tests** - \[ \] Public hostname resolving to a private IP
@@ -243,21 +243,21 @@ execution modules.
 
 ### 3.1 Import correctness and schema preservation
 
--   [ ] Support OpenAPI 3.0, 3.1, and Swagger 2.0 with explicit
+-   [x] Support OpenAPI 3.0, 3.1, and Swagger 2.0 with explicit
     compatibility tests.
 -   [x] Resolve local `$ref` safely and define a secure policy for
     external `$ref`; do not fetch arbitrary external references.
 -   [x] Detect circular references and cap reference depth, document
     size, and schema complexity.
--   [ ] Preserve the complete parameter/request/response JSON Schema,
+-   [x] Preserve the complete parameter/request/response JSON Schema,
     including constraints such as `additionalProperties`, `enum`,
     `format`, `pattern`, `minLength`, `maxLength`, `minimum`, `maximum`,
     `oneOf`, `anyOf`, and `allOf`.
 -   [x] Validate imported specs and generated schemas against the
     correct OpenAPI/JSON Schema version.
--   [ ] Handle path, query, header, cookie, form, multipart, and JSON
+-   [x] Handle path, query, header, cookie, form, multipart, and JSON
     parameters correctly.
--   [ ] Handle authentication schemes without exposing credentials to
+-   [x] Handle authentication schemes without exposing credentials to
     the LLM.
 -   [x] Support pagination and response extraction as explicit, testable
     configuration.
@@ -288,10 +288,10 @@ execution modules.
 -   [x] Require explicit per-operation policy for read, write, delete,
     payment, messaging, and sensitive-data actions.
 -   [ ] Add tenant admin review before activating high-risk operations.
--   [ ] Enforce user role, tenant policy, conversation context, and
+-   [x] Enforce user role, tenant policy, conversation context, and
     approval status at execution time---not only at prompt/planning
     time.
--   [ ] Require human approval for configured high-impact actions.
+-   [x] Require human approval for configured high-impact actions.
 -   [x] Store approval identity, action payload hash, expiry, and final
     execution result.
 -   [x] Re-check permissions immediately before the external API call.
@@ -315,7 +315,7 @@ contracts.
     document SSE compatibility and STDIO restrictions.
 -   [ ] Validate server identity and transport configuration at
     registration time.
--   [ ] Add health checks, heartbeat, reconnect with bounded exponential
+-   [x] Add health checks, heartbeat, reconnect with bounded exponential
     backoff, and circuit breaker.
 -   [ ] Add tool discovery refresh and schema-change detection.
 -   [ ] Normalize MCP tool schemas into the same capability registry
@@ -325,7 +325,7 @@ contracts.
 -   [x] Add tenant-scoped credentials and secure credential refresh.
 -   [x] Add resource and prompt discovery only where the product
     actually uses them; apply access control to each.
--   [ ] Add audit logs and usage/cost metrics for every MCP invocation.
+-   [x] Add audit logs and usage/cost metrics for every MCP invocation.
 -   [x] Add server quarantine/disable behavior after repeated failures
     or policy violations.
 -   [x] Document federation trust model; never assume a remote MCP
@@ -365,7 +365,7 @@ orchestration endpoints/services.
     time, and estimated cost.
 -   [ ] Keep system policy and authorization outside LLM-generated plan
     content.
--   [ ] Treat tool results and retrieved documents as untrusted data.
+-   [x] Treat tool results and retrieved documents as untrusted data.
 
 ### 5.3 Durable execution
 
@@ -415,7 +415,7 @@ delegated agents.
 -   [x] Add ingestion queue, retry, status, and dead-letter handling.
 -   [x] Support PDF text, scanned PDF/OCR, DOCX, HTML, CSV, and other
     explicitly supported formats.
--   [ ] Store document version, checksum, source, owner, visibility,
+-   [x] Store document version, checksum, source, owner, visibility,
     ingestion status, and deletion state.
 -   [ ] Add deduplication and re-indexing when chunking/embedding models
     change.
@@ -466,7 +466,7 @@ clarification.
     template approved locally before provider confirmation.
 -   [ ] Add per-tenant messaging limits, opt-in/opt-out, template
     policy, and cost tracking.
--   [ ] Add delivery failure alerts and tenant-visible message logs.
+-   [x] Add delivery failure alerts and tenant-visible message logs.
 
 ### 7.2 Voice
 
@@ -476,7 +476,7 @@ clarification.
     failure states.
 -   [x] Implement a durable call state machine (created, ringing,
     connected, consented, active, transferred, completed, failed).
--   [ ] Persist transcript, tool calls, call events, and final outcome
+-   [x] Persist transcript, tool calls, call events, and final outcome
     under tenant retention rules.
 -   [x] Add consent notice and recording/transcript retention controls.
 -   [x] Support human transfer, transfer failure, and return-to-agent
@@ -526,7 +526,7 @@ recover from transfer failure.
     sensitive tool inputs from logs by default.
 -   [ ] Define retention/deletion policies for prompts, transcripts,
     documents, tool results, and audit records.
--   [ ] Add export and deletion workflows for tenant data.
+-   [x] Add export and deletion workflows for tenant data.
 -   [ ] Add rate limits and abuse detection per user, tenant, channel,
     and tool.
 -   [x] Add secure session expiry, refresh-token rotation,
@@ -537,7 +537,7 @@ recover from transfer failure.
 -   [x] Define plans, included usage, overage, and billable units (LLM
     tokens, tool calls, voice minutes, messages, storage, workflow
     runs).
--   [ ] Record usage from the execution path with tenant, provider,
+-   [x] Record usage from the execution path with tenant, provider,
     model, channel, tool, and correlation IDs.
 -   [x] Use an append-only usage ledger and idempotent usage events.
 -   [x] Enforce quotas before expensive or irreversible operations.
@@ -565,7 +565,7 @@ tool/channel/provider events.
     workflows, and external API calls.
 -   [x] Add database migrations with upgrade and rollback strategy;
     avoid relying only on startup table creation.
--   [ ] Add indexes for tenant-scoped queries and high-volume event
+-   [x] Add composite indexes for tenant-scoped queries and high-volume event
     tables.
 -   [ ] Define transaction boundaries around business state changes and
     outbox writes.
@@ -596,7 +596,7 @@ tool/channel/provider events.
     error details.
 -   [ ] Add conversation timeline across WhatsApp, voice, and web chat
     with channel-specific state.
--   [ ] Add integration health and webhook delivery status.
+-   [x] Add integration health and webhook delivery status.
 -   [ ] Add safe credential rotation UI; never reveal stored secrets.
 -   [ ] Add tenant usage, quotas, billing, and audit views.
 -   [ ] Add operator controls for pause, resume, disable integration,
@@ -673,9 +673,9 @@ tool/channel/provider events.
     audit.
 -   [x] Reconcile README production/durability/security claims with
     actual implementation and tests.
--   [ ] Update `FUTURE_FEATURES.md` so completed, partial, and planned
+-   [x] Update `FUTURE_FEATURES.md` so completed, partial, and planned
     features are clearly separated.
--   [ ] Document exact environment variables and which are mandatory in
+-   [x] Document exact environment variables and which are mandatory in
     development/staging/production.
 -   [ ] Document tenant RLS design, DB roles, background jobs, and
     superadmin bypass.
@@ -688,19 +688,19 @@ tool/channel/provider events.
     outbox/inbox, and retry behavior.
 -   [ ] Document data retention, deletion, backups, restore, and
     incident response.
--   [ ] Add deployment runbook, rollback runbook, key-rotation runbook,
+-   [x] Add deployment runbook, rollback runbook, key-rotation runbook,
     and disaster-recovery runbook.
--   [ ] Add architecture decision records (ADRs) for major choices
+-   [x] Add architecture decision records (ADRs) for major choices
     (workflow engine, event store, MCP transport, secrets store, queue).
--   [ ] Add diagrams generated from the actual current architecture, not
+-   [x] Add diagrams generated from the actual current architecture, not
     aspirational architecture.
 
 ## 14. Deployment and operations
 
--   [ ] Separate local, staging, and production configuration.
--   [ ] Deploy behind TLS termination and a hardened reverse proxy/API
+-   [x] Separate local, staging, and production configuration.
+-   [x] Deploy behind TLS termination and a hardened reverse proxy/API
     gateway.
--   [ ] Restrict database, Redis, object storage, and internal service
+-   [x] Restrict database, Redis, object storage, and internal service
     ports to private networks.
 -   [ ] Run API, scheduler, queue workers, and isolated MCP workers as
     separate deployable services where appropriate.

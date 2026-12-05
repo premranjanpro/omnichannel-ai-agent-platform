@@ -14,6 +14,7 @@ class LoginRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=1, max_length=128)
     tenant_slug: str | None = None
+    mfa_code: str | None = Field(default=None, min_length=6, max_length=12)
 
 
 class TokenResponse(BaseModel):
@@ -67,6 +68,23 @@ class UpdateMeRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
     new_password: str = Field(min_length=8, max_length=128)
+
+
+class RotatePasswordRequest(BaseModel):
+    email: EmailStr
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=12, max_length=128)
+
+
+class BootstrapSuperadminRequest(BaseModel):
+    bootstrap_token: str = Field(min_length=16, max_length=256)
+    email: EmailStr
+    full_name: str = Field(min_length=2, max_length=120)
+    password: str = Field(min_length=12, max_length=128)
+
+
+class MfaVerifyRequest(BaseModel):
+    code: str = Field(min_length=6, max_length=12)
 
 
 class InviteMemberRequest(BaseModel):

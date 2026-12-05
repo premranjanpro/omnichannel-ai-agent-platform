@@ -29,16 +29,19 @@ def ensure_correlation_id(incoming: str | None = None) -> str:
 
 
 def log_structured_error(component: str, error: Exception | str, **context: object) -> dict[str, object]:
-    """Emit structured JSON error log entry with active correlation ID."""
+    """Emit redacted structured JSON error log entry with active correlation ID."""
     import json
     import logging
 
+    from app.core.redaction import redact_text, redact_value
+
+    safe_context = redact_value(dict(context))
     payload: dict[str, object] = {
         "level": "ERROR",
         "component": component,
         "correlation_id": get_correlation_id(),
-        "error": str(error),
-        **context,
+        "error": redact_text(str(error)),
+        **(safe_context if isinstance(safe_context, dict) else {}),
     }
     logging.getLogger("agentos").error(json.dumps(payload, default=str))
     return payload

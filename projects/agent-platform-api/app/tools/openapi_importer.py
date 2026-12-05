@@ -193,6 +193,16 @@ def _normalize_prop_schema(prop_def: Any, location: str) -> dict[str, Any]:
         entry["properties"] = prop_def["properties"]
         if prop_def.get("required"):
             entry["required"] = prop_def["required"]
+    for constraint_key in (
+        "additionalProperties",
+        "pattern",
+        "minLength",
+        "maxLength",
+        "minimum",
+        "maximum",
+    ):
+        if constraint_key in prop_def:
+            entry[constraint_key] = prop_def[constraint_key]
     return entry
 
 

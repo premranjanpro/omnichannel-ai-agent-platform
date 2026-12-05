@@ -26,7 +26,7 @@ from app.database.models import (
 )
 from app.tools.oauth import get_valid_oauth2_token
 from app.tools.policy import requires_tool_confirmation
-from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
+from app.tools.ssrf import SSRFBlockedError, resolve_and_pin_url, validate_outbound_url
 
 MAX_RESPONSE_BYTES = 64 * 1024
 _RETRYABLE_STATUSES = {429, 502, 503, 504}
@@ -45,11 +45,13 @@ def _validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> st
     """Validate tool arguments against JSON Schema before making an external HTTP call."""
     if not schema or not isinstance(schema, dict):
         return None
-    clean_schema = {
+    clean_schema: dict[str, Any] = {
         "type": "object",
         "properties": schema.get("properties") or {},
         "required": schema.get("required") or [],
     }
+    if "additionalProperties" in schema:
+        clean_schema["additionalProperties"] = schema["additionalProperties"]
     try:
         jsonschema.validate(instance=arguments, schema=clean_schema)
         return None
@@ -215,9 +217,40 @@ async def execute_api_tool(
     sandbox_mode: bool = False,
     confirmed: bool = False,
     idempotency_key: str | None = None,
+    caller_role: str = "operator",
+    approval_payload_hash: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ToolRunResult:
-    """Execute a registered API tool with schema validation, auth injection, SSRF check, retries, idempotency, and audit log."""
+    """Execute a registered API tool with policy, schema validation, auth injection, SSRF check, retries, idempotency, and audit log."""
+    from app.tools.policy import compute_approval_payload_hash, evaluate_tool_policy
+
+    if not sandbox_mode:
+        policy_decision = evaluate_tool_policy(
+            http_method=tool.http_method,
+            tool_name=tool.name,
+            risk_level=tool.risk_level,
+            requires_confirmation=tool.requires_confirmation,
+            user_role=caller_role,
+            approved=confirmed,
+        )
+        if not policy_decision.allowed and policy_decision.category in {"restricted", "rbac_denied"}:
+            await _log_execution(
+                db,
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                conversation_id=conversation_id,
+                tool=tool,
+                arguments=arguments,
+                status="blocked",
+                summary=policy_decision.reason,
+                latency_ms=0,
+            )
+            return ToolRunResult(
+                status="blocked",
+                http_status=None,
+                data={"error": policy_decision.reason},
+                latency_ms=0,
+            )
     if not sandbox_mode and tool.status != "approved":
         await _log_execution(
             db,
@@ -257,27 +290,30 @@ async def execute_api_tool(
         )
 
     if not sandbox_mode and not confirmed and requires_tool_confirmation(tool):
-        await _log_execution(
-            db,
-            tenant_id=tenant_id,
-            agent_id=agent_id,
-            conversation_id=conversation_id,
-            tool=tool,
-            arguments=arguments,
-            status="confirmation_required",
-            summary="Write/sensitive operation requires explicit confirmation",
-            latency_ms=0,
-        )
-        return ToolRunResult(
-            status="confirmation_required",
-            http_status=None,
-            data={
-                "confirmation_required": True,
-                "tool_name": tool.name,
-                "error": "Explicit confirmation required before executing write/sensitive API tool",
-            },
-            latency_ms=0,
-        )
+        expected_hash = compute_approval_payload_hash(tool.name, arguments)
+        if approval_payload_hash != expected_hash:
+            await _log_execution(
+                db,
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                conversation_id=conversation_id,
+                tool=tool,
+                arguments=arguments,
+                status="confirmation_required",
+                summary="Write/sensitive operation requires explicit confirmation",
+                latency_ms=0,
+            )
+            return ToolRunResult(
+                status="confirmation_required",
+                http_status=None,
+                data={
+                    "confirmation_required": True,
+                    "tool_name": tool.name,
+                    "payload_hash": expected_hash,
+                    "error": "Explicit confirmation required before executing write/sensitive API tool",
+                },
+                latency_ms=0,
+            )
 
     validation_err = _validate_arguments(tool.parameters_schema, arguments)
     if validation_err:
@@ -304,10 +340,13 @@ async def execute_api_tool(
     )
 
     try:
-        validate_outbound_url(
+        full_url, pinned_ip, orig_host = resolve_and_pin_url(
             full_url, allow_private_network=connection.allow_private_network
         )
     except SSRFBlockedError as exc:
+        from app.core.correlation import log_structured_error
+
+        log_structured_error("ssrf_blocked", exc, tenant_id=str(tenant_id), tool_name=tool.name)
         await _log_execution(
             db,
             tenant_id=tenant_id,
@@ -316,7 +355,7 @@ async def execute_api_tool(
             tool=tool,
             arguments=arguments,
             status="blocked",
-            summary=str(exc),
+            summary=redact_text(str(exc)),
             latency_ms=0,
         )
         return ToolRunResult(
@@ -443,6 +482,15 @@ async def execute_api_tool(
         else:
             req_kwargs["json"] = body_payload
 
+    # Pin resolved IP on HTTP requests when no custom test transport is injected (mitigates DNS rebinding/TOCTOU)
+    if transport is None and pinned_ip and full_url.startswith("http://") and orig_host:
+        from urllib.parse import urlparse, urlunparse
+
+        p = urlparse(full_url)
+        netloc = f"{pinned_ip}:{p.port}" if p.port else pinned_ip
+        req_kwargs["url"] = urlunparse((p.scheme, netloc, p.path, p.params, p.query, p.fragment))
+        req_headers["Host"] = orig_host
+
     _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=10.0, write=10.0, pool=5.0)
     for attempt in range(max_attempts):
         try:
@@ -469,7 +517,9 @@ async def execute_api_tool(
     latency_ms = int((time.perf_counter() - started) * 1000)
 
     if resp is None:
-        err_msg = f"Outbound request failed: {last_exc}"
+        from app.core.redaction import redact_text
+
+        err_msg = f"Outbound request failed: {redact_text(str(last_exc))}"
         if idem_record is not None:
             idem_record.status = "UNKNOWN"
             await db.commit()

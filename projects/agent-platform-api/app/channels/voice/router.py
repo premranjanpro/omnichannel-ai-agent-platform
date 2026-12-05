@@ -256,18 +256,18 @@ async def _verify_voice_webhook_auth(
         if not await _claim_voice_event_id(vc.tenant_id, evt_id):
             raise HTTPException(status_code=409, detail="Duplicate voice webhook event_id")
 
-    provided_secret = request.headers.get("X-Voice-Secret", "").strip()
-    auth_header = request.headers.get("Authorization", "").strip()
-    if auth_header.lower().startswith("bearer "):
-        provided_secret = auth_header[7:].strip()
     sig = request.headers.get("X-Voice-Signature", "").strip()
-
-    if provided_secret and hmac.compare_digest(provided_secret, webhook_secret):
-        return
-
     if sig.startswith("sha256="):
         digest = hmac.new(webhook_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
         if hmac.compare_digest(sig[7:], digest):
+            return
+
+    if not is_prod:
+        provided_secret = request.headers.get("X-Voice-Secret", "").strip()
+        auth_header = request.headers.get("Authorization", "").strip()
+        if auth_header.lower().startswith("bearer "):
+            provided_secret = auth_header[7:].strip()
+        if provided_secret and hmac.compare_digest(provided_secret, webhook_secret):
             return
 
     raise HTTPException(
@@ -311,6 +311,18 @@ async def voice_call_start(
         status="active",
     )
     db.add(call)
+    await db.flush()
+    from app.database.models import VoiceCallEvent
+
+    db.add(
+        VoiceCallEvent(
+            tenant_id=tenant.id,
+            call_id=call.id,
+            event_type="call_started",
+            speaker="system",
+            metadata_json={"direction": body.direction, "room_name": body.room_name},
+        )
+    )
     await db.commit()
     await db.refresh(call)
     return {
@@ -351,6 +363,12 @@ async def voice_call_turn(
     vc = await db.get(VoiceChannel, call.voice_channel_id)
     await _verify_voice_webhook_auth(db, vc, request, raw_body)
 
+    if call.status in {"completed", "failed", "transferred"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot process turn for call in terminal/transferred state '{call.status}'",
+        )
+
     ai_res = await run_agent_turn(
         db,
         CanonicalMessage(
@@ -363,6 +381,27 @@ async def voice_call_turn(
             metadata={"call_id": str(call.id), "room_name": call.room_name},
         ),
     )
+    from app.database.models import VoiceCallEvent
+
+    db.add(
+        VoiceCallEvent(
+            tenant_id=tenant.id,
+            call_id=call.id,
+            event_type="turn_caller",
+            speaker="caller",
+            transcript=body.transcript,
+        )
+    )
+    db.add(
+        VoiceCallEvent(
+            tenant_id=tenant.id,
+            call_id=call.id,
+            event_type="turn_agent",
+            speaker="agent",
+            transcript=ai_res.reply or "",
+        )
+    )
+    await db.commit()
     if call.conversation_id is None:
         call.conversation_id = ai_res.conversation_id
         await db.commit()

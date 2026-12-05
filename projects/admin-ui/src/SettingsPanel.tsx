@@ -66,10 +66,10 @@ export default function SettingsPanel({
   onOpenPassword: () => void;
   onNavigate: (tab: 'models' | 'team' | 'plugins' | 'reports') => void;
 }) {
-  const [subTab, setSubTab] = useState<'branding' | 'workspace' | 'campaigns'>(() => {
+  const [subTab, setSubTab] = useState<'branding' | 'workspace' | 'campaigns' | 'operations'>(() => {
     const parts = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
     const seg = parts[0] === 'account' ? parts[2] : parts[1];
-    return seg === 'workspace' || seg === 'campaigns' ? seg : 'branding';
+    return seg === 'workspace' || seg === 'campaigns' || seg === 'operations' ? seg : 'branding';
   });
 
   useEffect(() => {
@@ -79,6 +79,20 @@ export default function SettingsPanel({
     }
   }, [subTab]);
   const [copied, setCopied] = useState(false);
+  const [mfaSecret, setMfaSecret] = useState<string>('');
+  const [mfaCode, setMfaCode] = useState<string>('');
+  const [mfaMsg, setMfaMsg] = useState<string>('');
+  const [healthData, setHealthData] = useState<Record<string, string> | null>(null);
+  const [waLogs, setWaLogs] = useState<Array<{ id: string; channel: string; recipient: string; status: string; attempts: number; created_at: string }>>([]);
+
+  useEffect(() => {
+    if (subTab !== 'operations') return;
+    const tok = localStorage.getItem('agentos_token') || '';
+    apiRequest<Record<string, string>>('/health/ready', {}, tok).then(setHealthData).catch(() => setHealthData(null));
+    apiRequest<Array<{ id: string; channel: string; recipient: string; status: string; attempts: number; created_at: string }>>('/api/v1/channels/whatsapp/logs?limit=25', {}, tok)
+      .then(setWaLogs)
+      .catch(() => setWaLogs([]));
+  }, [subTab]);
 
   const widgetSnippet = `<script src="http://localhost:5174/widget.js" data-agent="${defaultPublicSlug || 'demo-agent'}" data-color="${brandColor}"></script>`;
 
@@ -112,6 +126,13 @@ export default function SettingsPanel({
             onClick={() => setSubTab('campaigns')}
           >
             Campaigns &amp; Exports
+          </button>
+          <button
+            type="button"
+            className={`btn ${subTab === 'operations' ? 'btn-primary' : ''}`}
+            onClick={() => setSubTab('operations')}
+          >
+            Operations &amp; Health
           </button>
         </div>
       </div>
@@ -285,6 +306,49 @@ export default function SettingsPanel({
               <button type="button" className="btn" onClick={() => onNavigate('reports')}>Reports &amp; Logs</button>
             </div>
           </div>
+
+          <div className="card" style={{ display: 'grid', gap: 10 }}>
+            <h3 style={{ margin: 0 }}>Privileged MFA (TOTP)</h3>
+            <p style={{ margin: 0, fontSize: 13, color: '#64748b' }}>
+              Protect owner and superadmin logins with 6-digit TOTP authenticator verification.
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={async () => {
+                  const tok = localStorage.getItem('agentos_token') || '';
+                  const res = await apiRequest<{ secret: string }>('/api/v1/auth/mfa/setup', { method: 'POST' }, tok);
+                  setMfaSecret(res.secret);
+                  setMfaMsg('Add this secret to your authenticator app, then verify a 6-digit code below.');
+                }}
+              >
+                Setup TOTP MFA
+              </button>
+            </div>
+            {mfaSecret && (
+              <div style={{ display: 'grid', gap: 8 }}>
+                <code style={{ fontSize: 12, padding: '6px 8px', background: '#f8fafc', borderRadius: 6 }}>{mfaSecret}</code>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} placeholder="6-digit TOTP code" style={{ width: 150 }} />
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={async () => {
+                      const tok = localStorage.getItem('agentos_token') || '';
+                      await apiRequest('/api/v1/auth/mfa/verify', { method: 'POST', body: JSON.stringify({ code: mfaCode }) }, tok);
+                      setMfaMsg('MFA enabled on your account.');
+                      setMfaSecret('');
+                      setMfaCode('');
+                    }}
+                  >
+                    Verify &amp; Enable
+                  </button>
+                </div>
+              </div>
+            )}
+            {mfaMsg && <span style={{ fontSize: 12, color: '#059669' }}>{mfaMsg}</span>}
+          </div>
         </div>
       )}
 
@@ -371,6 +435,50 @@ export default function SettingsPanel({
                 Delete Customer Data (GDPR)
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'operations' && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+          <div className="card" style={{ display: 'grid', gap: 10 }}>
+            <h3 style={{ marginTop: 0 }}>Platform &amp; Integration Health</h3>
+            {healthData ? (
+              <div style={{ display: 'grid', gap: 6, fontSize: 13 }}>
+                {Object.entries(healthData).map(([k, v]) => (
+                  <div key={k} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', background: '#f8fafc', borderRadius: 6 }}>
+                    <strong>{k}</strong>
+                    <span className="badge">{String(v)}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p style={{ fontSize: 13, color: '#64748b', margin: 0 }}>Loading health readiness...</p>
+            )}
+            <h4 style={{ margin: '8px 0 0' }}>Tenant Onboarding Checklist</h4>
+            <div style={{ display: 'grid', gap: 6, fontSize: 12.5 }}>
+              <button type="button" className="btn" onClick={() => setSubTab('branding')}>1. Verify Custom Domain &amp; Branding</button>
+              <button type="button" className="btn" onClick={() => onNavigate('plugins')}>2. Import OpenAPI / MCP &amp; Test Connection</button>
+              <button type="button" className="btn" onClick={() => onNavigate('team')}>3. Review RBAC Permissions &amp; IP Policy</button>
+            </div>
+          </div>
+
+          <div className="card" style={{ display: 'grid', gap: 10 }}>
+            <h3 style={{ marginTop: 0 }}>WhatsApp Delivery Logs ({waLogs.length})</h3>
+            {waLogs.length === 0 ? (
+              <p style={{ fontSize: 13, color: '#64748b', margin: 0 }}>No WhatsApp inbox/outbox delivery logs yet.</p>
+            ) : (
+              <div style={{ display: 'grid', gap: 6, maxHeight: 320, overflowY: 'auto' }}>
+                {waLogs.map((l) => (
+                  <div key={l.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, padding: '6px 10px', background: '#f8fafc', borderRadius: 6 }}>
+                    <div>
+                      <strong>{l.recipient}</strong> <span style={{ color: '#64748b' }}>({l.channel})</span>
+                    </div>
+                    <span className="badge">{l.status} · #{l.attempts}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

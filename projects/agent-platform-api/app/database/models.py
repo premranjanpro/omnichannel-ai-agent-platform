@@ -25,6 +25,9 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_superadmin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    must_rotate_password: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    mfa_secret_encrypted: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -233,6 +236,12 @@ class Document(Base):
     storage_path: Mapped[str] = mapped_column(String(500), nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    checksum: Mapped[str] = mapped_column(String(128), default="", nullable=False)
+    source: Mapped[str] = mapped_column(String(64), default="upload", nullable=False)
+    owner: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    visibility: Mapped[str] = mapped_column(String(32), default="tenant", nullable=False)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -251,6 +260,8 @@ class DocumentChunk(Base):
     )
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     page_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    section_title: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    paragraph_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     token_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     embedding_vector: Mapped[list[float] | None] = mapped_column(JSON, nullable=True)
@@ -312,6 +323,8 @@ class ApiTool(Base):
         Uuid, ForeignKey("api_connections.id", ondelete="CASCADE"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
+    operation_id: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    schema_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     http_method: Mapped[str] = mapped_column(String(16), nullable=False)
     path: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -535,6 +548,7 @@ class McpConnection(Base):
     avg_latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_health_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     schema_version: Mapped[str] = mapped_column(String(64), default="1", nullable=False)
+    server_version: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -1141,6 +1155,11 @@ class CostLedgerEntry(Base):
     )
     model_tier: Mapped[str] = mapped_column(String(16), default="fast", nullable=False, index=True)
     model_id: Mapped[str] = mapped_column(String(160), default="mock", nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    channel: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    correlation_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     actual_cost_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
@@ -1230,7 +1249,27 @@ class McpExecutionLog(Base):
     output_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="success", nullable=False)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    cost_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     error_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class VoiceCallEvent(Base):
+    """Per-turn transcript and lifecycle events for Voice calls."""
+
+    __tablename__ = "voice_call_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    call_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("voice_calls.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    speaker: Mapped[str] = mapped_column(String(16), default="caller", nullable=False)
+    transcript: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 

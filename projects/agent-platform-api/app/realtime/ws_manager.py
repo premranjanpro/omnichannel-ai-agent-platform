@@ -38,6 +38,11 @@ class RealtimeHub:
 
     def disconnect_inbox(self, tenant_id: UUID, ws: WebSocket) -> None:
         self._tenant_inboxes[tenant_id].discard(ws)
+        if not self._tenant_inboxes[tenant_id]:
+            self._tenant_inboxes.pop(tenant_id, None)
+        if len(self._tenant_history) > 500:
+            oldest = next(iter(self._tenant_history))
+            self._tenant_history.pop(oldest, None)
 
     def get_missed_events(self, tenant_id: UUID, *, after_seq: int = 0) -> list[dict[str, Any]]:
         """Return ordered events for a tenant with seq > after_seq for reconnect recovery."""

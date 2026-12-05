@@ -929,6 +929,17 @@ async def export_tenant_data(
         (await db.execute(select(func.count(Message.id)).where(Message.tenant_id == tid))).scalar_one()
         or 0
     )
+    db.add(
+        AuditLog(
+            tenant_id=tid,
+            actor_user_id=auth.user.id,
+            action="tenant.data_exported",
+            target_type="tenant",
+            target_id=str(tid),
+            details_json={"conversations": conv_count, "messages": msg_count},
+        )
+    )
+    await db.commit()
     return {
         "tenant": {"id": str(auth.tenant.id), "name": auth.tenant.name, "slug": auth.tenant.slug},
         "agents": [{"id": str(a.id), "name": a.name, "slug": a.slug, "industry": a.industry} for a in agents],
@@ -948,7 +959,7 @@ async def delete_tenant_customer_data(
 ) -> dict[str, Any]:
     """GDPR/compliance wipe of customer conversations, messages, profiles, and tool logs for this tenant."""
     from sqlalchemy import delete
-    from app.database.models import ToolExecution
+    from app.database.models import ChannelOutbox, McpExecutionLog, ToolExecution, VoiceCall
 
     assert auth.tenant is not None
     if auth.role not in {"owner", "platform_super_admin"} and not auth.user.is_superadmin:
@@ -961,6 +972,9 @@ async def delete_tenant_customer_data(
     c_res = await db.execute(delete(Conversation).where(Conversation.tenant_id == tid))
     p_res = await db.execute(delete(CustomerProfile).where(CustomerProfile.tenant_id == tid))
     t_res = await db.execute(delete(ToolExecution).where(ToolExecution.tenant_id == tid))
+    v_res = await db.execute(delete(VoiceCall).where(VoiceCall.tenant_id == tid))
+    mcp_res = await db.execute(delete(McpExecutionLog).where(McpExecutionLog.tenant_id == tid))
+    out_res = await db.execute(delete(ChannelOutbox).where(ChannelOutbox.tenant_id == tid))
     db.add(
         AuditLog(
             tenant_id=tid,
@@ -973,6 +987,9 @@ async def delete_tenant_customer_data(
                 "conversations_deleted": c_res.rowcount or 0,
                 "customers_deleted": p_res.rowcount or 0,
                 "tool_executions_deleted": t_res.rowcount or 0,
+                "voice_calls_deleted": v_res.rowcount or 0,
+                "mcp_logs_deleted": mcp_res.rowcount or 0,
+                "outbox_deleted": out_res.rowcount or 0,
             },
         )
     )

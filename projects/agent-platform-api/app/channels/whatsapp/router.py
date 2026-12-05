@@ -523,6 +523,23 @@ async def receive_whatsapp_webhook(
                     detail="Invalid X-Hub-Signature-256",
                 )
 
+            for st_obj in value.get("statuses", []):
+                st_val = str(st_obj.get("status") or "").lower()
+                st_id = str(st_obj.get("id") or "")
+                if st_id and st_val:
+                    from app.database.models import ChannelOutbox
+
+                    ob_res = await db.execute(
+                        select(ChannelOutbox).where(
+                            ChannelOutbox.tenant_id == tenant.id,
+                            ChannelOutbox.provider_message_id == st_id,
+                        )
+                    )
+                    ob = ob_res.scalar_one_or_none()
+                    if ob is not None and should_apply_wa_status_transition(ob.status, st_val):
+                        ob.status = st_val.upper()
+                        await db.commit()
+
             for msg in value.get("messages", []):
                 wamid = msg.get("id")
                 if not await _claim_wamid(tenant.id, str(wamid) if wamid else None):
@@ -591,14 +608,46 @@ async def receive_whatsapp_webhook(
                     ),
                 )
                 if not ai_res.paused_for_human and ai_res.reply:
-                    await send_whatsapp_text(
-                        phone_number_id=channel.phone_number_id,
-                        access_token=secrets["access_token"],
-                        to_wa_id=from_wa_id,
-                        text=ai_res.reply,
-                    )
-                    wa_session.last_outbound_at = datetime.now(UTC)
-                    await db.commit()
+                    from app.channels.outbox import enqueue_outbox_message
+
+                    try:
+                        wa_resp = await send_whatsapp_text(
+                            phone_number_id=channel.phone_number_id,
+                            access_token=secrets["access_token"],
+                            to_wa_id=from_wa_id,
+                            text=ai_res.reply,
+                        )
+                        out_msg_id = ""
+                        if isinstance(wa_resp, dict):
+                            msgs = wa_resp.get("messages") or []
+                            if msgs and isinstance(msgs[0], dict):
+                                out_msg_id = str(msgs[0].get("id") or "")
+                        db.add(
+                            ChannelOutbox(
+                                tenant_id=tenant.id,
+                                channel="whatsapp",
+                                recipient=from_wa_id,
+                                payload_json={
+                                    "phone_number_id": channel.phone_number_id,
+                                    "text": ai_res.reply,
+                                },
+                                status="SENT",
+                                provider_message_id=out_msg_id or None,
+                            )
+                        )
+                        wa_session.last_outbound_at = datetime.now(UTC)
+                        await db.commit()
+                    except Exception:
+                        await enqueue_outbox_message(
+                            db,
+                            tenant_id=tenant.id,
+                            channel="whatsapp",
+                            recipient=from_wa_id,
+                            payload={
+                                "phone_number_id": channel.phone_number_id,
+                                "text": ai_res.reply,
+                            },
+                        )
                 processed += 1
 
     return {"status": "ok", "processed_messages": processed, "deduplicated": deduplicated}
@@ -635,3 +684,41 @@ def should_apply_wa_status_transition(current_status: str | None, next_status: s
     cur_rank = _WA_STATUS_ORDER.get((current_status or "queued").lower(), 0)
     next_rank = _WA_STATUS_ORDER.get((next_status or "").lower(), 0)
     return next_rank >= cur_rank
+
+
+@router.get("/api/v1/channels/whatsapp/logs")
+async def list_whatsapp_delivery_logs(
+    limit: int = 50,
+    offset: int = 0,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Tenant-visible paginated WhatsApp inbox/outbox delivery logs."""
+    from app.database.models import ChannelOutbox
+
+    assert auth.tenant is not None
+    rows = (
+        await db.execute(
+            select(ChannelOutbox)
+            .where(
+                ChannelOutbox.tenant_id == auth.tenant.id,
+                ChannelOutbox.channel.in_(["whatsapp", "whatsapp_inbox"]),
+            )
+            .order_by(ChannelOutbox.created_at.desc())
+            .limit(min(max(limit, 1), 200))
+            .offset(max(offset, 0))
+        )
+    ).scalars().all()
+    return [
+        {
+            "id": str(r.id),
+            "channel": r.channel,
+            "recipient": r.recipient,
+            "status": r.status,
+            "attempts": r.attempts,
+            "provider_message_id": r.provider_message_id,
+            "last_error": r.last_error,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]

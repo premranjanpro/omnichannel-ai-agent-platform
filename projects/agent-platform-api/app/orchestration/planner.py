@@ -367,13 +367,16 @@ async def _run_step_executor(
     binding = bindings.get(step.tool_name)
     if binding is None:
         return {"error": f"Tool '{step.tool_name}' not available for agent"}
+    args_with_approval = dict(resolved_args)
+    if not step.requires_confirmation or step.approval_status == "approved":
+        args_with_approval["_confirmed"] = True
     return await execute_unified_tool(
         db,
         tenant_id=run.tenant_id,
         agent_id=run.agent_id or run.tenant_id,
         conversation_id=run.conversation_id or run.id,
         binding=binding,
-        arguments={**resolved_args, "_confirmed": True},
+        arguments=args_with_approval,
     )
 
 
@@ -679,6 +682,7 @@ async def resume_orchestration_run(
                     ctx["compensation_applied"] = "booking_kept_pending_payment"
                     run.status = "COMPENSATED"
                 else:
+                    ctx["compensation_applied"] = "none_available"
                     run.status = "FAILED"
             else:
                 st.status = "COMPLETED"
@@ -709,6 +713,11 @@ async def resume_orchestration_run(
                     v_ok = not bool(isinstance(v_out, dict) and v_out.get("error"))
                     st.verification_status = "verified" if v_ok else "verification_failed"
                     ctx[f"{st.step_key}_verified"] = v_out
+                    if not v_ok:
+                        st.status = "FAILED"
+                        st.error_message = "Verification step failed"
+                        failed_any = True
+                        run.status = "FAILED"
                 else:
                     st.verification_status = "not_required"
 
@@ -722,7 +731,9 @@ async def resume_orchestration_run(
     run.context_json = dict(ctx)
     flag_modified(run, "context_json")
     if run.status == "COMPLETED":
-        run.final_response = f"Completed {len([s for s in steps if s.status == 'COMPLETED'])} orchestrated step(s)."
+        completed_steps = [s for s in steps if s.status == "COMPLETED"]
+        refs = ", ".join(f"{s.step_key}({s.tool_name or 'reasoning'})" for s in completed_steps)
+        run.final_response = f"Completed {len(completed_steps)} orchestrated step(s): [{refs}]."
     await db.commit()
     await db.refresh(run)
     return run

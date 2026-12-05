@@ -38,6 +38,10 @@ async def record_cost_entry(
     used_cfg: AIModelConfig | None = None,
     deep_cfg: AIModelConfig | None = None,
     idempotency_key: str | None = None,
+    provider: str = "",
+    channel: str = "",
+    tool_name: str = "",
+    correlation_id: str = "",
 ) -> CostLedgerEntry | None:
     """Persist a CostLedgerEntry comparing actual tier cost against Deep tier baseline."""
     if idempotency_key:
@@ -49,6 +53,16 @@ async def record_cost_entry(
                     return None
             except Exception:
                 pass
+        existing = (
+            await db.execute(
+                select(CostLedgerEntry).where(
+                    CostLedgerEntry.tenant_id == tenant_id,
+                    CostLedgerEntry.idempotency_key == idempotency_key,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return None
     if model_tier == "fast":
         in_usd = used_cfg.input_cost_per_1k_usd if used_cfg else DEFAULT_FAST_IN_USD
         out_usd = used_cfg.output_cost_per_1k_usd if used_cfg else DEFAULT_FAST_OUT_USD
@@ -78,6 +92,11 @@ async def record_cost_entry(
         agent_id=agent_id,
         model_tier=model_tier,
         model_id=model_id,
+        provider=provider,
+        channel=channel,
+        tool_name=tool_name,
+        correlation_id=correlation_id,
+        idempotency_key=idempotency_key,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         actual_cost_inr=actual_inr,

@@ -125,8 +125,10 @@ async def hybrid_search(
     query: str,
     top_k: int = 4,
     min_score: float = 0.01,
+    document_ids: list[UUID] | None = None,
+    allowed_roles: list[str] | None = None,
 ) -> list[RetrievedChunk]:
-    """Run tenant-scoped hybrid retrieval (BM25 + vector cosine + RRF)."""
+    """Run tenant-scoped hybrid retrieval (BM25 + vector cosine + RRF) with optional document/role filters."""
     if not knowledge_base_ids:
         return []
 
@@ -138,8 +140,13 @@ async def hybrid_search(
             DocumentChunk.tenant_id == tenant_id,
             DocumentChunk.knowledge_base_id.in_(knowledge_base_ids),
             Document.status == "completed",
+            Document.deleted_at.is_(None),
         )
     )
+    if document_ids:
+        stmt = stmt.where(DocumentChunk.document_id.in_(document_ids))
+    if allowed_roles:
+        stmt = stmt.where(KnowledgeBase.audience_role.in_(allowed_roles))
     rows = (await db.execute(stmt)).all()
     if not rows:
         return []

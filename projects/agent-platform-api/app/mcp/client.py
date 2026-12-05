@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import shlex
@@ -11,6 +12,14 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
 ALLOWED_STDIO_BINARIES = {"mcp-server", "npx", "uvx"}
+APPROVED_STDIO_PACKAGES = {
+    "@modelcontextprotocol/server-filesystem",
+    "@modelcontextprotocol/server-postgres",
+    "@modelcontextprotocol/server-github",
+    "@modelcontextprotocol/server-everything",
+    "mcp-server-fetch",
+    "mcp-server-git",
+}
 _DISALLOWED_SHELL_TOKENS = {";", "&&", "||", "|", "`", "$(", ">", "<"}
 MAX_STDIO_PER_TENANT = 2
 _TENANT_STDIO_ACTIVE: dict[str, int] = {}
@@ -45,20 +54,42 @@ def validate_stdio_command(command_str: str) -> tuple[str, list[str]]:
         raise ValueError(
             f"STDIO binary '{binary}' is not in the allowlist ({sorted(ALLOWED_STDIO_BINARIES)})"
         )
-    # Require pinned package specifiers when launching via npx/uvx in production
+    # Require pinned package specifiers and approved packages when enabled
     if binary in {"npx", "uvx"}:
+        from app.core.config import get_settings
+
+        settings = get_settings()
+        is_prod = (settings.app_env or "development").strip().lower() == "production"
         pkg_args = [a for a in parts[1:] if not a.startswith("-")]
         if not pkg_args:
             raise ValueError(f"{binary} STDIO command must specify an explicit package")
+        pkg = pkg_args[0]
+        if is_prod and getattr(settings, "mcp_stdio_require_pinned", False):
+            # Must be pinned to an exact version (e.g. pkg@1.2.3 or pkg==1.2.3) and never @latest
+            has_pin = ("@" in pkg[1:] and not pkg.endswith("@latest")) or ("==" in pkg)
+            if not has_pin:
+                raise ValueError(f"Production {binary} package '{pkg}' must be pinned to an exact version")
+            base_pkg = pkg.split("==")[0] if "==" in pkg else (pkg.rsplit("@", 1)[0] if "@" in pkg[1:] else pkg)
+            if base_pkg not in APPROVED_STDIO_PACKAGES:
+                raise ValueError(f"Package '{base_pkg}' is not in APPROVED_STDIO_PACKAGES")
     return parts[0], parts[1:]
 
 
-def build_sandboxed_stdio_params(command_str: str) -> StdioServerParameters:
+def build_sandboxed_stdio_params(
+    command_str: str,
+    *,
+    approved_env: dict[str, str] | None = None,
+) -> StdioServerParameters:
     """Build STDIO parameters, wrapping execution in an isolated read-only container when enabled."""
     from app.core.config import get_settings
 
     settings = get_settings()
     cmd, args = validate_stdio_command(command_str)
+    scrubbed_env: dict[str, str] = {"PATH": "/usr/local/bin:/usr/bin:/bin"}
+    if approved_env:
+        for k, v in approved_env.items():
+            if isinstance(k, str) and isinstance(v, str) and k.isidentifier():
+                scrubbed_env[k] = v
     if settings.mcp_stdio_sandbox_enabled:
         docker_args = [
             "run",
@@ -72,10 +103,11 @@ def build_sandboxed_stdio_params(command_str: str) -> StdioServerParameters:
             "--pids-limit=64",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
-            settings.mcp_stdio_docker_image,
-            cmd,
-            *args,
         ]
+        for k, v in scrubbed_env.items():
+            if k != "PATH":
+                docker_args.extend(["-e", f"{k}={v}"])
+        docker_args.extend([settings.mcp_stdio_docker_image, cmd, *args])
         return StdioServerParameters(
             command="docker",
             args=docker_args,
@@ -84,7 +116,7 @@ def build_sandboxed_stdio_params(command_str: str) -> StdioServerParameters:
     if (settings.app_env or "development").strip().lower() == "production":
         raise ValueError("STDIO MCP is disabled in production unless mcp_stdio_sandbox_enabled=true")
     # Scrub environment so backend secrets (JWT, DB, Fernet keys) are never inherited
-    return StdioServerParameters(command=cmd, args=args, env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
+    return StdioServerParameters(command=cmd, args=args, env=scrubbed_env)
 
 
 @asynccontextmanager
@@ -101,7 +133,7 @@ async def _open_mcp_session(
         params = build_sandboxed_stdio_params(server_url)
         async with stdio_client(params) as (read_stream, write_stream):
             async with ClientSession(read_stream, write_stream) as session:
-                await session.initialize()
+                await asyncio.wait_for(session.initialize(), timeout=timeout_sec)
                 yield session
         return
 

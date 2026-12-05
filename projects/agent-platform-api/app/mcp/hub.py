@@ -236,6 +236,15 @@ async def invoke_mcp_with_governance(
 
     headers = await _resolve_mcp_headers(db, conn)
     started = time.perf_counter()
+    is_stdio = (conn.transport_type or "").lower() == "stdio"
+    stdio_tenant_key = str(conn.tenant_id or "global")
+    if is_stdio:
+        from app.mcp.client import acquire_stdio_slot, release_stdio_slot
+
+        try:
+            acquire_stdio_slot(stdio_tenant_key)
+        except ValueError as quota_exc:
+            return {"is_error": True, "error": str(quota_exc)}
     try:
         if kind == "tool":
             res = await call_mcp_tool_http(
@@ -281,6 +290,7 @@ async def invoke_mcp_with_governance(
                     output_summary=redact_sensitive(res),
                     status="error" if res.get("is_error") else "success",
                     latency_ms=latency_ms,
+                    cost_inr=round(0.01 + (latency_ms / 10000.0), 4),
                 )
             )
             await resolve_incident_by_key(
@@ -329,6 +339,11 @@ async def invoke_mcp_with_governance(
             )
         await db.commit()
         return {"is_error": True, "error": str(exc)}
+    finally:
+        if is_stdio:
+            from app.mcp.client import release_stdio_slot
+
+            release_stdio_slot(stdio_tenant_key)
 
 
 async def get_federated_mcp_catalog(db: AsyncSession, *, tenant_id: UUID) -> dict[str, Any]:
@@ -371,3 +386,37 @@ async def get_federated_mcp_catalog(db: AsyncSession, *, tenant_id: UUID) -> dic
         "resources": resources,
         "prompts": prompts,
     }
+
+
+async def probe_mcp_servers_health(db: AsyncSession, *, max_servers: int = 20) -> dict[str, int]:
+    """Periodic MCP heartbeat & half-open circuit-breaker recovery with bounded exponential backoff."""
+    from datetime import timedelta
+
+    now = datetime.now(UTC)
+    res = await db.execute(
+        select(McpConnection)
+        .where(McpConnection.status.in_(["active", "quarantined"]))
+        .limit(max_servers)
+    )
+    conns = list(res.scalars().all())
+    checked = 0
+    recovered = 0
+    for conn in conns:
+        # Bounded exponential backoff: min(300s, 15s * 2**failures)
+        backoff_sec = min(300, 15 * (2 ** min(conn.consecutive_failures or 0, 5)))
+        if conn.last_health_check_at is not None:
+            last = (
+                conn.last_health_check_at
+                if conn.last_health_check_at.tzinfo
+                else conn.last_health_check_at.replace(tzinfo=UTC)
+            )
+            if (now - last) < timedelta(seconds=backoff_sec):
+                continue
+        checked += 1
+        was_open = conn.circuit_state == "open"
+        if was_open:
+            conn.circuit_state = "half_open"
+        await refresh_mcp_connection(db, conn)
+        if was_open and conn.circuit_state == "closed":
+            recovered += 1
+    return {"checked": checked, "recovered": recovered}

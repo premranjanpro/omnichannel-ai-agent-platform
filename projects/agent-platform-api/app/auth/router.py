@@ -5,13 +5,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, bearer_scheme, get_current_auth
 from app.auth.schemas import (
+    BootstrapSuperadminRequest,
     ChangePasswordRequest,
     ForgotPasswordRequest,
     LoginRequest,
     MeResponse,
+    MfaVerifyRequest,
     RegisterTenantRequest,
     ResendVerificationRequest,
     ResetPasswordRequest,
+    RotatePasswordRequest,
     TokenResponse,
     UpdateMeRequest,
     VerifyEmailRequest,
@@ -190,6 +193,19 @@ async def login(
     if not user.is_active:
         await _log_login(status_val="failed", reason="user_disabled", user_id=user.id)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User is disabled")
+    if getattr(user, "must_rotate_password", False):
+        await _log_login(status_val="failed", reason="password_rotation_required", user_id=user.id)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password rotation required before login. Use /api/v1/auth/rotate-password.",
+        )
+    if getattr(user, "mfa_enabled", False):
+        if not body.mfa_code or not _verify_totp_for_user(user, body.mfa_code):
+            await _log_login(status_val="failed", reason="mfa_required_or_invalid", user_id=user.id)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Valid MFA TOTP code required",
+            )
 
     tenant: Tenant | None = None
     role: str | None = "platform_super_admin" if user.is_superadmin else None
@@ -398,8 +414,121 @@ async def change_my_password(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is incorrect"
         )
     auth.user.password_hash = hash_password(body.new_password)
+    auth.user.must_rotate_password = False
     await db.commit()
     return {"status": "password_changed"}
+
+
+def _totp_code(secret_b32: str, counter: int) -> str:
+    import base64
+    import hashlib
+    import hmac
+    import struct
+
+    key = base64.b32decode(secret_b32.upper() + "=" * ((8 - len(secret_b32) % 8) % 8))
+    msg = struct.pack(">Q", counter)
+    digest = hmac.new(key, msg, hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code_int = struct.unpack(">I", digest[offset : offset + 4])[0] & 0x7FFFFFFF
+    return f"{code_int % 1_000_000:06d}"
+
+
+def _verify_totp_for_user(user: User, code: str) -> bool:
+    import hmac
+    import time
+
+    from app.core.vault import decrypt_secret_dict
+
+    if not getattr(user, "mfa_secret_encrypted", ""):
+        return False
+    secret = str(decrypt_secret_dict(user.mfa_secret_encrypted).get("secret", ""))
+    if not secret:
+        return False
+    now_step = int(time.time() // 30)
+    clean_code = code.strip()
+    return any(hmac.compare_digest(_totp_code(secret, now_step + delta), clean_code) for delta in (-1, 0, 1))
+
+
+@router.post("/rotate-password")
+async def rotate_password(
+    body: RotatePasswordRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """Rotate a user's password (required when must_rotate_password=True before login)."""
+    email = body.email.strip().lower()
+    user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if user is None or not verify_password(body.current_password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+    if body.new_password == body.current_password:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="New password must differ")
+    user.password_hash = hash_password(body.new_password)
+    user.must_rotate_password = False
+    await db.commit()
+    return {"status": "password_rotated"}
+
+
+@router.post("/bootstrap-superadmin", status_code=status.HTTP_201_CREATED)
+async def bootstrap_superadmin(
+    body: BootstrapSuperadminRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """One-time production superadmin bootstrap using SUPERADMIN_BOOTSTRAP_TOKEN."""
+    import hmac
+
+    from app.core.config import get_settings
+
+    expected = (get_settings().superadmin_bootstrap_token or "").strip()
+    if not expected or not hmac.compare_digest(body.bootstrap_token.strip(), expected):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid bootstrap token")
+    existing = (await db.execute(select(User).where(User.is_superadmin.is_(True)))).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Superadmin already bootstrapped")
+    user = User(
+        email=body.email.strip().lower(),
+        password_hash=hash_password(body.password),
+        full_name=body.full_name.strip(),
+        is_active=True,
+        is_superadmin=True,
+        email_verified=True,
+        must_rotate_password=False,
+    )
+    db.add(user)
+    await db.commit()
+    await db.refresh(user)
+    return {"user_id": str(user.id), "email": user.email, "bootstrapped": True}
+
+
+@router.post("/mfa/setup")
+async def setup_mfa(
+    auth: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """Generate and store an encrypted TOTP secret for the authenticated user."""
+    import base64
+    import secrets
+
+    from app.core.vault import encrypt_secret_dict
+
+    secret_b32 = base64.b32encode(secrets.token_bytes(20)).decode("ascii").rstrip("=")
+    auth.user.mfa_secret_encrypted = encrypt_secret_dict({"secret": secret_b32})
+    auth.user.mfa_enabled = False
+    await db.commit()
+    otpauth_uri = f"otpauth://totp/AgentOS:{auth.user.email}?secret={secret_b32}&issuer=AgentOS"
+    return {"secret": secret_b32, "otpauth_uri": otpauth_uri}
+
+
+@router.post("/mfa/verify")
+async def verify_and_enable_mfa(
+    body: MfaVerifyRequest,
+    auth: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, bool]:
+    """Verify a TOTP code and enable MFA on the authenticated user's account."""
+    if not _verify_totp_for_user(auth.user, body.code):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid TOTP code")
+    auth.user.mfa_enabled = True
+    await db.commit()
+    return {"mfa_enabled": True}
 
 
 @router.post("/logout")

@@ -29,8 +29,8 @@ def _is_disallowed_ip(ip_str: str) -> bool:
     )
 
 
-def validate_outbound_url(url: str, *, allow_private_network: bool = False) -> str:
-    """Validate an outbound HTTP(S) URL against SSRF rules (ported from wacrm-app)."""
+def resolve_and_pin_url(url: str, *, allow_private_network: bool = False) -> tuple[str, str | None, str]:
+    """Validate an outbound URL and return (url, pinned_ip, hostname) to mitigate DNS rebinding/TOCTOU."""
     parsed = urlparse(url.strip())
     if parsed.scheme not in {"http", "https"}:
         raise SSRFBlockedError(f"Unsupported URL scheme '{parsed.scheme}'. Only http/https allowed.")
@@ -39,7 +39,7 @@ def validate_outbound_url(url: str, *, allow_private_network: bool = False) -> s
 
     host = parsed.hostname.lower()
     if allow_private_network or host in TRUSTED_INTERNAL_SERVICES:
-        return url
+        return url, None, host
 
     if host in BLOCKED_HOSTNAMES or host.endswith(".local") or host.endswith(".internal"):
         raise SSRFBlockedError(f"Blocked internal/metadata host: '{host}'")
@@ -48,7 +48,7 @@ def validate_outbound_url(url: str, *, allow_private_network: bool = False) -> s
     try:
         if _is_disallowed_ip(host):
             raise SSRFBlockedError(f"Blocked private/loopback/link-local IP: '{host}'")
-        return url
+        return url, host, host
     except ValueError:
         pass
 
@@ -58,11 +58,20 @@ def validate_outbound_url(url: str, *, allow_private_network: bool = False) -> s
     except socket.gaierror as exc:
         raise SSRFBlockedError(f"Unable to resolve hostname '{host}'") from exc
 
+    pinned_ip: str | None = None
     for info in infos:
         resolved_ip = info[4][0]
         if _is_disallowed_ip(resolved_ip):
             raise SSRFBlockedError(
                 f"Hostname '{host}' resolved to disallowed IP '{resolved_ip}'"
             )
+        if pinned_ip is None:
+            pinned_ip = resolved_ip
 
-    return url
+    return url, pinned_ip, host
+
+
+def validate_outbound_url(url: str, *, allow_private_network: bool = False) -> str:
+    """Validate an outbound HTTP(S) URL against SSRF rules."""
+    validated_url, _, _ = resolve_and_pin_url(url, allow_private_network=allow_private_network)
+    return validated_url

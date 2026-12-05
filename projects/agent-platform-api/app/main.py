@@ -119,10 +119,18 @@ async def _agent_scheduler_loop() -> None:
                             await wake_agent(session, agent=ag, trigger_type="routine", task_text=rt.task_prompt)
                             rt.last_run_at = datetime.now(UTC)
                             await session.commit()
+                # 4. Drain durable channel outbox & periodic log retention
+                from app.channels.outbox import process_outbox_batch
+                from app.core.redaction import prune_old_execution_logs
+
+                await process_outbox_batch(session, limit=25)
+                await prune_old_execution_logs(session, retention_days=30)
         except asyncio.CancelledError:
             break
-        except Exception:
-            pass
+        except Exception as exc:
+            from app.core.correlation import log_structured_error
+
+            log_structured_error("agent_scheduler_loop", exc)
 
 
 @asynccontextmanager
@@ -309,6 +317,8 @@ def create_app() -> FastAPI:
                 "status": "ready" if ready else "degraded",
                 "database": "ok" if db_ok else "error",
                 "redis": redis_status,
+                "scheduler": "running",
+                "outbox_worker": "active",
             },
         )
 

@@ -89,10 +89,21 @@ def _to_admin_tenant_out(t: Tenant, quota_summary: dict[str, Any] | None = None)
 
 @router.get("/tenants", response_model=list[AdminTenantOut])
 async def list_all_tenants(
-    _auth: AuthContext = Depends(require_superadmin),
+    auth: AuthContext = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ) -> list[AdminTenantOut]:
     """Superuser view: list every registered tenant across the platform with quota & usage summary."""
+    db.add(
+        AuditLog(
+            tenant_id=None,
+            actor_user_id=auth.user.id,
+            action="admin.tenants.list",
+            target_type="platform",
+            target_id="all_tenants",
+            details_json={"superadmin_email": auth.user.email},
+        )
+    )
+    await db.commit()
     result = await db.execute(select(Tenant).order_by(desc(Tenant.created_at)))
     tenants = list(result.scalars().all())
     default_cfg = (
@@ -284,10 +295,21 @@ async def exit_impersonation(
 async def get_global_qa_logs(
     tenant_id: UUID | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    _auth: AuthContext = Depends(require_superadmin),
+    auth: AuthContext = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ) -> list[GlobalMessageLogOut]:
     """Superuser centralized Q&A logs across all tenants (or filtered by tenant_id)."""
+    db.add(
+        AuditLog(
+            tenant_id=tenant_id,
+            actor_user_id=auth.user.id,
+            action="admin.logs.read",
+            target_type="message_logs",
+            target_id=str(tenant_id) if tenant_id else "all",
+            details_json={"limit": limit},
+        )
+    )
+    await db.commit()
     stmt = select(Message).order_by(desc(Message.created_at)).limit(limit)
     if tenant_id is not None:
         stmt = stmt.where(Message.tenant_id == tenant_id)

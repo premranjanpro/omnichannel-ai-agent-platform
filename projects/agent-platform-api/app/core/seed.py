@@ -11,13 +11,17 @@ from app.core.security import hash_password
 from app.database.models import Agent, Tenant, TenantMembership, User
 
 
-async def ensure_superadmin(session: AsyncSession) -> User:
-    """Idempotently ensure the platform superuser (premranjan.pro@gmail.com) exists."""
+async def ensure_superadmin(session: AsyncSession) -> User | None:
+    """Idempotently ensure the platform superuser exists (skips static seeding in prod bootstrap mode)."""
     settings = get_settings()
     email = settings.superadmin_email.strip().lower()
     result = await session.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
+    is_prod = (settings.app_env or "development").strip().lower() == "production"
     if user is None:
+        if is_prod and (settings.superadmin_bootstrap_token or "").strip():
+            # Production one-time bootstrap flow handles superadmin creation.
+            return None
         user = User(
             email=email,
             password_hash=hash_password(settings.superadmin_password),
@@ -25,6 +29,7 @@ async def ensure_superadmin(session: AsyncSession) -> User:
             is_active=True,
             is_superadmin=True,
             email_verified=True,
+            must_rotate_password=is_prod,
         )
         session.add(user)
         await session.commit()

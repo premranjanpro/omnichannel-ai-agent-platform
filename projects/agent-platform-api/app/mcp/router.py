@@ -112,6 +112,9 @@ async def register_mcp_server(
         try:
             validate_outbound_url(body.server_url, allow_private_network=body.allow_private_network)
         except SSRFBlockedError as exc:
+            from app.core.correlation import log_structured_error
+
+            log_structured_error("ssrf_blocked_mcp", exc, tenant_id=str(auth.tenant.id))
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     vault_id = None
