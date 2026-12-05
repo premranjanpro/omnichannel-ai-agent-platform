@@ -61,12 +61,41 @@ class PlannedStep:
     compensation_policy: str = "pending_payment"
 
 
+MAX_PLAN_STEPS = 20
+MAX_PARALLEL_GROUP_SIZE = 8
+
+
+def classify_intent_route(message: str, *, has_rag: bool, tool_count: int) -> str:
+    """Classify an incoming user request into direct_answer, rag_answer, single_tool, or multi_step_workflow."""
+    low = (message or "").lower()
+    multi_step_markers = (" and then ", " after that ", " book ", " reserve ", " schedule ", " compare ", " verify ", " aur ")
+    if tool_count >= 2 and any(m in low for m in multi_step_markers) and len(low.split()) >= 6:
+        return "multi_step_workflow"
+    if tool_count > 0 and any(w in low for w in ("status", "check", "find", "list", "get", "cancel", "create", "update")):
+        return "single_tool"
+    if has_rag and len(low.split()) >= 3:
+        return "rag_answer"
+    return "direct_answer"
+
+
 def validate_execution_plan(
     steps: list[PlannedStep],
     *,
     allowed_tool_names: set[str] | None = None,
 ) -> None:
-    """Validate DAG dependencies, detect cycles, and verify tool names before execution."""
+    """Validate DAG dependencies, budget caps, cycle freedom, and tool names before execution."""
+    if len(steps) > MAX_PLAN_STEPS:
+        raise ValueError(f"Execution plan exceeds maximum step limit ({len(steps)} > {MAX_PLAN_STEPS})")
+
+    group_counts: dict[str, int] = {}
+    for s in steps:
+        if s.parallel_group:
+            group_counts[s.parallel_group] = group_counts.get(s.parallel_group, 0) + 1
+            if group_counts[s.parallel_group] > MAX_PARALLEL_GROUP_SIZE:
+                raise ValueError(
+                    f"Parallel group '{s.parallel_group}' exceeds max concurrency ({MAX_PARALLEL_GROUP_SIZE})"
+                )
+
     by_key = {s.step_key: s for s in steps}
     if len(by_key) != len(steps):
         raise ValueError("Duplicate step_key in execution plan")

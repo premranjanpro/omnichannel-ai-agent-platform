@@ -103,9 +103,11 @@ def _resolve_ref(
     seen = seen or set()
 
     if "$ref" in node and isinstance(node["$ref"], str):
-        ref = node["$ref"]
-        if ref in seen or not ref.startswith("#/"):
-            return node
+        ref = node["$ref"].strip()
+        if not ref.startswith("#/"):
+            raise ValueError(f"External $ref is not allowed by security policy: '{ref}'")
+        if ref in seen:
+            return {"type": "object", "description": f"Circular reference to {ref}"}
         seen = seen | {ref}
         target: Any = spec
         for part in ref[2:].split("/"):

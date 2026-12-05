@@ -29,6 +29,40 @@ def validate_stdio_command(command_str: str) -> tuple[str, list[str]]:
     return parts[0], parts[1:]
 
 
+def build_sandboxed_stdio_params(command_str: str) -> StdioServerParameters:
+    """Build STDIO parameters, wrapping execution in an isolated read-only container when enabled."""
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    cmd, args = validate_stdio_command(command_str)
+    if settings.mcp_stdio_sandbox_enabled:
+        docker_args = [
+            "run",
+            "--rm",
+            "-i",
+            "--read-only",
+            "--network=none",
+            "--user=65534:65534",
+            "--cpus=0.5",
+            "--memory=256m",
+            "--pids-limit=64",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            settings.mcp_stdio_docker_image,
+            cmd,
+            *args,
+        ]
+        return StdioServerParameters(
+            command="docker",
+            args=docker_args,
+            env={"PATH": "/usr/local/bin:/usr/bin:/bin"},
+        )
+    if (settings.app_env or "development").strip().lower() == "production":
+        raise ValueError("STDIO MCP is disabled in production unless mcp_stdio_sandbox_enabled=true")
+    # Scrub environment so backend secrets (JWT, DB, Fernet keys) are never inherited
+    return StdioServerParameters(command=cmd, args=args, env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
+
+
 @asynccontextmanager
 async def _open_mcp_session(
     server_url: str,
@@ -40,9 +74,7 @@ async def _open_mcp_session(
     """Open an MCP ClientSession over streamable_http, legacy sse, or strictly allowlisted stdio."""
     t_type = (transport_type or "streamable_http").lower()
     if t_type == "stdio":
-        cmd, args = validate_stdio_command(server_url)
-        # Scrub environment so backend secrets (JWT, DB, Fernet keys) are never inherited
-        params = StdioServerParameters(command=cmd, args=args, env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
+        params = build_sandboxed_stdio_params(server_url)
         async with stdio_client(params) as (read_stream, write_stream):
             async with ClientSession(read_stream, write_stream) as session:
                 await session.initialize()

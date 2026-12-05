@@ -124,7 +124,7 @@
           <span class="pill">Durable Checkpoints &amp; Run Replay</span>
           <span class="pill">WhatsApp · Voice · Web Chat</span>
           <span class="pill">Strict PostgreSQL RLS</span>
-          <span class="pill">71 Passed + Live RLS Verified</span>
+          <span class="pill">79 Passed + Live RLS Verified</span>
         </div>
       </section>
 
@@ -205,7 +205,7 @@
       <section class="card" id="sec-issues">
         <h2>7. Production Audit &amp; Known Issues (Honest Status)</h2>
         <div class="callout">
-          <strong>P0 Security Gates Implemented:</strong> Production startup secret validation (<code>validate_production_settings</code>), Vault <code>v1:</code> key rotation, Strict PostgreSQL RLS (<code>0022_strict_postgres_rls.py</code>), fail-closed Voice webhook auth + replay protection, durable PostgreSQL Tool Idempotency (<code>ToolIdempotencyRecord</code>), STDIO MCP disabled by default, Redis realtime history, and Redis scheduler leader lock.
+          <strong>P0/P1 Hardening Implemented:</strong> Production startup secret validation, Vault <code>v1:</code> key rotation, Strict PostgreSQL RLS, fail-closed Voice webhook auth + terminal state machine, durable PostgreSQL Tool Idempotency + crash recovery, containerized STDIO MCP sandbox option + server quarantine, OpenAPI external <code>$ref</code> rejection, RAG prompt-injection sanitization, resource/action RBAC, <code>X-Correlation-ID</code> audit tracing, and hard token quotas.
           See <a href="./correction/omnichannel-production-correction-tracker.md">omnichannel-production-correction-tracker.md</a> for the full checklist.
         </div>
         <ol>

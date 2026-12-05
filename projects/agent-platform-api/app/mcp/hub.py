@@ -164,7 +164,11 @@ async def refresh_mcp_connection(
         conn.consecutive_failures = (conn.consecutive_failures or 0) + 1
         conn.last_health_check_at = datetime.now(UTC)
         conn.avg_latency_ms = latency_ms
-        if conn.consecutive_failures >= 3:
+        if conn.consecutive_failures >= 5:
+            conn.status = "quarantined"
+            conn.circuit_state = "open"
+            conn.health_status = "quarantined"
+        elif conn.consecutive_failures >= 3:
             conn.circuit_state = "open"
             conn.health_status = "open_circuit"
         else:
@@ -194,6 +198,11 @@ async def invoke_mcp_with_governance(
     confirmed: bool = False,
 ) -> dict[str, Any]:
     """Execute an MCP tool, resource read, or prompt render with circuit breaker, policy gate, and observability."""
+    if conn.status == "quarantined" or conn.health_status == "quarantined":
+        return {
+            "is_error": True,
+            "error": f"MCP server '{conn.name}' is quarantined/disabled after repeated failures.",
+        }
     if conn.circuit_state == "open":
         return {
             "is_error": True,
@@ -275,7 +284,11 @@ async def invoke_mcp_with_governance(
     except Exception as exc:
         latency_ms = int((time.perf_counter() - started) * 1000)
         conn.consecutive_failures = (conn.consecutive_failures or 0) + 1
-        if conn.consecutive_failures >= 3:
+        if conn.consecutive_failures >= 5:
+            conn.status = "quarantined"
+            conn.circuit_state = "open"
+            conn.health_status = "quarantined"
+        elif conn.consecutive_failures >= 3:
             conn.circuit_state = "open"
             conn.health_status = "open_circuit"
         else:

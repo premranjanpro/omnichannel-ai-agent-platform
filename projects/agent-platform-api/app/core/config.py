@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = "no-reply@agentos.local"
 
+    mcp_stdio_sandbox_enabled: bool = False
+    mcp_stdio_docker_image: str = "node:20-alpine"
+
 
 @lru_cache
 def get_settings() -> Settings:

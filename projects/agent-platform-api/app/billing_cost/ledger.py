@@ -1,10 +1,12 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.models import AIModelConfig, CostLedgerEntry
+from app.core.redis_client import get_sync_redis
+from app.database.models import AIModelConfig, CostLedgerEntry, TenantUsageQuota
 
 USD_TO_INR = 84.0
 DEFAULT_FAST_IN_USD = 0.00015
@@ -35,8 +37,18 @@ async def record_cost_entry(
     output_tokens: int,
     used_cfg: AIModelConfig | None = None,
     deep_cfg: AIModelConfig | None = None,
-) -> CostLedgerEntry:
+    idempotency_key: str | None = None,
+) -> CostLedgerEntry | None:
     """Persist a CostLedgerEntry comparing actual tier cost against Deep tier baseline."""
+    if idempotency_key:
+        r = get_sync_redis()
+        if r is not None:
+            dedup_key = f"agentos:cost_idem:{tenant_id}:{idempotency_key}"
+            try:
+                if not r.set(dedup_key, "1", ex=86400, nx=True):
+                    return None
+            except Exception:
+                pass
     if model_tier == "fast":
         in_usd = used_cfg.input_cost_per_1k_usd if used_cfg else DEFAULT_FAST_IN_USD
         out_usd = used_cfg.output_cost_per_1k_usd if used_cfg else DEFAULT_FAST_OUT_USD
@@ -117,3 +129,33 @@ async def get_cost_summary(db: AsyncSession, *, tenant_id: UUID, days: int = 7) 
         "fast_pct": fast_pct,
         "headline": f"Saved ₹{total_saved:.2f} in the last {days} days by routing {fast_pct}% queries to Fast Tier",
     }
+
+
+async def enforce_tenant_budget_quota(db: AsyncSession, *, tenant_id: UUID) -> None:
+    """Hard-stop expensive execution when a tenant exceeds its monthly token quota."""
+    quota = (
+        await db.execute(select(TenantUsageQuota).where(TenantUsageQuota.tenant_id == tenant_id))
+    ).scalar_one_or_none()
+    if quota is None or not quota.monthly_token_limit or quota.monthly_token_limit <= 0:
+        return
+    month_start = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    used_tokens = int(
+        (
+            await db.execute(
+                select(
+                    func.coalesce(
+                        func.sum(CostLedgerEntry.input_tokens + CostLedgerEntry.output_tokens), 0
+                    )
+                ).where(
+                    CostLedgerEntry.tenant_id == tenant_id,
+                    CostLedgerEntry.created_at >= month_start,
+                )
+            )
+        ).scalar()
+        or 0
+    )
+    if used_tokens >= int(quota.monthly_token_limit):
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=f"Tenant monthly token quota exceeded ({used_tokens}/{quota.monthly_token_limit})",
+        )

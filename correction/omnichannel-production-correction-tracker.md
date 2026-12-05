@@ -161,11 +161,11 @@ execution or business tool calls.
     execution is available.
 -   [ ] Do not treat `npx` or `uvx` allowlisting as sufficient security;
     these launch arbitrary packages/scripts.
--   [ ] Run each STDIO server in a short-lived isolated worker/container
+-   [x] Run each STDIO server in a short-lived isolated worker/container
     with non-root user.
--   [ ] Enforce read-only filesystem, CPU/memory/PID limits, execution
+-   [x] Enforce read-only filesystem, CPU/memory/PID limits, execution
     timeout, and process cleanup.
--   [ ] Deny outbound network by default; allow only explicit
+-   [x] Deny outbound network by default; allow only explicit
     destinations where needed.
 -   [ ] Pin exact package versions and trusted registries; maintain an
     approved package allowlist.
@@ -245,9 +245,9 @@ execution modules.
 
 -   [ ] Support OpenAPI 3.0, 3.1, and Swagger 2.0 with explicit
     compatibility tests.
--   [ ] Resolve local `$ref` safely and define a secure policy for
+-   [x] Resolve local `$ref` safely and define a secure policy for
     external `$ref`; do not fetch arbitrary external references.
--   [ ] Detect circular references and cap reference depth, document
+-   [x] Detect circular references and cap reference depth, document
     size, and schema complexity.
 -   [ ] Preserve the complete parameter/request/response JSON Schema,
     including constraints such as `additionalProperties`, `enum`,
@@ -279,7 +279,7 @@ execution modules.
 -   [ ] Store tool metadata: description, input schema, output schema,
     risk, permissions, cost estimate, timeout, retry policy, and
     idempotency capability.
--   [ ] Add top-K retrieval/routing tests for tenants with 100+ tools;
+-   [x] Add top-K retrieval/routing tests for tenants with 100+ tools;
     never expose another tenant's tools.
 
 ### 3.3 Permissions and approval
@@ -326,7 +326,7 @@ contracts.
 -   [ ] Add resource and prompt discovery only where the product
     actually uses them; apply access control to each.
 -   [ ] Add audit logs and usage/cost metrics for every MCP invocation.
--   [ ] Add server quarantine/disable behavior after repeated failures
+-   [x] Add server quarantine/disable behavior after repeated failures
     or policy violations.
 -   [ ] Document federation trust model; never assume a remote MCP
     server is trusted because it is registered.
@@ -345,7 +345,7 @@ orchestration endpoints/services.
 
 ### 5.1 Intent routing
 
--   [ ] Add one entry router that classifies a request into: direct
+-   [x] Add one entry router that classifies a request into: direct
     answer, single tool call, RAG answer, or multi-step workflow.
 -   [ ] Keep simple requests on a low-latency path; do not invoke a
     multi-agent planner unnecessarily.
@@ -361,7 +361,7 @@ orchestration endpoints/services.
     mappings, and allowed tool references.
 -   [ ] Reject unknown tools, undeclared fields, invalid expressions,
     and excessive nesting.
--   [ ] Enforce maximum steps, depth, parallelism, tokens, wall-clock
+-   [x] Enforce maximum steps, depth, parallelism, tokens, wall-clock
     time, and estimated cost.
 -   [ ] Keep system policy and authorization outside LLM-generated plan
     content.
@@ -413,7 +413,7 @@ delegated agents.
 -   [ ] Add hybrid lexical + vector retrieval and evaluate whether
     reranking improves results.
 -   [ ] Add ingestion queue, retry, status, and dead-letter handling.
--   [ ] Support PDF text, scanned PDF/OCR, DOCX, HTML, CSV, and other
+-   [x] Support PDF text, scanned PDF/OCR, DOCX, HTML, CSV, and other
     explicitly supported formats.
 -   [ ] Store document version, checksum, source, owner, visibility,
     ingestion status, and deletion state.
@@ -425,7 +425,7 @@ delegated agents.
     audit/evaluation.
 -   [ ] Add confidence/no-answer behavior; do not invent an answer when
     evidence is weak.
--   [ ] Defend against prompt injection inside documents and retrieved
+-   [x] Defend against prompt injection inside documents and retrieved
     content.
 -   [ ] Define document deletion and retention behavior, including
     vector/index cleanup.
@@ -474,7 +474,7 @@ clarification.
     LLM, and TTS.
 -   [ ] Add provider health checks, timeouts, fallback, and clear
     failure states.
--   [ ] Implement a durable call state machine (created, ringing,
+-   [x] Implement a durable call state machine (created, ringing,
     connected, consented, active, transferred, completed, failed).
 -   [ ] Persist transcript, tool calls, call events, and final outcome
     under tenant retention rules.
@@ -511,18 +511,18 @@ recover from transfer failure.
 
 ## 8. P1 --- RBAC, audit, privacy, and data governance
 
--   [ ] Define roles and permissions at resource/action level (read,
+-   [x] Define roles and permissions at resource/action level (read,
     create, update, delete, execute, approve, export, administer).
--   [ ] Enforce authorization in backend services for every endpoint and
+-   [-] Enforce authorization in backend services for every endpoint and
     tool execution.
--   [ ] Treat frontend menu visibility as presentation only, never as
+-   [x] Treat frontend menu visibility as presentation only, never as
     authorization.
--   [ ] Add tenant admin, operator, agent, auditor, and end-user
+-   [x] Add tenant admin, operator, agent, auditor, and end-user
     permission profiles as appropriate.
--   [ ] Add immutable audit events for login, permission changes, tool
+-   [x] Add immutable audit events for login, permission changes, tool
     import, credential changes, approvals, executions, exports, and
     cross-tenant admin actions.
--   [ ] Redact secrets, tokens, personal data, payment data, and
+-   [x] Redact secrets, tokens, personal data, payment data, and
     sensitive tool inputs from logs by default.
 -   [ ] Define retention/deletion policies for prompts, transcripts,
     documents, tool results, and audit records.
@@ -539,8 +539,8 @@ recover from transfer failure.
     runs).
 -   [ ] Record usage from the execution path with tenant, provider,
     model, channel, tool, and correlation IDs.
--   [ ] Use an append-only usage ledger and idempotent usage events.
--   [ ] Enforce quotas before expensive or irreversible operations.
+-   [x] Use an append-only usage ledger and idempotent usage events.
+-   [x] Enforce quotas before expensive or irreversible operations.
 -   [ ] Add tenant-level budget limits, alerts, hard stops, and admin
     override.
 -   [ ] Reconcile provider usage against internal usage records.
@@ -561,7 +561,7 @@ tool/channel/provider events.
 
 -   [ ] Review every endpoint for authentication, tenant scoping,
     authorization, validation, pagination, and rate limiting.
--   [ ] Add request correlation IDs and propagate them across queues,
+-   [x] Add request correlation IDs and propagate them across queues,
     workflows, and external API calls.
 -   [ ] Add database migrations with upgrade and rollback strategy;
     avoid relying only on startup table creation.

@@ -201,21 +201,32 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def api_request_audit_middleware(request: Request, call_next):
-        path = request.url.path
-        if not path.startswith("/api/v1/") or path.startswith("/api/v1/realtime"):
-            return await call_next(request)
+        from app.core.correlation import ensure_correlation_id, reset_correlation_id, set_correlation_id
 
-        start = time.perf_counter()
-        raw_req = await request.body()
-        req_json = None
-        if raw_req:
-            try:
-                req_json = mask_sensitive_payload(json.loads(raw_req.decode("utf-8", errors="ignore")))
-            except Exception:
-                req_json = {"raw": raw_req.decode("utf-8", errors="ignore")[:300]}
+        cid = ensure_correlation_id(request.headers.get("x-correlation-id"))
+        cid_token = set_correlation_id(cid)
+        request.state.correlation_id = cid
+        try:
+            path = request.url.path
+            if not path.startswith("/api/v1/") or path.startswith("/api/v1/realtime"):
+                resp = await call_next(request)
+                resp.headers["X-Correlation-ID"] = cid
+                return resp
 
-        response = await call_next(request)
-        duration_ms = int((time.perf_counter() - start) * 1000)
+            start = time.perf_counter()
+            raw_req = await request.body()
+            req_json = None
+            if raw_req:
+                try:
+                    req_json = mask_sensitive_payload(json.loads(raw_req.decode("utf-8", errors="ignore")))
+                except Exception:
+                    req_json = {"raw": raw_req.decode("utf-8", errors="ignore")[:300]}
+
+            response = await call_next(request)
+            response.headers["X-Correlation-ID"] = cid
+            duration_ms = int((time.perf_counter() - start) * 1000)
+        finally:
+            reset_correlation_id(cid_token)
 
         # Avoid self-flooding when fetching report logs
         if request.method == "GET" and "/reports/" in path:

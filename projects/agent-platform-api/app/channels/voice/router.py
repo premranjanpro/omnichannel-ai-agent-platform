@@ -384,6 +384,12 @@ async def voice_call_end(
     vc = await db.get(VoiceChannel, call.voice_channel_id)
     await _verify_voice_webhook_auth(db, vc, request, raw_body)
 
+    _ALLOWED_TERMINAL_STATES = {"completed", "failed"}
+    if call.status in _ALLOWED_TERMINAL_STATES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Voice call is already in terminal state '{call.status}'",
+        )
     call.status = body.status
     call.duration_seconds = body.duration_seconds
     # Enforce voice recording consent policy: never persist recording_url when caller declined
@@ -525,6 +531,11 @@ async def warm_transfer_voice_call(
         transfer_to=body.target_sip_or_phone,
     )
 
+    if call.status in {"completed", "failed"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot transfer voice call in terminal state '{call.status}'",
+        )
     call.status = "transferred"
     if body.whisper_summary:
         call.transcript_summary = (
