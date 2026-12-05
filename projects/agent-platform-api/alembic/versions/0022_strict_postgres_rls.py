@@ -79,12 +79,37 @@ def build_strict_rls_sql(table: str) -> str:
 
 def upgrade() -> None:
     for table in ALL_TENANT_SCOPED_TABLES:
-        op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;")
-        op.execute(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY;")
-        op.execute(build_strict_rls_sql(table))
+        policy_sql = build_strict_rls_sql(table).replace("'", "''")
+        op.execute(
+            f"""
+            DO $$
+            BEGIN
+                IF EXISTS (
+                    SELECT 1 FROM information_schema.tables
+                    WHERE table_schema = 'public' AND table_name = '{table}'
+                ) THEN
+                    EXECUTE 'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY';
+                    EXECUTE 'ALTER TABLE {table} FORCE ROW LEVEL SECURITY';
+                    EXECUTE '{policy_sql}';
+                END IF;
+            END $$;
+            """
+        )
 
 
 def downgrade() -> None:
     for table in reversed(ALL_TENANT_SCOPED_TABLES):
-        op.execute(f"DROP POLICY IF EXISTS {table}_tenant_isolation ON {table};")
-        op.execute(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY;")
+        op.execute(
+            f"""
+            DO $$
+            BEGIN
+                IF EXISTS (
+                    SELECT 1 FROM information_schema.tables
+                    WHERE table_schema = 'public' AND table_name = '{table}'
+                ) THEN
+                    EXECUTE 'DROP POLICY IF EXISTS {table}_tenant_isolation ON {table}';
+                    EXECUTE 'ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY';
+                END IF;
+            END $$;
+            """
+        )
