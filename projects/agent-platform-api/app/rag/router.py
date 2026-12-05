@@ -4,7 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, require_tenant
@@ -14,6 +14,7 @@ from app.database.models import (
     AgentKnowledgeBase,
     AuditLog,
     Document,
+    DocumentChunk,
     IngestionJob,
     KnowledgeBase,
 )
@@ -44,6 +45,9 @@ class KBOut(BaseModel):
     embedding_model: str
     embedding_dimensions: int
     audience_role: str = "all"
+    document_count: int = 0
+    chunk_count: int = 0
+    documents: list[dict] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -110,6 +114,7 @@ async def create_knowledge_base(
         embedding_provider=kb.embedding_provider,
         embedding_model=kb.embedding_model,
         embedding_dimensions=kb.embedding_dimensions,
+        audience_role=kb.audience_role,
         created_at=kb.created_at,
     )
 
@@ -125,6 +130,38 @@ async def list_knowledge_bases(
         .where(KnowledgeBase.tenant_id == auth.tenant.id)
         .order_by(desc(KnowledgeBase.created_at))
     )
+    kbs = list(res.scalars().all())
+    if not kbs:
+        return []
+
+    kb_ids = [k.id for k in kbs]
+    docs_res = await db.execute(
+        select(Document)
+        .where(Document.knowledge_base_id.in_(kb_ids))
+        .order_by(desc(Document.created_at))
+    )
+    docs = list(docs_res.scalars().all())
+    chunk_counts_res = await db.execute(
+        select(DocumentChunk.document_id, func.count(DocumentChunk.id))
+        .where(DocumentChunk.knowledge_base_id.in_(kb_ids))
+        .group_by(DocumentChunk.document_id)
+    )
+    chunk_counts = {doc_id: int(cnt) for doc_id, cnt in chunk_counts_res.all()}
+
+    docs_by_kb: dict[UUID, list[dict]] = {k.id: [] for k in kbs}
+    chunks_by_kb: dict[UUID, int] = {k.id: 0 for k in kbs}
+    for d in docs:
+        c_cnt = chunk_counts.get(d.id, 0)
+        chunks_by_kb[d.knowledge_base_id] = chunks_by_kb.get(d.knowledge_base_id, 0) + c_cnt
+        docs_by_kb.setdefault(d.knowledge_base_id, []).append(
+            {
+                "id": str(d.id),
+                "filename": d.filename,
+                "status": d.status,
+                "chunks": c_cnt,
+            }
+        )
+
     return [
         KBOut(
             id=k.id,
@@ -134,9 +171,13 @@ async def list_knowledge_bases(
             embedding_provider=k.embedding_provider,
             embedding_model=k.embedding_model,
             embedding_dimensions=k.embedding_dimensions,
+            audience_role=k.audience_role,
+            document_count=len(docs_by_kb.get(k.id, [])),
+            chunk_count=chunks_by_kb.get(k.id, 0),
+            documents=docs_by_kb.get(k.id, []),
             created_at=k.created_at,
         )
-        for k in res.scalars().all()
+        for k in kbs
     ]
 
 

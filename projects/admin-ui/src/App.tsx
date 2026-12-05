@@ -104,6 +104,10 @@ interface KBItem {
   id: string;
   name: string;
   embedding_model: string;
+  audience_role?: string;
+  document_count?: number;
+  chunk_count?: number;
+  documents?: { id: string; filename: string; status: string; chunks: number }[];
 }
 
 interface PluginItem {
@@ -195,8 +199,10 @@ const VALID_TABS: TabKey[] = [
 ];
 
 function getInitialTabFromUrl(): TabKey {
-  const p = new URLSearchParams(window.location.search).get('page') as TabKey | null;
-  return p && VALID_TABS.includes(p) ? p : 'agents';
+  const seg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[0] as TabKey;
+  if (seg && VALID_TABS.includes(seg)) return seg;
+  const qp = new URLSearchParams(window.location.search).get('page') as TabKey | null;
+  return qp && VALID_TABS.includes(qp) ? qp : 'agents';
 }
 
 export default function App() {
@@ -205,13 +211,14 @@ export default function App() {
   const [tab, setTab] = useState<TabKey>(getInitialTabFromUrl);
 
   useEffect(() => {
-    const url = new URL(window.location.href);
-    if (url.searchParams.get('page') !== tab) {
-      url.searchParams.set('page', tab);
-      if (!['reports', 'campaigns', 'customers'].includes(tab)) {
-        url.searchParams.delete('tab');
-      }
-      window.history.replaceState(null, '', url.toString());
+    const parts = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+    const currentPage = parts[0] || '';
+    const subTab = ['reports', 'campaigns', 'customers'].includes(tab) && currentPage === tab && parts[1]
+      ? `/${parts[1]}`
+      : '';
+    const targetPath = `/${tab}${subTab}`;
+    if (window.location.pathname !== targetPath || window.location.search) {
+      window.history.replaceState(null, '', targetPath);
     }
   }, [tab]);
 
@@ -344,8 +351,9 @@ export default function App() {
     apiRequest<MeInfo>('/api/v1/auth/me', {}, token)
       .then((info) => {
         setMe(info);
-        const urlPage = new URLSearchParams(window.location.search).get('page');
-        if (info.is_superadmin && !info.active_tenant_id && !urlPage) {
+        const pathSeg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[0];
+        const hasExplicitPage = Boolean(pathSeg && VALID_TABS.includes(pathSeg as TabKey));
+        if (info.is_superadmin && !info.active_tenant_id && !hasExplicitPage) {
           setTab('superadmin');
         } else if (
           !info.is_superadmin &&
@@ -1633,6 +1641,70 @@ export default function App() {
             <button type="submit">Search KB</button>
           </form>
           {ragHits && <pre style={{ background: '#f8fafc', padding: 12, borderRadius: 8 }}>{ragHits}</pre>}
+
+          <div style={{ marginTop: 4 }}>
+            <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>
+              Role-Scoped Knowledge Groups &amp; Indexed Documents ({kbs.length})
+            </div>
+            {kbs.length === 0 ? (
+              <div style={{ fontSize: 13, color: '#64748b', padding: 12, background: '#f8fafc', borderRadius: 8 }}>
+                No RAG groups yet for this tenant. Create a group above and upload a TXT/PDF/MD document.
+              </div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Knowledge Group</th>
+                      <th>User Role</th>
+                      <th>Indexed Documents &amp; Chunks</th>
+                      <th>Quick Test</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {kbs.map((k) => (
+                      <tr key={k.id}>
+                        <td>
+                          <div style={{ fontWeight: 600 }}>{k.name}</div>
+                          <div style={{ fontSize: 11, color: '#64748b' }}>{k.embedding_model}</div>
+                        </td>
+                        <td>
+                          <span className="badge" style={{ textTransform: 'capitalize' }}>
+                            {k.audience_role || 'all'}
+                          </span>
+                        </td>
+                        <td>
+                          {k.documents && k.documents.length > 0 ? (
+                            <div style={{ display: 'grid', gap: 4 }}>
+                              {k.documents.map((d) => (
+                                <div key={d.id} style={{ fontSize: 12 }}>
+                                  <code>{d.filename}</code>{' '}
+                                  <span style={{ color: '#64748b' }}>({d.chunks} chunks • {d.status})</span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <span style={{ fontSize: 12, color: '#94a3b8' }}>No documents uploaded</span>
+                          )}
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedKbId(k.id);
+                              setRagQuery(k.name.split(' ')[0] || 'policy');
+                            }}
+                          >
+                            Select &amp; Prefill
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

@@ -56,15 +56,14 @@ export default function CustomersPanel({
 }) {
   const [notice, setNotice] = useState('');
   const [viewMode, setViewMode] = useState<'customers' | 'leads'>(() => {
-    const t = new URLSearchParams(window.location.search).get('tab');
-    return t === 'leads' ? 'leads' : 'customers';
+    const seg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[1];
+    return seg === 'leads' ? 'leads' : 'customers';
   });
 
   useEffect(() => {
-    const url = new URL(window.location.href);
-    if (url.searchParams.get('tab') !== viewMode) {
-      url.searchParams.set('tab', viewMode);
-      window.history.replaceState(null, '', url.toString());
+    const targetPath = `/customers/${viewMode}`;
+    if (window.location.pathname !== targetPath || window.location.search) {
+      window.history.replaceState(null, '', targetPath);
     }
   }, [viewMode]);
   const [leads, setLeads] = useState<LeadItem[]>([]);

@@ -66,15 +66,14 @@ export default function SettingsPanel({
   onNavigate: (tab: 'models' | 'team' | 'plugins' | 'reports') => void;
 }) {
   const [subTab, setSubTab] = useState<'branding' | 'workspace' | 'campaigns'>(() => {
-    const t = new URLSearchParams(window.location.search).get('tab');
-    return t === 'workspace' || t === 'campaigns' ? t : 'branding';
+    const seg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[1];
+    return seg === 'workspace' || seg === 'campaigns' ? seg : 'branding';
   });
 
   useEffect(() => {
-    const url = new URL(window.location.href);
-    if (url.searchParams.get('tab') !== subTab) {
-      url.searchParams.set('tab', subTab);
-      window.history.replaceState(null, '', url.toString());
+    const targetPath = `/campaigns/${subTab}`;
+    if (window.location.pathname !== targetPath || window.location.search) {
+      window.history.replaceState(null, '', targetPath);
     }
   }, [subTab]);
   const [copied, setCopied] = useState(false);

@@ -2,6 +2,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.industry_seed import (
+    _ensure_tenant_chat_history,
+    _ensure_tenant_customers,
+    _ensure_tenant_rag_groups,
+)
 from app.core.security import hash_password
 from app.database.models import Agent, Tenant, TenantMembership, User
 
@@ -36,6 +41,13 @@ async def _ensure_demo_staff_users(session: AsyncSession, tenant_id) -> None:
     pw_hash = hash_password("12345678")
     demo_staff = [
         (
+            "admin.demo@gindiahr.com",
+            "Admin Demo",
+            "admin",
+            ["*"],
+            {"*": ["read", "add", "edit"]},
+        ),
+        (
             "manager.demo@gindiahr.com",
             "Manager Demo",
             "manager",
@@ -61,6 +73,13 @@ async def _ensure_demo_staff_users(session: AsyncSession, tenant_id) -> None:
                 "wa": ["read"],
                 "voice": ["read"],
             },
+        ),
+        (
+            "viewer.demo@gindiahr.com",
+            "Viewer Demo",
+            "viewer",
+            ["dashboard", "reports", "inbox"],
+            {"dashboard": ["read"], "reports": ["read"], "inbox": ["read"]},
         ),
     ]
     for email, full_name, role, menus, perms in demo_staff:
@@ -96,14 +115,68 @@ async def _ensure_demo_staff_users(session: AsyncSession, tenant_id) -> None:
             )
 
 
+async def _ensure_demo_samples(session: AsyncSession, tenant_id, agent_id) -> None:
+    demo_rag = [
+        (
+            "General Platform & Booking FAQ",
+            "all",
+            "demo_general_faq.txt",
+            "AgentOS Live Studio supports multi-channel AI agents over Web, WhatsApp, and Voice. Instant booking confirmations and payment links are supported 24/7.",
+        ),
+        (
+            "Customer Pricing & Refund Policy",
+            "customer",
+            "demo_customer_policy.txt",
+            "Customers get transparent upfront pricing, instant digital receipts, and 100% wallet refund on eligible cancellations within 24 hours.",
+        ),
+        (
+            "Driver & Field Partner SOP",
+            "driver",
+            "demo_driver_sop.txt",
+            "Drivers and field partners settle payouts every Tuesday. Always verify customer OTP before starting a trip or service.",
+        ),
+        (
+            "Vendor & Corporate SLA Guide",
+            "vendor",
+            "demo_vendor_sla.txt",
+            "Vendors and corporate accounts receive consolidated GST invoices on the 5th of every month with 15-day net settlement.",
+        ),
+    ]
+    demo_customers = [
+        ("Trayakh Singh", "+919810000001", "trayakh@example.com", "customer", "Looking for instant appointment booking and pricing.", 75000),
+        ("Ramesh Partner", "+919810000002", "ramesh.driver@example.com", "driver", "Active field partner checking weekly payout.", 140000),
+        ("Apex Vendor Corp", "+919810000003", "billing@apexvendor.com", "vendor", "Corporate vendor requesting GST invoice.", 320000),
+    ]
+    await _ensure_tenant_rag_groups(
+        session,
+        tenant_id=tenant_id,
+        tenant_slug="agentos-demo",
+        agent_id=agent_id,
+        rag_groups=demo_rag,
+    )
+    await _ensure_tenant_customers(
+        session,
+        tenant_id=tenant_id,
+        customers=demo_customers,
+    )
+    await _ensure_tenant_chat_history(
+        session,
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        tenant_name="AgentOS Live Studio",
+        customers=demo_customers,
+    )
+
+
 async def ensure_demo_agent(session: AsyncSession, owner: User) -> None:
-    """Idempotently seed a default demo-agent + 2 extra staff users for localhost:5174 & 5173."""
+    """Idempotently seed a default demo-agent + staff users, RAG, customers & chat history."""
     demo_ag = (
         await session.execute(select(Agent).where(Agent.public_slug == "demo-agent"))
     ).scalar_one_or_none()
     if demo_ag is not None:
         if demo_ag.tenant_id is not None:
             await _ensure_demo_staff_users(session, demo_ag.tenant_id)
+            await _ensure_demo_samples(session, demo_ag.tenant_id, demo_ag.id)
         if demo_ag.name == "Nova AI Assistant":
             demo_ag.name = "Puruva"
             demo_ag.system_prompt = (
@@ -130,19 +203,20 @@ async def ensure_demo_agent(session: AsyncSession, owner: User) -> None:
 
     await _ensure_demo_staff_users(session, demo_tenant.id)
 
-    session.add(
-        Agent(
-            tenant_id=demo_tenant.id,
-            name="Puruva",
-            slug="demo-agent",
-            public_slug="demo-agent",
-            industry="general",
-            system_prompt=(
-                "You are Puruva, a friendly, concise AI assistant. Help visitors with "
-                "bookings, support, and general questions."
-            ),
-            is_public=True,
-            status="active",
-        )
+    demo_agent = Agent(
+        tenant_id=demo_tenant.id,
+        name="Puruva",
+        slug="demo-agent",
+        public_slug="demo-agent",
+        industry="general",
+        system_prompt=(
+            "You are Puruva, a friendly, concise AI assistant. Help visitors with "
+            "bookings, support, and general questions."
+        ),
+        is_public=True,
+        status="active",
     )
+    session.add(demo_agent)
+    await session.flush()
+    await _ensure_demo_samples(session, demo_tenant.id, demo_agent.id)
     await session.commit()

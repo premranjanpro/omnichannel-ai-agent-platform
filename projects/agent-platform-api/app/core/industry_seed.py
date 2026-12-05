@@ -8,11 +8,13 @@ from app.database.models import (
     AgentTool,
     ApiConnection,
     ApiTool,
+    Conversation,
     CustomerProfile,
     Document,
     Flow,
     IngestionJob,
     KnowledgeBase,
+    Message,
     Tenant,
     TenantMembership,
     TenantRole,
@@ -533,18 +535,281 @@ async def _ensure_tenant_business_tools(
             session.add(AgentTool(tenant_id=tenant_id, agent_id=agent_id, tool_id=tool.id))
 
 
+async def _ensure_tenant_staff_users(
+    session: AsyncSession,
+    *,
+    tenant_id,
+    owner_email: str,
+    key: str,
+    common_pw_hash: str,
+) -> None:
+    staff_defs = [
+        (owner_email, f"Prem ({key.title()} Owner)", "owner"),
+        (f"admin.{key}@gindiahr.com", f"Admin ({key.title()})", "admin"),
+        (f"manager.{key}@gindiahr.com", f"Manager ({key.title()})", "manager"),
+        (f"operator.{key}@gindiahr.com", f"Operator ({key.title()})", "operator"),
+        (f"viewer.{key}@gindiahr.com", f"Viewer ({key.title()})", "viewer"),
+    ]
+    for email, full_name, role_name in staff_defs:
+        u = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
+        if u is None:
+            u = User(
+                email=email,
+                password_hash=common_pw_hash,
+                full_name=full_name,
+                is_active=True,
+                is_superadmin=False,
+                email_verified=True,
+            )
+            session.add(u)
+            await session.flush()
+        exists_mem = (
+            await session.execute(
+                select(TenantMembership).where(
+                    TenantMembership.tenant_id == tenant_id,
+                    TenantMembership.user_id == u.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if exists_mem is None:
+            session.add(
+                TenantMembership(
+                    tenant_id=tenant_id,
+                    user_id=u.id,
+                    role=role_name,
+                    allowed_menus_json=DEFAULT_ROLE_MENUS[role_name],
+                )
+            )
+
+
+async def _ensure_tenant_rag_groups(
+    session: AsyncSession,
+    *,
+    tenant_id,
+    tenant_slug: str,
+    agent_id,
+    rag_groups: list[tuple[str, str, str, str]],
+) -> None:
+    existing_kbs = {
+        k.name: k
+        for k in (
+            await session.execute(select(KnowledgeBase).where(KnowledgeBase.tenant_id == tenant_id))
+        ).scalars().all()
+    }
+    for kb_name, kb_role, doc_name, doc_text in rag_groups:
+        kb = existing_kbs.get(kb_name)
+        if kb is None:
+            kb = KnowledgeBase(
+                tenant_id=tenant_id,
+                name=kb_name,
+                audience_role=kb_role,
+                embedding_provider="mock",
+                embedding_model="text-embedding-3-small",
+                embedding_dimensions=128,
+            )
+            session.add(kb)
+            await session.flush()
+            if agent_id is not None:
+                session.add(AgentKnowledgeBase(tenant_id=tenant_id, agent_id=agent_id, knowledge_base_id=kb.id))
+
+        has_doc = (
+            await session.execute(
+                select(Document.id).where(Document.knowledge_base_id == kb.id).limit(1)
+            )
+        ).scalar_one_or_none()
+        if has_doc is None:
+            doc = Document(
+                tenant_id=tenant_id,
+                knowledge_base_id=kb.id,
+                filename=doc_name,
+                content_type="text/plain",
+                storage_path=f"seed://{tenant_slug}/{doc_name}",
+                status="pending",
+            )
+            session.add(doc)
+            await session.flush()
+            job = IngestionJob(
+                tenant_id=tenant_id,
+                knowledge_base_id=kb.id,
+                document_id=doc.id,
+                status="queued",
+            )
+            session.add(job)
+            await session.flush()
+            await run_ingestion_job(session, job_id=job.id, file_bytes=doc_text.encode("utf-8"))
+
+
+async def _ensure_tenant_customers(
+    session: AsyncSession,
+    *,
+    tenant_id,
+    customers: list[tuple[str, str, str, str, str, int]],
+) -> None:
+    existing_phones = {
+        p
+        for p in (
+            await session.execute(
+                select(CustomerProfile.external_user_id).where(CustomerProfile.tenant_id == tenant_id)
+            )
+        ).scalars().all()
+    }
+    for c_name, c_phone, c_email, c_role, c_mem, c_bal in customers:
+        if c_phone not in existing_phones:
+            session.add(
+                CustomerProfile(
+                    tenant_id=tenant_id,
+                    external_user_id=c_phone,
+                    audience_role=c_role,
+                    channel="web_public",
+                    display_name=c_name,
+                    phone=c_phone,
+                    email=c_email,
+                    long_memory_summary=c_mem,
+                )
+            )
+            if c_bal > 0:
+                exists_wallet = (
+                    await session.execute(
+                        select(WalletAccount.id).where(
+                            WalletAccount.tenant_id == tenant_id,
+                            WalletAccount.owner_id == c_phone,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if exists_wallet is None:
+                    session.add(
+                        WalletAccount(
+                            tenant_id=tenant_id,
+                            owner_type="customer",
+                            owner_id=c_phone,
+                            currency="INR",
+                            balance_minor=c_bal,
+                        )
+                    )
+
+
+async def _ensure_tenant_chat_history(
+    session: AsyncSession,
+    *,
+    tenant_id,
+    agent_id,
+    tenant_name: str,
+    customers: list[tuple[str, str, str, str, str, int]],
+) -> None:
+    if agent_id is None or not customers:
+        return
+    has_conv = (
+        await session.execute(
+            select(Conversation.id).where(Conversation.tenant_id == tenant_id).limit(1)
+        )
+    ).scalar_one_or_none()
+    if has_conv is not None:
+        return
+
+    for idx, (c_name, c_phone, _c_email, c_role, c_mem, _c_bal) in enumerate(customers[:3]):
+        channel = "whatsapp" if idx % 2 == 1 else "web_public"
+        conv = Conversation(
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            channel=channel,
+            external_user_id=c_phone,
+            title=f"{c_name} ({c_role}) - {tenant_name}",
+            status="ai_active",
+        )
+        session.add(conv)
+        await session.flush()
+        session.add_all(
+            [
+                Message(
+                    tenant_id=tenant_id,
+                    conversation_id=conv.id,
+                    role="user",
+                    content=f"Hi, I am {c_name} ({c_role}). Can you help me with: {c_mem}",
+                ),
+                Message(
+                    tenant_id=tenant_id,
+                    conversation_id=conv.id,
+                    role="assistant",
+                    content=(
+                        f"Hello {c_name}! Welcome to {tenant_name}. I have loaded your {c_role} profile and "
+                        f"knowledge base. How would you like to proceed today?"
+                    ),
+                    provider="groq",
+                    model="llama-3.3-70b-versatile",
+                    input_tokens=48,
+                    output_tokens=36,
+                    latency_ms=320,
+                ),
+                Message(
+                    tenant_id=tenant_id,
+                    conversation_id=conv.id,
+                    role="user",
+                    content="Please share the latest pricing, policy details, and next available slot.",
+                ),
+                Message(
+                    tenant_id=tenant_id,
+                    conversation_id=conv.id,
+                    role="assistant",
+                    content=(
+                        f"Sure {c_name}! Based on our {c_role} guidelines for {tenant_name}, I can share the "
+                        "complete breakdown and send a booking confirmation or payment link right away."
+                    ),
+                    provider="groq",
+                    model="llama-3.3-70b-versatile",
+                    input_tokens=62,
+                    output_tokens=44,
+                    latency_ms=345,
+                ),
+            ]
+        )
+
+
 async def ensure_5_industry_tenants(session: AsyncSession) -> None:
-    """Idempotently seed all 5 industry tenants, 5 staff users each, roles, RAG docs, flows & customers."""
+    """Idempotently seed all industry tenants, staff users, roles, RAG docs, flows, customers & chats."""
     common_pw_hash = hash_password("12345678")
 
     for spec in INDUSTRY_TENANT_SPECS:
         t_slug = str(spec["tenant_slug"])
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == t_slug))).scalar_one_or_none()
         key = str(spec["key"])
+        rag_groups = list(spec["rag_groups"]) + [
+            (
+                f"{spec['tenant_name']} General Policy & FAQ",
+                "all",
+                f"{t_slug}_general_faq.txt",
+                f"Welcome to {spec['tenant_name']}. Support hours: 9 AM - 9 PM IST. Instant WhatsApp, Email & Payment Link support available for all users.",
+            )
+        ]
         if tenant is not None:
             ag_id = (
                 await session.execute(select(Agent.id).where(Agent.tenant_id == tenant.id).limit(1))
             ).scalar_one_or_none()
+            await _ensure_tenant_staff_users(
+                session,
+                tenant_id=tenant.id,
+                owner_email=str(spec["owner_email"]),
+                key=key,
+                common_pw_hash=common_pw_hash,
+            )
+            await _ensure_tenant_rag_groups(
+                session,
+                tenant_id=tenant.id,
+                tenant_slug=t_slug,
+                agent_id=ag_id,
+                rag_groups=rag_groups,
+            )
+            await _ensure_tenant_customers(
+                session,
+                tenant_id=tenant.id,
+                customers=list(spec["customers"]),
+            )
+            await _ensure_tenant_chat_history(
+                session,
+                tenant_id=tenant.id,
+                agent_id=ag_id,
+                tenant_name=str(spec["tenant_name"]),
+                customers=list(spec["customers"]),
+            )
             await _ensure_tenant_business_tools(session, tenant_id=tenant.id, agent_id=ag_id, key=key)
             await session.commit()
             continue
@@ -560,35 +825,13 @@ async def ensure_5_industry_tenants(session: AsyncSession) -> None:
         await session.flush()
 
         # 1. Seed 5 Staff Users (owner, admin, manager, operator, viewer)
-        key = str(spec["key"])
-        staff_defs = [
-            (str(spec["owner_email"]), f"Prem ({key.title()} Owner)", "owner"),
-            (f"admin.{key}@gindiahr.com", f"Admin ({key.title()})", "admin"),
-            (f"manager.{key}@gindiahr.com", f"Manager ({key.title()})", "manager"),
-            (f"operator.{key}@gindiahr.com", f"Operator ({key.title()})", "operator"),
-            (f"viewer.{key}@gindiahr.com", f"Viewer ({key.title()})", "viewer"),
-        ]
-        for email, full_name, role_name in staff_defs:
-            u = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
-            if u is None:
-                u = User(
-                    email=email,
-                    password_hash=common_pw_hash,
-                    full_name=full_name,
-                    is_active=True,
-                    is_superadmin=False,
-                    email_verified=True,
-                )
-                session.add(u)
-                await session.flush()
-            session.add(
-                TenantMembership(
-                    tenant_id=tenant.id,
-                    user_id=u.id,
-                    role=role_name,
-                    allowed_menus_json=DEFAULT_ROLE_MENUS[role_name],
-                )
-            )
+        await _ensure_tenant_staff_users(
+            session,
+            tenant_id=tenant.id,
+            owner_email=str(spec["owner_email"]),
+            key=key,
+            common_pw_hash=common_pw_hash,
+        )
 
         # 2. Seed Public AI Agent
         agent = Agent(
@@ -617,38 +860,13 @@ async def ensure_5_industry_tenants(session: AsyncSession) -> None:
             )
 
         # 4. Seed Role-Scoped RAG Knowledge Groups + Ingest Real Documents
-        for kb_name, kb_role, doc_name, doc_text in spec["rag_groups"]:
-            kb = KnowledgeBase(
-                tenant_id=tenant.id,
-                name=kb_name,
-                audience_role=kb_role,
-                embedding_provider="mock",
-                embedding_model="text-embedding-3-small",
-                embedding_dimensions=128,
-            )
-            session.add(kb)
-            await session.flush()
-            session.add(AgentKnowledgeBase(tenant_id=tenant.id, agent_id=agent.id, knowledge_base_id=kb.id))
-
-            doc = Document(
-                tenant_id=tenant.id,
-                knowledge_base_id=kb.id,
-                filename=doc_name,
-                content_type="text/plain",
-                storage_path=f"seed://{t_slug}/{doc_name}",
-                status="pending",
-            )
-            session.add(doc)
-            await session.flush()
-            job = IngestionJob(
-                tenant_id=tenant.id,
-                knowledge_base_id=kb.id,
-                document_id=doc.id,
-                status="queued",
-            )
-            session.add(job)
-            await session.flush()
-            await run_ingestion_job(session, job_id=job.id, file_bytes=doc_text.encode("utf-8"))
+        await _ensure_tenant_rag_groups(
+            session,
+            tenant_id=tenant.id,
+            tenant_slug=t_slug,
+            agent_id=agent.id,
+            rag_groups=rag_groups,
+        )
 
         # 5. Seed Role-Scoped Flows
         for flow_name, flow_role in spec["flows"]:
@@ -666,30 +884,19 @@ async def ensure_5_industry_tenants(session: AsyncSession) -> None:
                 )
             )
 
-        # 6. Seed Sample Customers + Wallets
-        for c_name, c_phone, c_email, c_role, c_mem, c_bal in spec["customers"]:
-            session.add(
-                CustomerProfile(
-                    tenant_id=tenant.id,
-                    external_user_id=c_phone,
-                    audience_role=c_role,
-                    channel="web_public",
-                    display_name=c_name,
-                    phone=c_phone,
-                    email=c_email,
-                    long_memory_summary=c_mem,
-                )
-            )
-            if c_bal > 0:
-                session.add(
-                    WalletAccount(
-                        tenant_id=tenant.id,
-                        owner_type="customer",
-                        owner_id=c_phone,
-                        currency="INR",
-                        balance_minor=c_bal,
-                    )
-                )
+        # 6. Seed Sample Customers + Wallets + Chat History
+        await _ensure_tenant_customers(
+            session,
+            tenant_id=tenant.id,
+            customers=list(spec["customers"]),
+        )
+        await _ensure_tenant_chat_history(
+            session,
+            tenant_id=tenant.id,
+            agent_id=agent.id,
+            tenant_name=str(spec["tenant_name"]),
+            customers=list(spec["customers"]),
+        )
 
         await _ensure_tenant_business_tools(session, tenant_id=tenant.id, agent_id=agent.id, key=key)
         await session.commit()
