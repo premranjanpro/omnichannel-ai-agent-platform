@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api';
+import Modal from './Modal';
 import RichChatBlocks from './RichChatBlocks';
 
 type ReportTab = 'requests' | 'logins' | 'audit';
@@ -81,7 +82,7 @@ export default function ReportsPanel({
   const [requestLogs, setRequestLogs] = useState<RequestLogItem[]>([]);
   const [loginLogs, setLoginLogs] = useState<LoginLogItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [inspectItem, setInspectItem] = useState<RequestLogItem | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -156,7 +157,7 @@ export default function ReportsPanel({
 
   function resetAll() {
     clearFilters();
-    setExpandedId(null);
+    setInspectItem(null);
     setActiveTab('requests');
   }
 
@@ -345,32 +346,12 @@ export default function ReportsPanel({
                         type="button"
                         className="btn"
                         style={{ padding: '4px 8px', fontSize: 11 }}
-                        onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                        onClick={() => setInspectItem(r)}
                       >
-                        {expandedId === r.id ? 'Hide' : 'Inspect'}
+                        Inspect
                       </button>
                     </td>
                   </tr>
-                  {expandedId === r.id && (
-                    <tr key={`${r.id}-detail`}>
-                      <td colSpan={usePlatformScope ? 9 : 8} style={{ background: '#f8fafc', padding: 12 }}>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                          <div>
-                            <strong style={{ fontSize: 11 }}>Request Body (Masked):</strong>
-                            <pre style={{ fontSize: 11, background: '#fff', padding: 8, borderRadius: 6, overflowX: 'auto', margin: '4px 0 0' }}>
-                              {JSON.stringify(r.request_body, null, 2)}
-                            </pre>
-                          </div>
-                          <div>
-                            <strong style={{ fontSize: 11 }}>Response Body (Masked):</strong>
-                            <pre style={{ fontSize: 11, background: '#fff', padding: 8, borderRadius: 6, overflowX: 'auto', margin: '4px 0 0' }}>
-                              {JSON.stringify(r.response_body, null, 2)}
-                            </pre>
-                          </div>
-                        </div>
-                      </td>
-                    </tr>
-                  )}
                 </>
               ))}
               {requestLogs.length === 0 && !loading && (
@@ -473,6 +454,37 @@ export default function ReportsPanel({
           </table>
         </div>
       )}
+
+      <Modal
+        title={inspectItem ? `Inspect Payload — ${inspectItem.method} ${inspectItem.path}` : 'Inspect Payload'}
+        open={Boolean(inspectItem)}
+        onClose={() => setInspectItem(null)}
+      >
+        {inspectItem && (
+          <div style={{ display: 'grid', gap: 12, maxHeight: '75vh', overflowY: 'auto' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, fontSize: 12, background: '#f8fafc', padding: 10, borderRadius: 8 }}>
+              <div><strong>Status:</strong> {inspectItem.status_code}</div>
+              <div><strong>Latency:</strong> {inspectItem.duration_ms}ms</div>
+              <div><strong>IP:</strong> <code>{inspectItem.ip_address}</code></div>
+              <div><strong>Actor:</strong> {inspectItem.actor_email || 'anonymous'}</div>
+              <div><strong>Tenant:</strong> <code>{inspectItem.tenant_slug}</code></div>
+              <div><strong>Time:</strong> {new Date(inspectItem.created_at).toLocaleString()}</div>
+            </div>
+            <div>
+              <strong style={{ fontSize: 12 }}>Request Body (Masked):</strong>
+              <pre style={{ fontSize: 11, background: '#0f172a', color: '#e2e8f0', padding: 10, borderRadius: 8, overflowX: 'auto', margin: '6px 0 0' }}>
+                {JSON.stringify(inspectItem.request_body, null, 2)}
+              </pre>
+            </div>
+            <div>
+              <strong style={{ fontSize: 12 }}>Response Body (Masked):</strong>
+              <pre style={{ fontSize: 11, background: '#0f172a', color: '#e2e8f0', padding: 10, borderRadius: 8, overflowX: 'auto', margin: '6px 0 0' }}>
+                {JSON.stringify(inspectItem.response_body, null, 2)}
+              </pre>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
