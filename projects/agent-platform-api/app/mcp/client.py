@@ -1,24 +1,124 @@
 import json
-from typing import Any
+import shlex
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator
 
-from mcp import ClientSession
+import httpx
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.sse import sse_client
+from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
 
-async def discover_mcp_tools_http(server_url: str) -> list[dict[str, Any]]:
-    """Connect to a Streamable-HTTP MCP server and discover its tools."""
-    async with streamable_http_client(server_url) as (read_stream, write_stream, _):
-        async with ClientSession(read_stream, write_stream) as session:
-            await session.initialize()
-            tools_res = await session.list_tools()
-            return [
+@asynccontextmanager
+async def _open_mcp_session(
+    server_url: str,
+    *,
+    transport_type: str = "streamable_http",
+    headers: dict[str, str] | None = None,
+    timeout_sec: float = 15.0,
+) -> AsyncIterator[ClientSession]:
+    """Open an MCP ClientSession over streamable_http, legacy sse, or stdio."""
+    t_type = (transport_type or "streamable_http").lower()
+    if t_type == "stdio":
+        parts = shlex.split(server_url)
+        if not parts:
+            raise ValueError("STDIO transport requires a command string")
+        params = StdioServerParameters(command=parts[0], args=parts[1:])
+        async with stdio_client(params) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                yield session
+        return
+
+    if t_type == "sse":
+        async with sse_client(server_url, headers=headers or None, timeout=timeout_sec) as (
+            read_stream,
+            write_stream,
+        ):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                yield session
+        return
+
+    # Default: Streamable HTTP
+    http_client = httpx.AsyncClient(headers=headers or None, timeout=timeout_sec) if headers else None
+    try:
+        kwargs: dict[str, Any] = {}
+        if http_client is not None:
+            kwargs["http_client"] = http_client
+        async with streamable_http_client(server_url, **kwargs) as (read_stream, write_stream, _):
+            async with ClientSession(read_stream, write_stream) as session:
+                await session.initialize()
+                yield session
+    finally:
+        if http_client is not None:
+            await http_client.aclose()
+
+
+async def discover_mcp_bundle(
+    server_url: str,
+    *,
+    transport_type: str = "streamable_http",
+    headers: dict[str, str] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Discover MCP tools, resources, and prompts as distinct protocol primitives."""
+    async with _open_mcp_session(
+        server_url, transport_type=transport_type, headers=headers
+    ) as session:
+        tools_res = await session.list_tools()
+        tools = [
+            {
+                "name": t.name,
+                "description": t.description or "",
+                "input_schema": t.inputSchema,
+            }
+            for t in tools_res.tools
+        ]
+
+        resources: list[dict[str, Any]] = []
+        try:
+            res_list = await session.list_resources()
+            resources = [
                 {
-                    "name": t.name,
-                    "description": t.description or "",
-                    "input_schema": t.inputSchema,
+                    "uri": str(r.uri),
+                    "name": r.name or str(r.uri),
+                    "description": r.description or "",
+                    "mime_type": r.mimeType or "text/plain",
                 }
-                for t in tools_res.tools
+                for r in res_list.resources
             ]
+        except Exception:
+            resources = []
+
+        prompts: list[dict[str, Any]] = []
+        try:
+            prm_list = await session.list_prompts()
+            prompts = [
+                {
+                    "name": p.name,
+                    "description": p.description or "",
+                    "arguments": [
+                        {
+                            "name": a.name,
+                            "description": a.description or "",
+                            "required": bool(a.required),
+                        }
+                        for a in (p.arguments or [])
+                    ],
+                }
+                for p in prm_list.prompts
+            ]
+        except Exception:
+            prompts = []
+
+        return {"tools": tools, "resources": resources, "prompts": prompts}
+
+
+async def discover_mcp_tools_http(server_url: str) -> list[dict[str, Any]]:
+    """Backwards-compatible helper returning discovered MCP tools."""
+    bundle = await discover_mcp_bundle(server_url, transport_type="streamable_http")
+    return bundle["tools"]
 
 
 async def call_mcp_tool_http(
@@ -26,16 +126,64 @@ async def call_mcp_tool_http(
     *,
     tool_name: str,
     arguments: dict[str, Any],
+    transport_type: str = "streamable_http",
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Invoke a tool on a Streamable-HTTP MCP server."""
-    async with streamable_http_client(server_url) as (read_stream, write_stream, _):
-        async with ClientSession(read_stream, write_stream) as session:
-            await session.initialize()
-            result = await session.call_tool(tool_name, arguments=arguments)
-            texts = [getattr(c, "text", str(c)) for c in result.content]
-            if len(texts) == 1:
-                try:
-                    return {"is_error": result.isError, "data": json.loads(texts[0])}
-                except json.JSONDecodeError:
-                    return {"is_error": result.isError, "data": texts[0]}
-            return {"is_error": result.isError, "data": texts}
+    """Invoke a tool on an MCP server (Streamable HTTP, SSE, or STDIO)."""
+    async with _open_mcp_session(
+        server_url, transport_type=transport_type, headers=headers
+    ) as session:
+        result = await session.call_tool(tool_name, arguments=arguments)
+        texts = [getattr(c, "text", str(c)) for c in result.content]
+        if len(texts) == 1:
+            try:
+                return {"is_error": result.isError, "data": json.loads(texts[0])}
+            except json.JSONDecodeError:
+                return {"is_error": result.isError, "data": texts[0]}
+        return {"is_error": result.isError, "data": texts}
+
+
+async def read_mcp_resource(
+    server_url: str,
+    *,
+    uri: str,
+    transport_type: str = "streamable_http",
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Read a contextual MCP Resource by URI."""
+    async with _open_mcp_session(
+        server_url, transport_type=transport_type, headers=headers
+    ) as session:
+        res = await session.read_resource(uri)  # type: ignore[arg-type]
+        contents = [
+            {
+                "uri": str(getattr(c, "uri", uri)),
+                "mime_type": getattr(c, "mimeType", "text/plain"),
+                "text": getattr(c, "text", ""),
+            }
+            for c in (res.contents or [])
+        ]
+        return {"uri": uri, "contents": contents}
+
+
+async def render_mcp_prompt(
+    server_url: str,
+    *,
+    prompt_name: str,
+    arguments: dict[str, str] | None = None,
+    transport_type: str = "streamable_http",
+    headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Render a reusable MCP Prompt template."""
+    async with _open_mcp_session(
+        server_url, transport_type=transport_type, headers=headers
+    ) as session:
+        res = await session.get_prompt(prompt_name, arguments=arguments or {})
+        messages = [
+            {
+                "role": str(m.role),
+                "content": getattr(m.content, "text", str(m.content)),
+            }
+            for m in (res.messages or [])
+        ]
+        return {"prompt_name": prompt_name, "description": res.description or "", "messages": messages}

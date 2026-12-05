@@ -516,9 +516,25 @@ class McpConnection(Base):
     transport_type: Mapped[str] = mapped_column(String(32), default="http", nullable=False)
     server_url: Mapped[str] = mapped_column(String(500), nullable=False)
     allow_private_network: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    vault_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("secret_vault_entries.id", ondelete="SET NULL"), nullable=True
+    )
     discovered_tools_json: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON, default=list, nullable=False
     )
+    discovered_resources_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, default=list, nullable=False
+    )
+    discovered_prompts_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON, default=list, nullable=False
+    )
+    tool_policies_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    health_status: Mapped[str] = mapped_column(String(32), default="healthy", nullable=False)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    circuit_state: Mapped[str] = mapped_column(String(16), default="closed", nullable=False)
+    avg_latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_health_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    schema_version: Mapped[str] = mapped_column(String(64), default="1", nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -1194,3 +1210,89 @@ class AgentRoutine(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class McpExecutionLog(Base):
+    """Observability & audit log for MCP tool, resource, and prompt invocations."""
+
+    __tablename__ = "mcp_execution_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    connection_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("mcp_connections.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16), default="tool", nullable=False)  # tool | resource | prompt
+    target_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    input_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    output_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="success", nullable=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AgentExecutionRun(Base):
+    """Durable multi-step orchestration run supporting dynamic planning, delegation, resume, and Run Replay."""
+
+    __tablename__ = "agent_execution_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    channel: Mapped[str] = mapped_column(String(32), default="api", nullable=False)
+    user_request: Mapped[str] = mapped_column(Text, nullable=False)
+    intent: Mapped[str] = mapped_column(String(120), default="general", nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), default="PENDING", nullable=False, index=True
+    )  # PENDING | RUNNING | WAITING_APPROVAL | COMPLETED | FAILED | COMPENSATED
+    plan_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    context_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    final_response: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    total_cost_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class AgentExecutionStep(Base):
+    """Individual durable task checkpoint inside an AgentExecutionRun."""
+
+    __tablename__ = "agent_execution_steps"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("agent_execution_runs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    step_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    step_order: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    assigned_agent_slug: Mapped[str] = mapped_column(String(120), default="default", nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    parallel_group: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    depends_on_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), default="PENDING", nullable=False
+    )  # PENDING | RUNNING | WAITING_APPROVAL | COMPLETED | FAILED | COMPENSATED
+    input_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    output_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    verification_status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    error_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )

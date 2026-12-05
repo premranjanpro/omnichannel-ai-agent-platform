@@ -1,8 +1,11 @@
 import { FormEvent, useMemo, useState } from 'react';
+import McpHubCard from './McpHubCard';
 import Modal from './Modal';
 import { MarketplacePluginItem } from './PluginsApisPanel';
 
 export default function PluginsPage({
+  token,
+  onNotice,
   marketplace,
   onConnectGoogle,
   installPluginId,
@@ -11,6 +14,8 @@ export default function PluginsPage({
   setPluginCredsJson,
   onInstallPlugin,
 }: {
+  token: string;
+  onNotice: (msg: string) => void;
   marketplace: MarketplacePluginItem[];
   onConnectGoogle: () => Promise<void>;
   installPluginId: string;
@@ -159,6 +164,8 @@ export default function PluginsPage({
           </form>
         )}
       </Modal>
+
+      <McpHubCard token={token} onNotice={onNotice} />
     </div>
   );
 }

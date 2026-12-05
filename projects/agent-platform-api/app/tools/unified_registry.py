@@ -17,7 +17,7 @@ from app.database.models import (
 )
 from app.integrations.google_oauth import get_valid_google_credentials
 from app.llm.base import ToolSpec
-from app.mcp.client import call_mcp_tool_http
+from app.mcp.hub import invoke_mcp_with_governance
 from app.payments.service import create_dynamic_payment_link
 from app.plugins.registry import get_plugin
 from app.tools.event_hooks import dispatch_api_event_hooks
@@ -105,15 +105,21 @@ async def collect_agent_tools(
         )
     )
     for mcp_conn in mcp_res.scalars().all():
+        if mcp_conn.circuit_state == "open":
+            continue
+        policies = mcp_conn.tool_policies_json or {}
         for m_tool in mcp_conn.discovered_tools_json or []:
             t_name = str(m_tool.get("name", ""))
             if not t_name:
+                continue
+            pol = policies.get(t_name) or {}
+            if pol.get("enabled") is False or pol.get("permission") == "restricted":
                 continue
             fq_name = f"mcp__{t_name}"
             bindings[fq_name] = RegisteredToolBinding(
                 spec=ToolSpec(
                     name=fq_name,
-                    description=str(m_tool.get("description", "")),
+                    description=f"[{mcp_conn.name}] {m_tool.get('description', '')}".strip(),
                     parameters_schema=m_tool.get("input_schema") or {"type": "object", "properties": {}},
                 ),
                 kind="mcp",
@@ -228,10 +234,13 @@ async def execute_unified_tool(
         )
 
     if binding.kind == "mcp" and binding.mcp_conn:
-        res = await call_mcp_tool_http(
-            binding.mcp_conn.server_url,
-            tool_name=binding.raw_tool_name,
+        res = await invoke_mcp_with_governance(
+            db,
+            conn=binding.mcp_conn,
+            kind="tool",
+            target_name=binding.raw_tool_name,
             arguments=arguments,
+            confirmed=bool(arguments.get("_confirmed")),
         )
         return {"mcp_server": binding.mcp_conn.name, "tool_name": binding.raw_tool_name, "result": res}
 

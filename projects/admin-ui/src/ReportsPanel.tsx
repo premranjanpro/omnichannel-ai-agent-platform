@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api';
 import Modal from './Modal';
 import RichChatBlocks from './RichChatBlocks';
+import RunReplayPanel from './RunReplayPanel';
 
 type ReportTab = 'requests' | 'logins' | 'audit';
 
@@ -485,6 +486,8 @@ export default function ReportsPanel({
           </div>
         )}
       </Modal>
+
+      <RunReplayPanel token={token} />
     </div>
   );
 }

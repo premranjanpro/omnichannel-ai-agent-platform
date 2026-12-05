@@ -1,3 +1,4 @@
+import json
 from typing import Any
 from uuid import UUID
 
@@ -5,9 +6,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.billing_cost.ledger import record_cost_entry
-from app.database.models import Agent, AgentDelegationRule, AuditLog
+from app.database.models import Agent, AgentDelegationRule, AgentScheduleConfig, AuditLog
 from app.llm.base import ChatMessage
 from app.llm.factory import resolve_llm_from_config
+from app.tools.discovery import discover_relevant_tools
+from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
 
 
 async def delegate_task_to_specialist(
@@ -18,9 +21,10 @@ async def delegate_task_to_specialist(
     target_slug: str,
     task_brief: str,
     customer_context: str = "",
+    conversation_id: UUID | None = None,
     depth: int = 0,
 ) -> dict[str, Any]:
-    """Delegate a complex sub-task from Public Agent to an internal specialist agent with depth guard."""
+    """Delegate a sub-task to a specialist agent with its own role-scoped tools, budget, and depth guard."""
     if depth >= 2:
         return {
             "delegated": False,
@@ -56,6 +60,20 @@ async def delegate_task_to_specialist(
     if rule is not None and depth >= rule.max_depth:
         return {"delegated": False, "error": f"Depth limit ({rule.max_depth}) reached for '{target.name}'."}
 
+    sched_cfg = (
+        await db.execute(select(AgentScheduleConfig).where(AgentScheduleConfig.agent_id == target.id))
+    ).scalar_one_or_none()
+    max_steps = min(4, sched_cfg.max_actions_per_run if sched_cfg and sched_cfg.max_actions_per_run else 3)
+
+    # Gather ONLY the specialist agent's own allowed tools (strict boundary enforcement)
+    bindings = await collect_agent_tools(
+        db, tenant_id=tenant_id, agent_id=target.id, audience_role="all"
+    )
+    if sched_cfg and sched_cfg.allowed_tool_names_json:
+        allowed = set(sched_cfg.allowed_tool_names_json)
+        bindings = {k: v for k, v in bindings.items() if k in allowed}
+    tool_specs = discover_relevant_tools(task_brief, bindings, top_k=8)
+
     provider, resolved_model, _scope = await resolve_llm_from_config(
         db,
         model_config_id=target.model_config_id,
@@ -67,8 +85,8 @@ async def delegate_task_to_specialist(
             role="system",
             content=(
                 f"{target.system_prompt}\n"
-                f"You are executing a delegated internal sub-task for the customer-facing agent. "
-                f"Return a concise, actionable result."
+                f"You are executing a delegated internal sub-task for the coordinator agent. "
+                f"Use your assigned tools if needed and return a concise, factual result."
             ),
         ),
         ChatMessage(
@@ -76,33 +94,76 @@ async def delegate_task_to_specialist(
             content=f"Task Brief: {task_brief}\nCustomer Context: {customer_context or 'N/A'}",
         ),
     ]
-    res = await provider.generate_with_tools(
-        messages, model=resolved_model, tools=[], temperature=target.temperature
-    )
+
+    total_in = 0
+    total_out = 0
+    final_content = ""
+    actions_taken: list[dict[str, Any]] = []
+
+    for _ in range(max_steps):
+        res = await provider.generate_with_tools(
+            messages, model=resolved_model, tools=tool_specs, temperature=target.temperature
+        )
+        total_in += res.input_tokens
+        total_out += res.output_tokens
+        if not res.tool_calls:
+            final_content = res.content
+            break
+        for tc in res.tool_calls:
+            binding = bindings.get(tc.name)
+            if binding is None:
+                t_out: dict[str, Any] = {"error": f"Specialist '{target.slug}' is not permitted to use '{tc.name}'"}
+            else:
+                t_out = await execute_unified_tool(
+                    db,
+                    tenant_id=tenant_id,
+                    agent_id=target.id,
+                    conversation_id=conversation_id or target.id,
+                    binding=binding,
+                    arguments=tc.arguments or {},
+                )
+            actions_taken.append({"tool_name": tc.name, "result": t_out})
+            messages.append(
+                ChatMessage(
+                    role="tool",
+                    tool_call_id=tc.id,
+                    name=tc.name,
+                    content=json.dumps(t_out, default=str),
+                )
+            )
+    else:
+        final_content = "Specialist completed delegated tool steps."
+
     await record_cost_entry(
         db,
         tenant_id=tenant_id,
         agent_id=target.id,
         model_tier="deep",
-        model_id=resolved_model,
-        input_tokens=res.input_tokens,
-        output_tokens=res.output_tokens,
+        model_id=res.model,
+        input_tokens=total_in,
+        output_tokens=total_out,
     )
     db.add(
         AuditLog(
             tenant_id=tenant_id,
-            actor_user_id=None,
             action="agent.task_delegated",
             target_type="agent",
             target_id=str(target.id),
-            details_json={"source_agent_id": str(source_agent_id), "target_slug": target_slug, "depth": depth + 1},
+            details_json={
+                "source_agent_id": str(source_agent_id),
+                "target_slug": target.slug,
+                "task_brief": task_brief[:240],
+                "tools_used": [a["tool_name"] for a in actions_taken],
+            },
         )
     )
-    await db.flush()
+    await db.commit()
+
     return {
         "delegated": True,
         "specialist_name": target.name,
         "specialist_slug": target.slug,
-        "depth": depth + 1,
-        "result": res.content,
+        "model_used": res.model,
+        "actions_taken": actions_taken,
+        "result": final_content,
     }

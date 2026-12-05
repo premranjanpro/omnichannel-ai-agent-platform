@@ -1677,6 +1677,8 @@ export default function App() {
 
       {tab === 'plugins' && (
         <PluginsPage
+          token={token}
+          onNotice={setNotice}
           marketplace={marketplace as MarketplacePluginItem[]}
           onConnectGoogle={connectGoogleWorkspace}
           installPluginId={installPluginId}

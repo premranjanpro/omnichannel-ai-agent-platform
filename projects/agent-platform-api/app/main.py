@@ -37,6 +37,8 @@ from app.integrations.router import router as integrations_router
 from app.models_registry.router import router as models_router
 from app.ops.router import router as ops_router
 from app.payments.router import router as payments_router
+from app.mcp.router import router as mcp_hub_router
+from app.orchestration.router import router as orchestration_router
 from app.plugins.router import router as plugins_router
 from app.rag.router import router as rag_router
 from app.realtime.router import router as realtime_router
@@ -139,6 +141,16 @@ async def lifespan(_app: FastAPI):
                     "ALTER TABLE api_tools ADD COLUMN IF NOT EXISTS example_input_json JSON NOT NULL DEFAULT '{}'",
                     "ALTER TABLE api_tools ADD COLUMN IF NOT EXISTS example_output_json JSON NOT NULL DEFAULT '{}'",
                     "ALTER TABLE api_tools ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1",
+                    "ALTER TABLE mcp_connections ADD COLUMN IF NOT EXISTS vault_entry_id UUID",
+                    "ALTER TABLE mcp_connections ADD COLUMN IF NOT EXISTS discovered_resources_json JSON NOT NULL DEFAULT '[]'",
+                    "ALTER TABLE mcp_connections ADD COLUMN IF NOT EXISTS discovered_prompts_json JSON NOT NULL DEFAULT '[]'",
+                    "ALTER TABLE mcp_connections ADD COLUMN IF NOT EXISTS tool_policies_json JSON NOT NULL DEFAULT '{}'",
+                    "ALTER TABLE mcp_connections ADD COLUMN IF NOT EXISTS health_status VARCHAR(32) NOT NULL DEFAULT 'healthy'",
+                    "ALTER TABLE mcp_connections ADD COLUMN IF NOT EXISTS consecutive_failures INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE mcp_connections ADD COLUMN IF NOT EXISTS circuit_state VARCHAR(16) NOT NULL DEFAULT 'closed'",
+                    "ALTER TABLE mcp_connections ADD COLUMN IF NOT EXISTS avg_latency_ms INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE mcp_connections ADD COLUMN IF NOT EXISTS last_health_check_at TIMESTAMPTZ",
+                    "ALTER TABLE mcp_connections ADD COLUMN IF NOT EXISTS schema_version VARCHAR(64) NOT NULL DEFAULT '1'",
                 ]:
                     await session.execute(text(stmt))
                 await session.commit()
@@ -318,6 +330,8 @@ def create_app() -> FastAPI:
     app.include_router(ai_coach_router)
     app.include_router(incidents_router)
     app.include_router(heartbeats_router)
+    app.include_router(mcp_hub_router)
+    app.include_router(orchestration_router)
 
     return app
 
