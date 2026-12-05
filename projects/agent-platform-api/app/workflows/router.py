@@ -20,8 +20,17 @@ class CreateFlowRequest(BaseModel):
     agent_id: UUID
     name: str = Field(min_length=2, max_length=120)
     description: str = Field(default="", max_length=1000)
+    audience_role: str = Field(default="all", max_length=64)
     nodes: list[dict[str, Any]]
     edges: list[dict[str, Any]]
+
+
+class UpdateFlowRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    description: str | None = Field(default=None, max_length=1000)
+    audience_role: str | None = Field(default=None, max_length=64)
+    nodes: list[dict[str, Any]] | None = None
+    edges: list[dict[str, Any]] | None = None
 
 
 class FlowOut(BaseModel):
@@ -29,6 +38,7 @@ class FlowOut(BaseModel):
     agent_id: UUID
     name: str
     description: str
+    audience_role: str = "all"
     nodes: list[dict[str, Any]]
     edges: list[dict[str, Any]]
     version: int
@@ -70,6 +80,7 @@ async def create_flow(
         agent_id=body.agent_id,
         name=body.name.strip(),
         description=body.description.strip(),
+        audience_role=body.audience_role.strip() or "all",
         nodes_json=body.nodes,
         edges_json=body.edges,
     )
@@ -91,6 +102,7 @@ async def create_flow(
         agent_id=flow.agent_id,
         name=flow.name,
         description=flow.description,
+        audience_role=flow.audience_role,
         nodes=flow.nodes_json,
         edges=flow.edges_json,
         version=flow.version,
@@ -113,6 +125,7 @@ async def list_flows(
             agent_id=f.agent_id,
             name=f.name,
             description=f.description,
+            audience_role=f.audience_role,
             nodes=f.nodes_json,
             edges=f.edges_json,
             version=f.version,
@@ -120,6 +133,74 @@ async def list_flows(
         )
         for f in res.scalars().all()
     ]
+
+
+@router.put("/flows/{flow_id}", response_model=FlowOut)
+async def update_flow(
+    flow_id: UUID,
+    body: UpdateFlowRequest,
+    auth: AuthContext = Depends(require_permission("flows", "edit")),
+    db: AsyncSession = Depends(get_db),
+) -> FlowOut:
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(Flow).where(Flow.id == flow_id, Flow.tenant_id == auth.tenant.id)
+    )
+    flow = res.scalar_one_or_none()
+    if flow is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Flow not found")
+    if body.name is not None:
+        flow.name = body.name.strip()
+    if body.description is not None:
+        flow.description = body.description.strip()
+    if body.audience_role is not None:
+        flow.audience_role = body.audience_role.strip() or "all"
+    if body.nodes is not None:
+        flow.nodes_json = body.nodes
+    if body.edges is not None:
+        flow.edges_json = body.edges
+    flow.version = (flow.version or 1) + 1
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="flow.updated",
+            target_type="flow",
+            target_id=str(flow.id),
+            details_json={"version": flow.version, "node_count": len(flow.nodes_json or [])},
+        )
+    )
+    await db.commit()
+    await db.refresh(flow)
+    return FlowOut(
+        id=flow.id,
+        agent_id=flow.agent_id,
+        name=flow.name,
+        description=flow.description,
+        audience_role=flow.audience_role,
+        nodes=flow.nodes_json,
+        edges=flow.edges_json,
+        version=flow.version,
+        created_at=flow.created_at,
+    )
+
+
+@router.delete("/flows/{flow_id}")
+async def delete_flow(
+    flow_id: UUID,
+    auth: AuthContext = Depends(require_permission("flows", "edit")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(Flow).where(Flow.id == flow_id, Flow.tenant_id == auth.tenant.id)
+    )
+    flow = res.scalar_one_or_none()
+    if flow is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Flow not found")
+    await db.delete(flow)
+    await db.commit()
+    return {"deleted": True, "id": str(flow_id)}
 
 
 @router.post("/flows/{flow_id}/run")
