@@ -32,7 +32,7 @@ def test_p0_1_strict_default_deny_rls_policy_sql():
         Path(__file__).resolve().parents[1]
         / "alembic"
         / "versions"
-        / "0010_strict_postgres_rls.py"
+        / "0022_strict_postgres_rls.py"
     )
     spec = importlib.util.spec_from_file_location("strict_rls", mig_path)
     mod = importlib.util.module_from_spec(spec)

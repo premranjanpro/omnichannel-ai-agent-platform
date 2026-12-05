@@ -1,7 +1,7 @@
 """Strict default-deny PostgreSQL Row-Level Security (RLS) across all tenant-scoped tables
 
-Revision ID: 0010_strict_postgres_rls
-Revises: 0009_postgres_rls
+Revision ID: 0022_strict_postgres_rls
+Revises: 0021_api_event_hooks_and_leads
 Create Date: 2026-12-05
 """
 
@@ -9,8 +9,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0010_strict_postgres_rls"
-down_revision: str | Sequence[str] | None = "0009_postgres_rls"
+revision: str = "0022_strict_postgres_rls"
+down_revision: str | Sequence[str] | None = "0021_api_event_hooks_and_leads"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
