@@ -66,12 +66,13 @@ export default function SettingsPanel({
   onNavigate: (tab: 'models' | 'team' | 'plugins' | 'reports') => void;
 }) {
   const [subTab, setSubTab] = useState<'branding' | 'workspace' | 'campaigns'>(() => {
-    const seg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[1];
+    const parts = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+    const seg = parts[0] === 'account' ? parts[2] : parts[1];
     return seg === 'workspace' || seg === 'campaigns' ? seg : 'branding';
   });
 
   useEffect(() => {
-    const targetPath = `/campaigns/${subTab}`;
+    const targetPath = `/account/campaigns/${subTab}`;
     if (window.location.pathname !== targetPath || window.location.search) {
       window.history.replaceState(null, '', targetPath);
     }

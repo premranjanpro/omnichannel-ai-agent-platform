@@ -56,12 +56,13 @@ export default function CustomersPanel({
 }) {
   const [notice, setNotice] = useState('');
   const [viewMode, setViewMode] = useState<'customers' | 'leads'>(() => {
-    const seg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[1];
+    const parts = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+    const seg = parts[0] === 'account' ? parts[2] : parts[1];
     return seg === 'leads' ? 'leads' : 'customers';
   });
 
   useEffect(() => {
-    const targetPath = `/customers/${viewMode}`;
+    const targetPath = `/account/customers/${viewMode}`;
     if (window.location.pathname !== targetPath || window.location.search) {
       window.history.replaceState(null, '', targetPath);
     }

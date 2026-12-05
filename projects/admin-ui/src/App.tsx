@@ -201,37 +201,64 @@ const VALID_TABS: TabKey[] = [
 ];
 
 function getInitialTabFromUrl(): TabKey {
-  const seg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[0] as TabKey;
+  const parts = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+  const seg = (parts[0] === 'account' ? parts[1] : parts[0]) as TabKey | undefined;
   if (seg && VALID_TABS.includes(seg)) return seg;
   const qp = new URLSearchParams(window.location.search).get('page') as TabKey | null;
-  return qp && VALID_TABS.includes(qp) ? qp : 'agents';
+  return qp && VALID_TABS.includes(qp) ? qp : 'dashboard';
+}
+
+function getInitialAuthModeFromUrl(): 'login' | 'signup' | 'forgot' | 'reset' {
+  const seg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[0];
+  if (seg === 'signup') return 'signup';
+  if (seg === 'forgot-password') return 'forgot';
+  if (seg === 'reset-password') return 'reset';
+  return 'login';
 }
 
 export default function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('agentos_token'));
   const [me, setMe] = useState<MeInfo | null>(null);
   const [tab, setTab] = useState<TabKey>(getInitialTabFromUrl);
+  const [authMode, setAuthMode] = useState<'login' | 'signup' | 'forgot' | 'reset'>(getInitialAuthModeFromUrl);
+  const [authLoading, setAuthLoading] = useState(false);
 
   useEffect(() => {
+    if (!token || !me) {
+      const authPath =
+        authMode === 'signup'
+          ? '/signup'
+          : authMode === 'forgot'
+            ? '/forgot-password'
+            : authMode === 'reset'
+              ? '/reset-password'
+              : '/signin';
+      if (window.location.pathname !== authPath || window.location.search) {
+        window.history.replaceState(null, '', authPath);
+      }
+      return;
+    }
+
     const parts = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
-    const currentPage = parts[0] || '';
-    const subTab = ['reports', 'campaigns', 'customers'].includes(tab) && currentPage === tab && parts[1]
-      ? `/${parts[1]}`
+    const currentPage = parts[0] === 'account' ? parts[1] || '' : parts[0] || '';
+    const existingSub = parts[0] === 'account' ? parts[2] : parts[1];
+    const subTab = ['reports', 'campaigns', 'customers'].includes(tab) && currentPage === tab && existingSub
+      ? `/${existingSub}`
       : '';
-    const targetPath = `/${tab}${subTab}`;
+    const targetPath = `/account/${tab}${subTab}`;
     if (window.location.pathname !== targetPath || window.location.search) {
       window.history.replaceState(null, '', targetPath);
     }
-  }, [tab]);
+  }, [token, me, tab, authMode]);
 
   useEffect(() => {
     const onPopState = () => {
       setTab(getInitialTabFromUrl());
+      setAuthMode(getInitialAuthModeFromUrl());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
-  const [authMode, setAuthMode] = useState<'login' | 'signup' | 'forgot' | 'reset'>('login');
   const [email, setEmail] = useState('premranjan.pro@gmail.com');
   const [password, setPassword] = useState('');
   const [resetCode, setResetCode] = useState('');
@@ -355,7 +382,8 @@ export default function App() {
     apiRequest<MeInfo>('/api/v1/auth/me', {}, token)
       .then((info) => {
         setMe(info);
-        const pathSeg = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/')[0];
+        const parts = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+        const pathSeg = parts[0] === 'account' ? parts[1] : parts[0];
         const hasExplicitPage = Boolean(pathSeg && VALID_TABS.includes(pathSeg as TabKey));
         if (info.is_superadmin && !info.active_tenant_id && !hasExplicitPage) {
           setTab('superadmin');
@@ -366,6 +394,8 @@ export default function App() {
           !info.allowed_menus.includes(tab)
         ) {
           setTab((info.allowed_menus[0] as TabKey) || 'inbox');
+        } else if (!hasExplicitPage) {
+          setTab('dashboard');
         }
       })
       .catch(() => {
@@ -439,21 +469,26 @@ export default function App() {
   async function handleLogin(e: FormEvent) {
     e.preventDefault();
     setAuthError('');
+    setAuthLoading(true);
     try {
       const res = await apiRequest<{ access_token: string }>('/api/v1/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: email.trim(), password }),
       });
       localStorage.setItem('agentos_token', res.access_token);
+      setTab('dashboard');
       setToken(res.access_token);
     } catch (err) {
       setAuthError((err as Error).message);
+    } finally {
+      setAuthLoading(false);
     }
   }
 
   async function handleSignup(e: FormEvent) {
     e.preventDefault();
     setAuthError('');
+    setAuthLoading(true);
     try {
       const res = await apiRequest<{ access_token: string }>('/api/v1/auth/register-tenant', {
         method: 'POST',
@@ -461,14 +496,17 @@ export default function App() {
           tenant_name: signupTenantName,
           tenant_slug: signupTenantSlug,
           full_name: signupFullName,
-          email,
+          email: email.trim(),
           password,
         }),
       });
       localStorage.setItem('agentos_token', res.access_token);
+      setTab('dashboard');
       setToken(res.access_token);
     } catch (err) {
       setAuthError((err as Error).message);
+    } finally {
+      setAuthLoading(false);
     }
   }
 
@@ -1024,8 +1062,8 @@ export default function App() {
               <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" required />
               {authError && <div style={{ color: '#dc2626', fontSize: 13 }}>{authError}</div>}
               {authInfoMsg && <div style={{ color: '#16a34a', fontSize: 13 }}>{authInfoMsg}</div>}
-              <button type="submit" className="btn btn-primary" style={{ padding: 11 }}>
-                Sign In
+              <button type="submit" className="btn btn-primary" style={{ padding: 11 }} disabled={authLoading}>
+                {authLoading ? 'Signing in...' : 'Sign In'}
               </button>
               <button
                 type="button"
@@ -1063,8 +1101,8 @@ export default function App() {
               <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Work Email" required />
               <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" required />
               {authError && <div style={{ color: '#dc2626', fontSize: 13 }}>{authError}</div>}
-              <button type="submit" className="btn btn-primary" style={{ padding: 11 }}>
-                Create Workspace &amp; Sign In
+              <button type="submit" className="btn btn-primary" style={{ padding: 11 }} disabled={authLoading}>
+                {authLoading ? 'Creating Workspace...' : 'Create Workspace & Sign In'}
               </button>
             </form>
           )}
@@ -1249,7 +1287,7 @@ export default function App() {
               <button onClick={() => { setShowPasswordModal(true); setShowProfileMenu(false); }}>
                 Change Password
               </button>
-              <button className="btn-danger" onClick={() => { localStorage.removeItem('agentos_token'); setToken(null); }}>
+              <button className="btn-danger" onClick={() => { localStorage.removeItem('agentos_token'); setToken(null); setMe(null); setAuthMode('login'); }}>
                 Logout
               </button>
             </div>
