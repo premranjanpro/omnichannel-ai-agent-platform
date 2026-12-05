@@ -191,3 +191,58 @@ async def update_agent(
     await db.commit()
     await db.refresh(agent)
     return _to_out(agent)
+
+
+@router.post("/specialist-pack", response_model=list[AgentOut], status_code=status.HTTP_201_CREATED)
+async def create_specialist_agents_pack(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[AgentOut]:
+    """1-click provision connected Specialist Agents (Sales, Follow-Up, Support) for this tenant."""
+    assert auth.tenant is not None
+    t_slug = auth.tenant.slug
+    specs = [
+        (
+            "Puruva Sales & Lead Qualifier",
+            "sales-qualifier",
+            f"{t_slug}-sales",
+            "Capture leads, qualify budget/intent (hot/warm/cold), analyze requirements, and hand off hot leads.",
+        ),
+        (
+            "Puruva Follow-Up & Outreach",
+            "followup-outreach",
+            f"{t_slug}-followup",
+            "Send automated follow-up emails/SMS/WhatsApp to warm/hot leads, schedule callbacks, and skip cold leads.",
+        ),
+        (
+            "Puruva Support & Booking",
+            "support-booking",
+            f"{t_slug}-support",
+            "Answer RAG questions, book appointments/services/orders, and generate payment links.",
+        ),
+    ]
+    created: list[Agent] = []
+    for name, slug, pub_slug, prompt in specs:
+        existing = (
+            await db.execute(
+                select(Agent).where(Agent.tenant_id == auth.tenant.id, Agent.slug == slug)
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            created.append(existing)
+            continue
+        ag = Agent(
+            tenant_id=auth.tenant.id,
+            name=name,
+            slug=slug,
+            public_slug=pub_slug,
+            industry="general",
+            system_prompt=prompt,
+            is_public=True,
+            status="active",
+        )
+        db.add(ag)
+        await db.flush()
+        created.append(ag)
+    await db.commit()
+    return [_to_out(a) for a in created]

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api';
+import RichChatBlocks from './RichChatBlocks';
 
 type ReportTab = 'requests' | 'logins' | 'audit';
 
@@ -254,6 +255,43 @@ export default function ReportsPanel({
       {error && (
         <div style={{ padding: 10, marginBottom: 14, borderRadius: 8, background: '#fef2f2', color: '#991b1b', fontSize: 13 }}>
           {error}
+        </div>
+      )}
+
+      {activeTab === 'requests' && requestLogs.length > 0 && (
+        <div className="card" style={{ marginBottom: 14 }}>
+          <RichChatBlocks
+            blocks={[
+              {
+                type: 'chart',
+                chart_type: 'bar',
+                title: 'API Traffic by Status Code',
+                series: [
+                  { label: '2xx OK', value: requestLogs.filter((r) => r.status_code < 400).length, color: '#10b981' },
+                  { label: '4xx Blocked', value: requestLogs.filter((r) => r.status_code >= 400 && r.status_code < 500).length, color: '#f59e0b' },
+                  { label: '5xx Error', value: requestLogs.filter((r) => r.status_code >= 500).length, color: '#ef4444' },
+                ],
+              },
+            ]}
+          />
+        </div>
+      )}
+
+      {activeTab === 'logins' && loginLogs.length > 0 && (
+        <div className="card" style={{ marginBottom: 14 }}>
+          <RichChatBlocks
+            blocks={[
+              {
+                type: 'chart',
+                chart_type: 'bar',
+                title: 'Login Attempts (Success vs Failed)',
+                series: [
+                  { label: 'Success', value: loginLogs.filter((l) => l.status === 'success').length, color: '#10b981' },
+                  { label: 'Failed', value: loginLogs.filter((l) => l.status !== 'success').length, color: '#ef4444' },
+                ],
+              },
+            ]}
+          />
         </div>
       )}
 

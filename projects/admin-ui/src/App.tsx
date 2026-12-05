@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react';
+import AdminCopilotDrawer from './AdminCopilotDrawer';
 import ApiEventsModal from './ApiEventsModal';
 import { apiRequest } from './api';
 import CustomersPanel, { CustomerProfileItem } from './CustomersPanel';
@@ -220,6 +221,7 @@ export default function App() {
   const [govAllowIps, setGovAllowIps] = useState('');
   const [govBlockIps, setGovBlockIps] = useState('');
   const [eventHookTool, setEventHookTool] = useState<{ id: string; name: string } | null>(null);
+  const [showCopilot, setShowCopilot] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [showAddAgentModal, setShowAddAgentModal] = useState(false);
@@ -1136,6 +1138,16 @@ export default function App() {
         </div>
 
         <div className="header-actions">
+          {me.active_tenant_id && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ padding: '6px 12px', fontSize: 12 }}
+              onClick={() => setShowCopilot((v) => !v)}
+            >
+              Ask Puruva AI
+            </button>
+          )}
           {me.impersonated_by && (
             <button className="btn" style={{ background: '#fef3c7', borderColor: '#f59e0b', color: '#92400e' }} onClick={exitImpersonation}>
               Exit Silent Login
@@ -1391,6 +1403,21 @@ export default function App() {
                   + {ind.toUpperCase()} Pack
                 </button>
               ))}
+              <button
+                type="button"
+                className="btn"
+                onClick={async () => {
+                  try {
+                    const created = await apiRequest<AgentItem[]>('/api/v1/agents/specialist-pack', { method: 'POST' }, token);
+                    setNotice(`Provisioned ${created.length} connected Specialist Agents (Sales, Follow-Up, Support)!`);
+                    if (me) await refreshTenantData(token, me);
+                  } catch (err) {
+                    setNotice(err instanceof Error ? err.message : 'Failed to create specialist pack');
+                  }
+                }}
+              >
+                + 3 Specialist Agents Pack
+              </button>
               <button className="btn-primary" onClick={() => setShowAddAgentModal(true)}>+ New Agent</button>
             </div>
           </div>
@@ -1886,6 +1913,12 @@ export default function App() {
           <button type="submit" className="btn btn-primary">Save Governance &amp; IP Rules</button>
         </form>
       </Modal>
+
+      <AdminCopilotDrawer
+        token={token}
+        open={showCopilot}
+        onClose={() => setShowCopilot(false)}
+      />
 
       <ApiEventsModal
         token={token}

@@ -2,27 +2,27 @@
 
 An enterprise-grade, **multi-tenant, multi-industry AI Agent SaaS platform** built with **FastAPI, PostgreSQL (`pgvector` + Row-Level Security), Redis + ARQ workers, React/TypeScript, LiveKit Voice, and WhatsApp Cloud API**.
 
-Designed so a single control plane can power completely isolated AI assistants across **Cab/Mobility, Hospitality, Healthcare, Education, and E-Commerce** — with **role-scoped RAG knowledge, visual multi-node conversation flows, dynamic OpenAPI/MCP tool execution, customer wallets, and granular staff RBAC**.
+Designed so a single control plane powers completely isolated AI assistants across **11 Industries** (**Cab/Mobility, Hospitality, Healthcare, Education, E-Commerce, Real Estate, Finance & Loans, Salon & Wellness, Auto & EV Care, Legal & CA, and Food & Cloud Kitchen**) — with **role-scoped RAG knowledge, stateful multi-node flows, dynamic OpenAPI/MCP tool execution, generative UI chat blocks (charts, tables, forms), customer wallets, and granular `read/add/edit` RBAC**.
 
 ---
 
 ## Live Platform Screenshots
 
-### 1. Tenant Analytics & Usage Dashboard
-Real-time conversation resolution, AI vs. human handoff rate, token/voice quota consumption, and customer wallet ledger.
-![Tenant Analytics Dashboard](docs/screenshots/admin-dashboard.png)
+### 1. Admin AI Copilot (`Ask Puruva AI`) & Live Dashboard
+Admins can query live workspace data in natural language (*"Aaj ke kitne leads aaye?"*, *"Hot leads ko mail kar do"*, *"Cold leads ko skip kar do"*) and receive live **KPI cards, SVG bar charts, data tables, and one-click action chips**.
+![Admin AI Copilot](docs/screenshots/admin-copilot.png)
 
-### 2. Visual Flow Builder (Role-Scoped Multi-Node Flows)
-Drag-and-drop conversation graphs injected directly into the AI runtime for structured industry workflows (e.g., Cab Booking, Hospital Triage, Hotel Check-in).
+### 2. Rich Generative UI & Infinite Scroll Chat (`Puruva AI`)
+End-users authenticate via Mobile OTP, load paginated chat history as they scroll up, and receive **structured booking tables, interactive inline forms, source citations, and quick-action chips** — not just plain text.
+![Public Chat Rich UI](docs/screenshots/public-chat-rich-ui.png)
+
+### 3. Visual Flow Builder (Stateful Multi-Node Flows)
+Drag-and-drop conversation graphs tracked per conversation (`FlowRun.current_node_id`) for deterministic branching + natural LLM execution.
 ![Visual Flow Builder](docs/screenshots/flow-builder.png)
 
-### 3. Team & Granular Menu RBAC
-Per-staff role & menu permissions (`owner`, `admin`, `manager`, `operator`, `viewer`) enforced at both the React navigation bar and FastAPI route dependencies (`require_menu`).
+### 4. Team & Granular `Read / Add / Edit` RBAC + IP Policies
+Per-staff, per-menu `Read / Add / Edit` permissions enforced at both React UI and FastAPI route level (`require_permission`), plus Tenant/Superadmin IP Allowlists & Blocklists.
 ![Team & Menu RBAC](docs/screenshots/team-rbac.png)
-
-### 4. White-Label Public Chat Portal (`Puruva AI`)
-Animated AI assistant widget with mobile OTP authentication, customer memory, and role-scoped RAG + tool responses.
-![Public Chat Portal](docs/screenshots/public-chat-puruva.png)
 
 ---
 
@@ -31,56 +31,83 @@ Animated AI assistant widget with mobile OTP authentication, customer memory, an
 ```mermaid
 flowchart LR
     subgraph Channels["Omnichannel Entrypoints"]
-        Web["Public Chat Widget (React)"]
+        Web["Public Chat Widget (Infinite History + Rich UI)"]
         WA["WhatsApp Cloud API + Templates"]
         Voice["LiveKit Voice Agent"]
+        Copilot["Admin AI Copilot"]
     end
 
-    subgraph API["FastAPI Control Plane & AI Runtime"]
-        Auth["Auth, JWT & Route RBAC (require_menu)"]
+    subgraph API["FastAPI Control Plane & AI Orchestrator"]
+        Auth["JWT, IP Policy, Read-Only/Timed Block & RBAC"]
         Orch["Orchestration Runtime"]
-        Flow["Role-Scoped Flow Injection"]
-        RAG["Hybrid Search (pgvector + Lexical)"]
-        Tools["Unified Tool / OpenAPI / MCP Executor"]
+        Flow["Stateful Flow Engine (FlowRun)"]
+        RAG["RAG Pipeline (Query Rewriter + Confidence Gate)"]
+        Tools["Unified Registry (OpenAPI + MCP + Lifecycle + Event Hooks)"]
     end
 
     subgraph Data["Data, Vault & Async Workers"]
         PG[("PostgreSQL + pgvector + RLS")]
         Vault["Fernet Encrypted Secret Vault"]
         Redis[("Redis Cache & Rate Limiter")]
-        ARQ["ARQ Background Workers"]
+        Biz["Business API (:8001) / Client APIs"]
     end
 
-    Web & WA & Voice --> Auth --> Orch
+    Web & WA & Voice & Copilot --> Auth --> Orch
     Orch --> Flow & RAG & Tools
+    Tools --> Biz
     Orch --> PG & Redis
     Tools --> Vault
-    ARQ --> PG & Redis
 ```
 
 ---
 
-## Key Engineering Highlights
+## How a Tenant Connects Their Business APIs (No-Code Setup)
 
-- **Multi-Tenant Isolation & Security:**
-  - PostgreSQL **Row-Level Security (RLS)** + strict `tenant_id` scoping on every query.
-  - Superuser console with audited **tenant impersonation** (`Exit Silent Login`) and searchable **`AuditLog` trail**.
-  - **Fernet-encrypted Secret Vault** for tenant BYOK LLM keys, WhatsApp tokens, LiveKit credentials, and payment gateway secrets.
-- **Role-Scoped AI Agent Runtime (No Static Forms):**
-  - End-users authenticate via Mobile OTP (`DEV_OTP_BYPASS` gated for non-production) and resolve to an `audience_role` (e.g., `customer`, `driver`, `corporate`, `patient`, `student`).
-  - At inference time, the runtime filters **RAG Knowledge Groups**, **Active Flows**, and **API/MCP Tools** strictly by `audience_role` — ensuring internal driver/staff docs never leak to customers.
-- **Multi-Provider LLM Registry (BYOK + Local):**
-  - One-click presets for **Groq**, **OpenAI**, **Google Gemini**, **Anthropic**, **OpenRouter**, **Ollama**, and **vLLM**.
-- **Granular Staff RBAC (`allowed_menus`):**
-  - Backend `require_menu("<key>")` FastAPI dependency + dynamic parent/sub-menu UI filtering so restricted staff only see and call authorized modules.
-- **Monetization, Wallets & Channels:**
-  - Dual-scope **Payment Gateways** (Platform + Tenant), **Customer Wallets** with immutable `WalletLedger`, **WhatsApp Cloud API** templates & contacts, **LiveKit** voice calls, and **Human-in-the-Loop** Live Inbox + Tool Approvals.
+1. **Import OpenAPI or Bind Endpoint (`AI Studio -> Plugins & APIs`):**
+   - Click **`+ Import OpenAPI / Bind API`**, enter your Base URL (e.g., `http://business-api:8001` or your own CRM/ERP URL), and paste your OpenAPI JSON spec.
+   - All endpoints are discovered automatically and stored in `api_tools` with SSRF protection.
+2. **Assign User Role (`audience_role`):**
+   - Each tool is scoped to a business role (`customer`, `driver`, `vendor`, `corporate`, `patient`, `doctor`, `broker`, etc.).
+   - Example: A **Driver** asking *"What are my earnings today?"* can invoke `get_driver_earnings`, while a **Customer** never sees or accesses driver/vendor APIs.
+3. **Configure Event Hooks (`Events & AI Reaction` Modal):**
+   - Pick a **1-Click Preset** (`Lead Capture`, `Appointment`, `Product Order`, `Payment Collection`) or customize:
+     - **On API Success / Failure -> Email, SMS, WhatsApp:** Toggle notifications with `{{customer_name}}`, `{{booking_id}}` templates.
+     - **How AI Should React:** Plain-English instruction (e.g., *"Confirm booking `CAB-2026-9001` warmly and offer a payment link"*).
 
 ---
 
-## Pre-Seeded Multi-Industry Demo Tenants
+## How AI Agent, Orchestrator, Stateful Flow & MCP Work Together
 
-On startup, `ensure_5_industry_tenants` seeds 5 complete industry workspaces (password: `12345678`), each with 5 staff accounts (`owner`, `admin`, `manager`, `operator`, `viewer`), industry roles, role-scoped RAG documents, flows, and sample customer wallets:
+When a user sends `"Book a cab from Airport to City Center"`:
+1. **Auth & Governance:** Validates Customer JWT / Tenant status / IP Allowlist & Blocklist.
+2. **Stateful Flow Engine (`FlowRun`):** Advances the active role-scoped `Flow` graph (`trigger -> condition -> ai_reply -> end`), persisting state in PostgreSQL.
+3. **RAG Pipeline (`run_rag_pipeline`):** Rewrites follow-up queries using recent turns, runs hybrid `pgvector` + BM25 search scoped to `KnowledgeBase.audience_role`, checks the **Confidence Gate** to prevent hallucinations, and attaches source citations.
+4. **Unified Tool / MCP Execution:** `collect_agent_tools` loads role-scoped **OpenAPI tools**, **MCP servers** (`projects/mcp-servers`), **Marketplace Plugins**, **Payment Links**, and **Universal AI Lifecycle Tools** (`capture_and_analyze_lead`, `schedule_followup`, `book_appointment_or_service`).
+5. **Event Hooks + Rich UI Reply:**
+   - Executes `POST /api/cab/bookings` on `business-api:8001`
+   - Dispatches configured Email/SMS/WhatsApp hooks
+   - Returns natural reply + `ui_blocks` (**Confirmed Booking Table + Follow-Up / Payment Action Chips**):
+   > *"Confirm booking ID CAB-2026-9001 and offer payment link. (booking_id: CAB-2026-9001, status: confirmed, vehicle_type: sedan, pickup: Airport, drop: City Center)"*
+
+---
+
+## What an Admin Can Ask the Admin AI Copilot (`Ask Puruva AI`)
+
+Every tenant can spin up connected specialist agents (**+ 3 Specialist Agents Pack**: `Sales & Lead Qualifier`, `Follow-Up & Outreach`, `Support & Booking`) and manage operations conversationally in **Admin Studio**:
+
+| Admin Prompt | What the AI Executes | Output Returned in Chat |
+| --- | --- | --- |
+| *"Aaj ke kitne leads aaye?"* | Queries live `lead_records` for today + total | **KPI Row + Lead Score Bar Chart + Recent Leads Table** |
+| *"Kounsa lead follow up ke liye hai?"* | Filters pending `follow_up_at` / qualified leads | **Pending Follow-Ups Table + Quick Action Chips** |
+| *"Hot leads ko mail kar do"* | Dispatches real emails via `mailer`, logs `AuditLog`, marks `contacted` | **Confirmation KPI + Emailed Leads Table** |
+| *"Cold leads ko skip kar do"* | Updates cold leads to `status = 'skipped'` + logs `AuditLog` | **Skipped Leads Table + Next Action Chips** |
+| *"Har agent ka task dikhao"* | Lists all connected specialist agents & their task scopes | **Connected Agents Table** |
+
+---
+
+## Pre-Seeded 11 Industry Tenants (Password: `12345678`)
+
+Each sector is seeded with 5 RBAC staff users (`owner`, `admin`, `manager`, `operator`, `viewer`), specialist AI agents, role-scoped RAG documents, stateful flows, role-scoped `business-api` tools, and sample customer wallets:
 
 | Industry | Tenant Slug | Owner Login |
 | --- | --- | --- |
@@ -89,68 +116,48 @@ On startup, `ensure_5_industry_tenants` seeds 5 complete industry workspaces (pa
 | **Healthcare** | `apex-hospital` | `prem.hospital@gindiahr.com` |
 | **Education** | `sunrise-school` | `prem.school@gindiahr.com` |
 | **E-Commerce** | `bharatmart-shop` | `prem.shop@gindiahr.com` |
+| **Real Estate** | `skyline-realty` | `prem.realestate@gindiahr.com` |
+| **Finance & Loans** | `finserve-advisors` | `prem.finance@gindiahr.com` |
+| **Salon & Wellness** | `glow-wellness` | `prem.salon@gindiahr.com` |
+| **Auto & EV Care** | `evcare-motors` | `prem.auto@gindiahr.com` |
+| **Legal & CA** | `lexcorp-advisory` | `prem.legal@gindiahr.com` |
+| **Food & Kitchen** | `spicecraft-kitchen` | `prem.food@gindiahr.com` |
 
 ---
 
-## Tech Stack
+## Enterprise Governance, Security & Unified Reports
 
-- **Backend:** Python 3.12, FastAPI, SQLAlchemy (Async), Alembic, Pydantic v2, ARQ
-- **Database & Cache:** PostgreSQL 16 (`pgvector`), Redis 7
-- **Frontend:** React 18, TypeScript, Vite (`projects/admin-ui` & `projects/public-chat-web`)
-- **Voice & Channels:** LiveKit, Meta WhatsApp Cloud API, Mailpit (local SMTP)
-- **Testing:** `pytest` + `pytest-asyncio` (32 backend test suites), **Playwright** E2E browser suite
+- **Granular `read / add / edit` RBAC:** Per-menu permissions enforced on every API route (`require_permission`) and UI button (`canDo`).
+- **Superadmin Tenant Governance:** Set any tenant to `Active`, `Read-Only`, `Blocked`, or **Timed Block (`blocked_until`)**.
+- **IP Allowlist & Blocklist:** Exact IP & CIDR filtering configurable by both Tenant Admins and Superadmin.
+- **Unified Reports Hub (`Reports & Logs`):** Single clean page with **API Request/Response Logs** (secrets masked), **Login & IP Logs**, **Audit Trail**, SVG status charts, **Search, Filters, Clear Filter, Reset & Refresh**.
 
 ---
 
 ## Quick Start (Docker Compose)
 
 ```bash
-# 1. Copy environment template
 cp .env.example .env
-
-# 2. Start all services (Postgres, Redis, API, Workers, Admin UI, Public Chat, Mailpit)
 docker compose up -d --build
 ```
 
 - **Admin Studio UI:** http://localhost:5173
 - **Public Chat Portal:** http://localhost:5174
-- **FastAPI Docs (Swagger):** http://localhost:8000/docs
-- **Mailpit (Local Email OTPs):** http://localhost:8025
+- **Platform FastAPI Docs:** http://localhost:8000/docs
+- **Multi-Industry Business API:** http://localhost:8001/docs
+- **Mailpit (Local Email Testing):** http://localhost:8025
 
 ---
 
 ## Running Automated Tests
 
-### Backend Test Suite (`pytest`)
 ```bash
+# Backend Suite (37 tests)
 cd projects/agent-platform-api
 pytest -q
-# 32 passed
-```
 
-### Playwright E2E Browser Suite
-```bash
+# Playwright Browser E2E Suite (4 tests)
 cd projects/e2e
 npm install
 npx playwright test
-# 4 passed (Superadmin impersonation, Staff RBAC, Dashboard/Audit/Flow Builder, Public Chat OTP)
-```
-
----
-
-## Repository Structure
-
-```text
-├── projects/
-│   ├── agent-platform-api/   # FastAPI backend, Alembic migrations, AI runtime, 32 pytest suites
-│   ├── admin-ui/             # React + TS multi-tenant Admin Studio & Flow Builder
-│   ├── public-chat-web/      # White-label Public Chat & Voice portal (Puruva AI)
-│   ├── agent-workers/        # ARQ background workers (RAG ingestion, campaigns, voice)
-│   ├── mcp-servers/          # Tenant-scoped MCP tool server
-│   ├── business-api/         # Sample external OpenAPI business service
-│   └── e2e/                  # Playwright end-to-end browser test suite
-├── docs/
-│   └── screenshots/          # Live UI screenshots for documentation
-├── sample-data/              # Industry RAG docs & OpenAPI specs
-└── docker-compose.yml        # Full-stack local orchestration
 ```

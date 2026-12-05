@@ -1,7 +1,8 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AnimatedAgentAvatar from './AnimatedAgentAvatar';
 import CallModal from './CallModal';
 import CheckoutView from './CheckoutView';
+import RichChatBlocks, { UiBlock } from './RichChatBlocks';
 
 interface Citation {
   filename: string;
@@ -26,6 +27,7 @@ interface ChatItem {
   reply_to_message_id?: string | null;
   citations?: Citation[];
   ui_cards?: UICard[];
+  ui_blocks?: UiBlock[];
 }
 
 interface AgentMeta {
@@ -72,6 +74,10 @@ export default function App() {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [replyTo, setReplyTo] = useState<ChatItem | null>(null);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [nextBeforeId, setNextBeforeId] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const chatScrollRef = useRef<HTMLElement | null>(null);
 
   // First-time Mobile + OTP Login state
   const [customerName, setCustomerName] = useState<string>(
@@ -111,6 +117,63 @@ export default function App() {
       .then((data: AgentMeta) => setAgent(data))
       .catch((err: Error) => setError(err.message));
   }, [publicSlug]);
+
+  useEffect(() => {
+    if (!customerToken || !publicSlug) return;
+    fetch(
+      `${API_BASE}/api/v1/public/chat/${encodeURIComponent(publicSlug)}/history?limit=20&session_id=${encodeURIComponent(sessionId)}`,
+      { headers: { Authorization: `Bearer ${customerToken}` } },
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((hist) => {
+        if (!hist) return;
+        if (hist.conversation_id) setConversationId(hist.conversation_id);
+        if (Array.isArray(hist.messages) && hist.messages.length > 0) {
+          setMessages(hist.messages);
+          setHasMoreHistory(Boolean(hist.has_more));
+          setNextBeforeId(hist.next_before_id || null);
+          setTimeout(() => {
+            if (chatScrollRef.current) {
+              chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+            }
+          }, 50);
+        }
+      })
+      .catch(() => {});
+  }, [customerToken, publicSlug, sessionId]);
+
+  const loadOlderMessages = useCallback(async () => {
+    if (!customerToken || !hasMoreHistory || !nextBeforeId || loadingOlder) return;
+    const container = chatScrollRef.current;
+    const prevScrollHeight = container ? container.scrollHeight : 0;
+    setLoadingOlder(true);
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/public/chat/${encodeURIComponent(publicSlug)}/history?limit=20&before_id=${encodeURIComponent(nextBeforeId)}&session_id=${encodeURIComponent(sessionId)}`,
+        { headers: { Authorization: `Bearer ${customerToken}` } },
+      );
+      if (!res.ok) return;
+      const hist = await res.json();
+      if (Array.isArray(hist.messages) && hist.messages.length > 0) {
+        setMessages((prev) => {
+          const seen = new Set(prev.map((m) => m.id).filter(Boolean));
+          const older = (hist.messages as ChatItem[]).filter((m) => !m.id || !seen.has(m.id));
+          return [...older, ...prev];
+        });
+        setHasMoreHistory(Boolean(hist.has_more));
+        setNextBeforeId(hist.next_before_id || null);
+        requestAnimationFrame(() => {
+          if (container) {
+            container.scrollTop = container.scrollHeight - prevScrollHeight;
+          }
+        });
+      } else {
+        setHasMoreHistory(false);
+      }
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [customerToken, hasMoreHistory, nextBeforeId, loadingOlder, publicSlug, sessionId]);
 
   useEffect(() => {
     if (!customerToken) return;
@@ -173,6 +236,7 @@ export default function App() {
           text: data.reply,
           citations: data.citations || [],
           ui_cards: data.ui_cards || [],
+          ui_blocks: data.ui_blocks || [],
         },
       ]);
     } catch (err) {
@@ -395,7 +459,31 @@ export default function App() {
         </div>
       </header>
 
-      <main style={{ flex: 1, overflowY: 'auto', padding: 20, background: '#f8fafc' }}>
+      <main
+        ref={chatScrollRef}
+        onScroll={(e) => {
+          if (e.currentTarget.scrollTop < 40 && hasMoreHistory && !loadingOlder) {
+            void loadOlderMessages();
+          }
+        }}
+        style={{ flex: 1, overflowY: 'auto', padding: 20, background: '#f8fafc' }}
+      >
+        {loadingOlder && (
+          <div style={{ textAlign: 'center', fontSize: 12, color: '#64748b', marginBottom: 10 }}>
+            Loading older messages...
+          </div>
+        )}
+        {hasMoreHistory && !loadingOlder && messages.length > 0 && (
+          <div style={{ textAlign: 'center', marginBottom: 10 }}>
+            <button
+              type="button"
+              onClick={() => void loadOlderMessages()}
+              style={{ fontSize: 11, padding: '4px 10px', borderRadius: 999, border: '1px solid #cbd5e1', background: '#fff', color: '#475569', cursor: 'pointer' }}
+            >
+              Load older messages
+            </button>
+          </div>
+        )}
         {error && (
           <div style={{ padding: 14, borderRadius: 10, background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca' }}>
             {error}
@@ -448,6 +536,18 @@ export default function App() {
                   )}
                 </div>
               ))}
+              {m.role === 'assistant' && m.ui_blocks && m.ui_blocks.length > 0 && (
+                <RichChatBlocks
+                  blocks={m.ui_blocks}
+                  onAction={(msgText) => void sendMessageText(msgText)}
+                  onFormSubmit={(title, values) => {
+                    const formatted = Object.entries(values)
+                      .map(([k, v]) => `${k}: ${v}`)
+                      .join(', ');
+                    void sendMessageText(`${title} — ${formatted}`);
+                  }}
+                />
+              )}
               {m.citations && m.citations.length > 0 && (
                 <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid #e2e8f0', fontSize: 11, color: '#4b5563' }}>
                   <strong>Sources:</strong>{' '}

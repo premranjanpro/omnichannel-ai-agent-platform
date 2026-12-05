@@ -19,6 +19,7 @@ from app.database.models import (
     CustomerProfile,
     Flow,
     KnowledgeBase,
+    LeadRecord,
     LoginLog,
     Message,
     TenantMembership,
@@ -535,6 +536,28 @@ async def list_tenant_audit_logs(
     return out
 
 
+class AdminCopilotRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/me/admin-ai/chat")
+async def admin_copilot_chat(
+    body: AdminCopilotRequest,
+    auth: AuthContext = Depends(require_permission("dashboard", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Admin AI Copilot: query live leads/analytics, email leads, skip leads, or inspect agents."""
+    from app.tools.admin_copilot import run_admin_copilot_turn
+
+    assert auth.tenant is not None
+    return await run_admin_copilot_turn(
+        db,
+        tenant_id=auth.tenant.id,
+        actor_user_id=auth.user.id,
+        message=body.message,
+    )
+
+
 @router.patch("/me/branding")
 async def update_tenant_branding(
     body: BrandingUpdateRequest,
@@ -859,3 +882,25 @@ async def list_tenant_audit_logs(
                 continue
         out.append(item)
     return out
+
+
+class AdminCopilotRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/me/admin-ai/chat")
+async def admin_copilot_chat(
+    body: AdminCopilotRequest,
+    auth: AuthContext = Depends(require_permission("dashboard", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Admin AI Copilot: query live leads/analytics, email leads, skip leads, or inspect agents."""
+    from app.tools.admin_copilot import run_admin_copilot_turn
+
+    assert auth.tenant is not None
+    return await run_admin_copilot_turn(
+        db,
+        tenant_id=auth.tenant.id,
+        actor_user_id=auth.user.id,
+        message=body.message,
+    )

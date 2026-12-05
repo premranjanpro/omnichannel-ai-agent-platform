@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api';
+import RichChatBlocks from './RichChatBlocks';
 
 interface AnalyticsData {
   tenant_name: string;
@@ -174,14 +175,29 @@ export default function DashboardPanel({
               {Object.keys(data.conversations.by_channel).length === 0 ? (
                 <p style={{ color: '#64748b', fontSize: 13 }}>No conversations recorded yet.</p>
               ) : (
-                <div style={{ display: 'grid', gap: 8 }}>
-                  {Object.entries(data.conversations.by_channel).map(([ch, cnt]) => (
-                    <div key={ch} style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 10px', background: '#f8fafc', borderRadius: 8 }}>
-                      <span style={{ fontWeight: 600, textTransform: 'capitalize' }}>{ch}</span>
-                      <span className="badge">{cnt}</span>
-                    </div>
-                  ))}
-                </div>
+                <>
+                  <RichChatBlocks
+                    blocks={[
+                      {
+                        type: 'chart',
+                        chart_type: 'bar',
+                        series: Object.entries(data.conversations.by_channel).map(([ch, cnt], idx) => ({
+                          label: ch,
+                          value: cnt,
+                          color: ['#4f46e5', '#0ea5e9', '#10b981', '#f59e0b'][idx % 4],
+                        })),
+                      },
+                    ]}
+                  />
+                  <div style={{ display: 'grid', gap: 6, marginTop: 10 }}>
+                    {Object.entries(data.conversations.by_channel).map(([ch, cnt]) => (
+                      <div key={ch} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', background: '#f8fafc', borderRadius: 8 }}>
+                        <span style={{ fontWeight: 600, textTransform: 'capitalize' }}>{ch}</span>
+                        <span className="badge">{cnt}</span>
+                      </div>
+                    ))}
+                  </div>
+                </>
               )}
               <div style={{ marginTop: 14, fontSize: 12, color: '#64748b' }}>
                 RAG Knowledge Groups: <strong>{data.resources.knowledge_bases}</strong>

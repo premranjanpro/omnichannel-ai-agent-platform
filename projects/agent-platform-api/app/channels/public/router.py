@@ -3,9 +3,9 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import jwt
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.channels.public.customer_auth import (
@@ -17,7 +17,7 @@ from app.channels.voice.livekit_client import _livekit_admin_jwt
 from app.core.config import get_settings
 from app.core.rate_limit import public_chat_limiter
 from app.core.vault import decrypt_secret_dict
-from app.database.models import Agent, SecretVaultEntry, Tenant, VoiceCall, VoiceChannel
+from app.database.models import Agent, Conversation, Message, SecretVaultEntry, Tenant, VoiceCall, VoiceChannel
 from app.database.session import get_db
 from app.orchestration.runtime import CanonicalMessage, QuotaExceededError, run_agent_turn
 from app.realtime.ws_manager import realtime_hub
@@ -93,6 +93,48 @@ def _build_ui_cards(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 }
             )
     return cards
+
+
+def _build_ui_blocks(actions: list[dict[str, Any]], user_message: str) -> list[dict[str, Any]]:
+    """Build dynamic generative UI blocks (tables, KPIs, forms, action chips) from tool results."""
+    blocks: list[dict[str, Any]] = []
+    for act in actions:
+        tool_name = str(act.get("tool_name") or "action")
+        res = act.get("result")
+        if isinstance(res, dict) and res:
+            rows = [[str(k).replace("_", " ").title(), str(v)] for k, v in list(res.items())[:8]]
+            blocks.append(
+                {
+                    "type": "table",
+                    "title": f"Result: {tool_name.replace('_', ' ').title()}",
+                    "columns": ["Field", "Value"],
+                    "rows": rows,
+                }
+            )
+            blocks.append(
+                {
+                    "type": "action_chips",
+                    "chips": [
+                        {"label": "Schedule Follow-Up", "message": "Schedule a WhatsApp follow-up for this"},
+                        {"label": "Get Payment Link", "message": "Send me a payment link for this"},
+                    ],
+                }
+            )
+    low = user_message.lower()
+    if not actions and any(k in low for k in ("book", "appointment", "visit", "quote", "form")):
+        blocks.append(
+            {
+                "type": "form",
+                "title": "Quick Booking & Inquiry Form",
+                "submit_label": "Submit Details",
+                "fields": [
+                    {"name": "name", "label": "Your Name", "type": "text", "placeholder": "e.g. Aarav"},
+                    {"name": "contact", "label": "Mobile / Email", "type": "text", "placeholder": "+9198..."},
+                    {"name": "details", "label": "Requirement / Preferred Slot", "type": "text", "placeholder": "Tomorrow 11 AM"},
+                ],
+            }
+        )
+    return blocks
 
 
 @router.get("/resolve-host")
@@ -293,6 +335,7 @@ async def public_chat(
             },
         )
 
+    ui_blocks = _build_ui_blocks(res.actions_performed, body.message)
     return {
         "conversation_id": str(res.conversation_id),
         "message_id": str(res.message_id),
@@ -303,8 +346,80 @@ async def public_chat(
         "flow_step": res.flow_state,
         "actions_performed": res.actions_performed,
         "ui_cards": _build_ui_cards(res.actions_performed),
+        "ui_blocks": ui_blocks,
         "verified_customer": verified_customer,
         "paused_for_human": res.paused_for_human,
+    }
+
+
+@router.get("/chat/{public_slug}/history")
+async def get_public_chat_history(
+    public_slug: str,
+    session_id: str = Query(default="anon", min_length=1, max_length=120),
+    limit: int = Query(default=20, ge=1, le=50),
+    before_id: UUID | None = Query(default=None),
+    authorization: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return paginated chat history (newest chunk or older messages before `before_id`)."""
+    agent, tenant = await _resolve_public_agent(db, public_slug)
+    ext_id = session_id
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_tok = authorization.split(" ", 1)[1].strip()
+        try:
+            claims = decode_customer_token(raw_tok)
+            if claims.get("tenant_id") == str(tenant.id) and claims.get("sub"):
+                ext_id = str(claims["sub"])
+        except Exception:
+            pass
+
+    conv_res = await db.execute(
+        select(Conversation.id)
+        .where(
+            Conversation.tenant_id == tenant.id,
+            Conversation.agent_id == agent.id,
+            Conversation.external_user_id == ext_id,
+        )
+        .order_by(desc(Conversation.updated_at))
+    )
+    conv_ids = list(conv_res.scalars().all())
+    if not conv_ids:
+        return {"conversation_id": None, "messages": [], "has_more": False, "next_before_id": None}
+
+    stmt = (
+        select(Message)
+        .where(
+            Message.tenant_id == tenant.id,
+            Message.conversation_id.in_(conv_ids),
+        )
+        .order_by(desc(Message.created_at))
+    )
+    if before_id is not None:
+        anchor = await db.get(Message, before_id)
+        if anchor is not None and anchor.tenant_id == tenant.id:
+            stmt = stmt.where(Message.created_at < anchor.created_at)
+
+    rows = list((await db.execute(stmt.limit(limit + 1))).scalars().all())
+    has_more = len(rows) > limit
+    chunk = rows[:limit]
+    chunk.reverse()  # chronological order
+
+    messages_out = [
+        {
+            "id": str(m.id),
+            "conversation_id": str(m.conversation_id),
+            "role": "user" if m.role == "user" else "assistant",
+            "text": m.content,
+            "citations": (m.metadata_json or {}).get("citations", []),
+            "created_at": m.created_at.isoformat(),
+        }
+        for m in chunk
+    ]
+    return {
+        "conversation_id": str(conv_ids[0]),
+        "messages": messages_out,
+        "has_more": has_more,
+        "next_before_id": messages_out[0]["id"] if has_more and messages_out else None,
     }
 
 
