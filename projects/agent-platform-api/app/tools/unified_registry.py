@@ -20,7 +20,9 @@ from app.llm.base import ToolSpec
 from app.mcp.client import call_mcp_tool_http
 from app.payments.service import create_dynamic_payment_link
 from app.plugins.registry import get_plugin
+from app.tools.event_hooks import dispatch_api_event_hooks
 from app.tools.executor import execute_api_tool
+from app.tools.lifecycle_tools import LIFECYCLE_TOOL_SPECS, execute_lifecycle_tool
 
 
 @dataclass
@@ -150,6 +152,15 @@ async def collect_agent_tools(
             raw_tool_name="create_dynamic_payment_link",
         )
 
+    # 5. Universal AI Lifecycle Tools (Lead Capture/Analysis, Follow-Up, Appointment/Service)
+    for spec in LIFECYCLE_TOOL_SPECS:
+        if spec.name not in bindings:
+            bindings[spec.name] = RegisteredToolBinding(
+                spec=spec,
+                kind="builtin_lifecycle",
+                raw_tool_name=spec.name,
+            )
+
     return bindings
 
 
@@ -185,7 +196,36 @@ async def execute_unified_tool(
             agent_id=agent_id,
             conversation_id=conversation_id,
         )
-        return {"tool_name": binding.raw_tool_name, "status": run.status, "result": run.data}
+        outcome_key = "on_success" if run.status == "success" else "on_failure"
+        hook_ctx = {
+            **arguments,
+            "status": run.status,
+            "result": run.data if isinstance(run.data, dict) else {"value": run.data},
+        }
+        event_out = await dispatch_api_event_hooks(
+            db,
+            tenant_id=tenant_id,
+            tool=binding.api_tool,
+            outcome_key=outcome_key,
+            context=hook_ctx,
+        )
+        return {
+            "tool_name": binding.raw_tool_name,
+            "status": run.status,
+            "result": run.data,
+            "event_notifications": event_out.get("dispatched", []),
+            "ai_reaction_instruction": event_out.get("ai_reaction", ""),
+        }
+
+    if binding.kind == "builtin_lifecycle":
+        return await execute_lifecycle_tool(
+            db,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            tool_name=binding.raw_tool_name,
+            arguments=arguments,
+        )
 
     if binding.kind == "mcp" and binding.mcp_conn:
         res = await call_mcp_tool_http(

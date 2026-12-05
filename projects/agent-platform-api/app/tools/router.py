@@ -270,3 +270,55 @@ async def attach_tool_to_agent(
         await db.commit()
 
     return {"status": "attached", "agent_id": str(agent_id), "tool_id": str(tool_id)}
+
+
+@router.get("/tools/{tool_id}/events")
+async def get_tool_event_hooks(
+    tool_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return Email/SMS/WhatsApp event hooks & AI reaction config for a bound API tool."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(ApiTool).where(ApiTool.id == tool_id, ApiTool.tenant_id == auth.tenant.id)
+    )
+    tool = res.scalar_one_or_none()
+    if tool is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool not found")
+    return {
+        "tool_id": str(tool.id),
+        "tool_name": tool.name,
+        "event_hooks": tool.event_hooks_json or {},
+    }
+
+
+@router.patch("/tools/{tool_id}/events")
+async def update_tool_event_hooks(
+    tool_id: UUID,
+    body: dict[str, Any],
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Configure Email/SMS/WhatsApp event notifications and AI reaction rules for a bound API tool."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(ApiTool).where(ApiTool.id == tool_id, ApiTool.tenant_id == auth.tenant.id)
+    )
+    tool = res.scalar_one_or_none()
+    if tool is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool not found")
+    hooks = body.get("event_hooks") if "event_hooks" in body else body
+    tool.event_hooks_json = hooks or {}
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="tools.event_hooks_updated",
+            target_type="api_tool",
+            target_id=tool.name,
+            details_json={"has_on_success": bool((hooks or {}).get("on_success"))},
+        )
+    )
+    await db.commit()
+    return {"tool_id": str(tool.id), "tool_name": tool.name, "event_hooks": tool.event_hooks_json}

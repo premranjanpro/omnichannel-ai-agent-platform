@@ -1,6 +1,21 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api';
 import Modal from './Modal';
+
+interface LeadItem {
+  id: string;
+  customer_name: string;
+  contact_info: string;
+  source_channel: string;
+  intent_type: string;
+  ai_score: string;
+  ai_analysis_summary: string;
+  budget_or_value: string;
+  follow_up_at: string | null;
+  follow_up_channel: string;
+  status: string;
+  created_at: string;
+}
 
 export interface CustomerProfileItem {
   id: string;
@@ -40,6 +55,8 @@ export default function CustomersPanel({
   onRefresh: () => Promise<void>;
 }) {
   const [notice, setNotice] = useState('');
+  const [viewMode, setViewMode] = useState<'customers' | 'leads'>('customers');
+  const [leads, setLeads] = useState<LeadItem[]>([]);
   const [showAdd, setShowAdd] = useState(false);
   const [editTarget, setEditTarget] = useState<CustomerProfileItem | null>(null);
   const [walletTarget, setWalletTarget] = useState<CustomerProfileItem | null>(null);
@@ -182,6 +199,20 @@ export default function CustomersPanel({
     await onRefresh();
   }
 
+  const loadLeads = useCallback(async () => {
+    if (!hasTenantContext) return;
+    try {
+      const rows = await apiRequest<LeadItem[]>('/api/v1/customers/leads', {}, token);
+      setLeads(rows);
+    } catch {
+      // ignore if restricted
+    }
+  }, [hasTenantContext, token]);
+
+  useEffect(() => {
+    if (viewMode === 'leads') void loadLeads();
+  }, [viewMode, loadLeads]);
+
   if (!hasTenantContext) {
     return (
       <div className="card">
@@ -198,10 +229,71 @@ export default function CustomersPanel({
       <div className="page-header">
         <div>
           <h2 style={{ margin: 0, fontSize: 20 }}>Customers, Memory &amp; Wallets ({customers.length})</h2>
-          <div style={{ fontSize: 12, color: '#64748b' }}>Manage customer profiles, passwords, short/long memory &amp; wallet balances</div>
+          <div style={{ fontSize: 12, color: '#64748b' }}>Manage customer profiles, passwords, short/long memory, wallets &amp; AI Lead Pipeline</div>
         </div>
-        <button className="btn-primary" onClick={() => setShowAdd(true)}>+ Add Customer</button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            type="button"
+            className={`btn ${viewMode === 'customers' ? 'btn-primary' : ''}`}
+            onClick={() => setViewMode('customers')}
+          >
+            Customers ({customers.length})
+          </button>
+          <button
+            type="button"
+            className={`btn ${viewMode === 'leads' ? 'btn-primary' : ''}`}
+            onClick={() => setViewMode('leads')}
+          >
+            AI Lead Pipeline ({leads.length})
+          </button>
+          <button className="btn-primary" onClick={() => setShowAdd(true)}>+ Add Customer</button>
+        </div>
       </div>
+
+      {viewMode === 'leads' && (
+        <div className="card" style={{ padding: 0, overflow: 'hidden', marginBottom: 16 }}>
+          <table className="data-table" style={{ width: '100%', borderCollapse: 'collapse' }}>
+            <thead>
+              <tr>
+                <th>Customer / Contact</th>
+                <th>Intent</th>
+                <th>AI Score</th>
+                <th>AI Analysis Summary</th>
+                <th>Follow-Up</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {leads.map((l) => (
+                <tr key={l.id}>
+                  <td>
+                    <strong>{l.customer_name || 'Guest'}</strong>
+                    <div style={{ fontSize: 11, color: '#64748b' }}>{l.contact_info || l.source_channel}</div>
+                  </td>
+                  <td><span className="badge">{l.intent_type}</span></td>
+                  <td>
+                    <span className={`badge ${l.ai_score === 'hot' ? 'badge-warn' : 'badge-success'}`}>
+                      {l.ai_score.toUpperCase()}
+                    </span>
+                  </td>
+                  <td style={{ fontSize: 12, maxWidth: 300 }}>{l.ai_analysis_summary || '—'}</td>
+                  <td style={{ fontSize: 11 }}>
+                    {l.follow_up_at ? `${l.follow_up_channel}: ${new Date(l.follow_up_at).toLocaleString()}` : '—'}
+                  </td>
+                  <td><span className="badge">{l.status}</span></td>
+                </tr>
+              ))}
+              {leads.length === 0 && (
+                <tr>
+                  <td colSpan={6} style={{ textAlign: 'center', color: '#64748b', padding: 24 }}>
+                    No AI leads captured yet. Start a chat with Puruva AI to capture &amp; score leads automatically.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {notice && (
         <div style={{ padding: 10, marginBottom: 14, borderRadius: 10, background: '#eef2ff', color: '#3730a3', fontSize: 13 }}>

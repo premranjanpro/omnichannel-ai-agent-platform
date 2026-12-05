@@ -154,18 +154,212 @@ INDUSTRY_TENANT_SPECS = [
             ("Karan Electronics", "+919855500002", "karan.seller@example.com", "vendor", "Verified electronics seller.", 450000),
         ],
     },
+    {
+        "key": "realestate",
+        "owner_email": "prem.realestate@gindiahr.com",
+        "tenant_name": "Skyline Realty Group",
+        "tenant_slug": "skyline-realty",
+        "industry": "realestate",
+        "brand_color": "#0284c7",
+        "agent_name": "Puruva Property Advisor",
+        "agent_slug": "puruva-realty-ai",
+        "public_slug": "puruva-realty",
+        "system_prompt": (
+            "You are Puruva, an AI Property & Real Estate Advisor for Skyline Realty. "
+            "Capture buyer/tenant leads, analyze budget & location preferences, book site visits, "
+            "schedule follow-ups, and generate token booking payment links."
+        ),
+        "roles": [
+            ("customer", "Property Buyer / Tenant", "Homebuyers and commercial tenants looking to buy or rent."),
+            ("broker", "Channel Partner / Broker", "Registered real estate brokers bringing client leads."),
+        ],
+        "rag_groups": [
+            ("Buyer Project Catalog & Pricing", "customer", "realty_projects.txt", "Skyline Heights 2BHK starts at Rs 65L, 3BHK Rs 92L. Site visits open 10 AM - 7 PM daily. Token booking Rs 25,000."),
+            ("Broker Commission & RERA Rules", "broker", "broker_commission.txt", "Channel partner brokerage is 2% on agreement registration. Leads must be registered 24h before site visit."),
+        ],
+        "flows": [
+            ("Buyer Lead & Site Visit Flow", "customer"),
+            ("Broker Lead Registration Flow", "broker"),
+        ],
+        "customers": [
+            ("Rohan Malhotra", "+919866600001", "rohan.buyer@example.com", "customer", "Looking for 3BHK near Metro, budget 95L.", 2500000),
+            ("Apex Realty Brokers", "+919866600002", "apex.broker@example.com", "broker", "Gold channel partner.", 500000),
+        ],
+    },
+    {
+        "key": "finance",
+        "owner_email": "prem.finance@gindiahr.com",
+        "tenant_name": "FinServe Wealth & Loans",
+        "tenant_slug": "finserve-advisors",
+        "industry": "finance",
+        "brand_color": "#0f766e",
+        "agent_name": "Puruva Finance AI",
+        "agent_slug": "puruva-finance-ai",
+        "public_slug": "puruva-finance",
+        "system_prompt": (
+            "You are Puruva, an AI Financial & Loan Advisor for FinServe. "
+            "Qualify loan/insurance leads, analyze eligibility & EMI options, schedule advisor calls, "
+            "and collect processing fees or SIP payments securely."
+        ),
+        "roles": [
+            ("customer", "Applicant / Policyholder", "Retail borrowers and insurance customers."),
+            ("dsa", "Loan Agent / DSA", "Direct Selling Agents submitting customer applications."),
+        ],
+        "rag_groups": [
+            ("Loan Products & Interest Rates", "customer", "finance_loans.txt", "Home Loan from 8.45% p.a., Personal Loan from 10.75% p.a., Health Insurance plans from Rs 599/month. Instant KYC via PAN + Aadhaar."),
+            ("DSA Payout & Approval Matrix", "dsa", "dsa_payouts.txt", "DSA payout is 0.6% on Home Loans and 1.8% on Personal Loans disbursed before month-end."),
+        ],
+        "flows": [
+            ("Loan Eligibility & KYC Follow-Up Flow", "customer"),
+            ("DSA Application Submission Flow", "dsa"),
+        ],
+        "customers": [
+            ("Ananya Verma", "+919877700001", "ananya.fin@example.com", "customer", "Salaried applicant, interested in 40L Home Loan.", 100000),
+            ("Suresh DSA", "+919877700002", "suresh.dsa@example.com", "dsa", "Active loan partner.", 320000),
+        ],
+    },
+    {
+        "key": "salon",
+        "owner_email": "prem.salon@gindiahr.com",
+        "tenant_name": "Glow Salon & Wellness",
+        "tenant_slug": "glow-wellness",
+        "industry": "wellness",
+        "brand_color": "#db2777",
+        "agent_name": "Puruva Wellness Concierge",
+        "agent_slug": "puruva-salon-ai",
+        "public_slug": "puruva-salon",
+        "system_prompt": (
+            "You are Puruva, an AI Concierge for Glow Salon & Wellness. "
+            "Recommend beauty/spa services, book stylist appointments, sell membership packages, "
+            "collect booking payments, and schedule post-visit care follow-ups."
+        ),
+        "roles": [
+            ("customer", "Salon Client", "Guests booking hair, skin, and spa appointments."),
+            ("stylist", "Stylist / Therapist", "Internal salon specialists checking schedules."),
+        ],
+        "rag_groups": [
+            ("Salon Services & Package Menu", "customer", "salon_menu.txt", "Haircut & Styling Rs 799, Keratin Spa Rs 3,499, HydraFacial Rs 2,999. Gold Membership Rs 4,999 gives 20% off all services."),
+            ("Stylist Commission & Shift Policy", "stylist", "stylist_policy.txt", "Senior stylists earn 25% service commission and 10% on retail haircare product sales."),
+        ],
+        "flows": [
+            ("Salon Appointment & Package Flow", "customer"),
+            ("Stylist Daily Roster Flow", "stylist"),
+        ],
+        "customers": [
+            ("Meera Nair", "+919888800001", "meera.glow@example.com", "customer", "Gold member, prefers weekend morning slots.", 499900),
+            ("Kabir Stylist", "+919888800002", "kabir.stylist@example.com", "stylist", "Senior hair specialist.", 150000),
+        ],
+    },
+    {
+        "key": "auto",
+        "owner_email": "prem.auto@gindiahr.com",
+        "tenant_name": "EVCare Motors & Service",
+        "tenant_slug": "evcare-motors",
+        "industry": "automotive",
+        "brand_color": "#1d4ed8",
+        "agent_name": "Puruva Auto Advisor",
+        "agent_slug": "puruva-auto-ai",
+        "public_slug": "puruva-auto",
+        "system_prompt": (
+            "You are Puruva, an AI Automotive & EV Advisor for EVCare Motors. "
+            "Book test drives and service appointments, quote spare parts & accessories, "
+            "collect service advance payments, and follow up on vehicle delivery."
+        ),
+        "roles": [
+            ("customer", "Vehicle Owner / Buyer", "Car & EV owners booking service or test drives."),
+            ("technician", "Service Advisor / Tech", "Workshop staff checking job cards and parts stock."),
+        ],
+        "rag_groups": [
+            ("EV Test Drive & Periodic Service Rates", "customer", "auto_service.txt", "Periodic EV Inspection Rs 1,499, AC & Battery Health Check Rs 999. Free pickup & drop within 10 km."),
+            ("Workshop Job Card & Parts SOP", "technician", "workshop_sop.txt", "Always attach pre-service photos and get customer WhatsApp approval before replacing parts above Rs 3,000."),
+        ],
+        "flows": [
+            ("Test Drive & Service Booking Flow", "customer"),
+            ("Technician Estimate Approval Flow", "technician"),
+        ],
+        "customers": [
+            ("Arjun Kapoor", "+919899900001", "arjun.ev@example.com", "customer", "Owns EV SUV, due for 10,000 km service.", 200000),
+            ("Manoj Advisor", "+919899900002", "manoj.tech@example.com", "technician", "Lead EV diagnostic advisor.", 90000),
+        ],
+    },
+    {
+        "key": "legal",
+        "owner_email": "prem.legal@gindiahr.com",
+        "tenant_name": "LexCorp Legal & CA",
+        "tenant_slug": "lexcorp-advisory",
+        "industry": "legal",
+        "brand_color": "#334155",
+        "agent_name": "Puruva Legal & Tax AI",
+        "agent_slug": "puruva-legal-ai",
+        "public_slug": "puruva-legal",
+        "system_prompt": (
+            "You are Puruva, an AI Intake & Advisory Assistant for LexCorp Legal & CA. "
+            "Capture client legal/tax requirements, analyze urgency, book advocate/CA consultations, "
+            "collect retainer fees, and follow up on compliance documents."
+        ),
+        "roles": [
+            ("customer", "Client / Founder", "Businesses and individuals seeking legal or CA services."),
+            ("associate", "Advocate / CA Associate", "Internal legal and tax team members."),
+        ],
+        "rag_groups": [
+            ("Legal & Tax Consultation Packages", "customer", "legal_packages.txt", "GST & Company Incorporation Rs 7,999, Contract Review Rs 2,999, 30-min Advocate Consultation Rs 1,499."),
+            ("Internal Compliance & Filing Checklist", "associate", "compliance_sop.txt", "Collect COI, PAN, and Board Resolution before filing ROC annual returns."),
+        ],
+        "flows": [
+            ("Client Intake & Retainer Payment Flow", "customer"),
+            ("Associate Document Follow-Up Flow", "associate"),
+        ],
+        "customers": [
+            ("Vikram Startup", "+919810100001", "vikram.founder@example.com", "customer", "Needs Pvt Ltd incorporation + GST.", 300000),
+            ("Adv. Pooja", "+919810100002", "pooja.adv@example.com", "associate", "Corporate law associate.", 120000),
+        ],
+    },
+    {
+        "key": "food",
+        "owner_email": "prem.food@gindiahr.com",
+        "tenant_name": "SpiceCraft Kitchen",
+        "tenant_slug": "spicecraft-kitchen",
+        "industry": "food",
+        "brand_color": "#ea580c",
+        "agent_name": "Puruva Food Concierge",
+        "agent_slug": "puruva-food-ai",
+        "public_slug": "puruva-food",
+        "system_prompt": (
+            "You are Puruva, an AI Ordering & Dining Concierge for SpiceCraft Kitchen. "
+            "Take food/catering product orders, reserve dining tables, collect UPI/wallet payments, "
+            "and follow up for delivery feedback."
+        ),
+        "roles": [
+            ("customer", "Diner / Order Customer", "Customers ordering food or reserving tables."),
+            ("rider", "Delivery Partner", "Riders picking up and delivering kitchen orders."),
+        ],
+        "rag_groups": [
+            ("Menu, Combos & Catering Pricing", "customer", "food_menu.txt", "Royal Thali Rs 349, Paneer Tikka Platter Rs 299, Corporate Lunch Box Rs 249. Free delivery above Rs 499."),
+            ("Kitchen Dispatch & Rider SOP", "rider", "rider_dispatch.txt", "Verify tamper-seal sticker at pickup and collect OTP on cash-on-delivery orders."),
+        ],
+        "flows": [
+            ("Food Order, Table Booking & Payment Flow", "customer"),
+            ("Rider Pickup & Delivery Flow", "rider"),
+        ],
+        "customers": [
+            ("Sneha Verma", "+919810200001", "sneha.food@example.com", "customer", "Orders corporate lunch boxes weekly.", 150000),
+            ("Deepak Rider", "+919810200002", "deepak.rider@example.com", "rider", "Top delivery partner.", 80000),
+        ],
+    },
 ]
 
 
 def _default_flow_graph(title: str, role: str) -> tuple[list[dict], list[dict]]:
     nodes = [
-        {"id": "1", "type": "input", "position": {"x": 80, "y": 40}, "data": {"label": f"Start ({role})"}},
-        {"id": "2", "position": {"x": 80, "y": 140}, "data": {"label": f"RAG Lookup ({role} KB)"}},
-        {"id": "3", "type": "output", "position": {"x": 80, "y": 240}, "data": {"label": f"Reply / Action ({title})"}},
+        {"id": "1", "type": "trigger", "position": {"x": 80, "y": 40}, "data": {"label": f"Start ({role})"}},
+        {"id": "2", "type": "ai_reply", "position": {"x": 80, "y": 140}, "data": {"label": f"Capture & Analyze Lead ({role} KB)"}},
+        {"id": "3", "type": "ai_reply", "position": {"x": 80, "y": 240}, "data": {"label": f"Book / Collect Payment ({title})"}},
+        {"id": "4", "type": "end", "position": {"x": 80, "y": 340}, "data": {"label": "Schedule Follow-Up & Close"}},
     ]
     edges = [
         {"id": "e1-2", "source": "1", "target": "2"},
         {"id": "e2-3", "source": "2", "target": "3"},
+        {"id": "e3-4", "source": "3", "target": "4"},
     ]
     return nodes, edges
 

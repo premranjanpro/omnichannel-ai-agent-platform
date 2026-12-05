@@ -313,6 +313,7 @@ class ApiTool(Base):
     risk_level: Mapped[str] = mapped_column(String(32), default="read", nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="pending_review", nullable=False)
     audience_role: Mapped[str] = mapped_column(String(64), default="all", nullable=False, index=True)
+    event_hooks_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -940,3 +941,38 @@ class ApiRequestLog(Base):
     request_body_json: Mapped[dict[str, Any] | list[Any] | str | None] = mapped_column(JSON, nullable=True)
     response_body_json: Mapped[dict[str, Any] | list[Any] | str | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class LeadRecord(Base):
+    """Universal AI-analyzed lead, appointment, service, product order, and follow-up tracker."""
+
+    __tablename__ = "lead_records"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    customer_profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("customer_profiles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    customer_name: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    contact_info: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    source_channel: Mapped[str] = mapped_column(String(32), default="web_public", nullable=False)
+    intent_type: Mapped[str] = mapped_column(String(64), default="lead", nullable=False, index=True)
+    ai_score: Mapped[str] = mapped_column(String(16), default="warm", nullable=False, index=True)
+    ai_analysis_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    budget_or_value: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    follow_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    follow_up_channel: Mapped[str] = mapped_column(String(32), default="whatsapp", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="new", nullable=False, index=True)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )

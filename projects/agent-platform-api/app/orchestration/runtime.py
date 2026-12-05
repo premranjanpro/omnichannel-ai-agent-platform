@@ -215,8 +215,9 @@ async def run_agent_turn(
     )
     tool_specs = [b.spec for b in tool_bindings.values()]
 
-    # Only use FAQ cache when agent has no live tools (so live tool actions never return stale cache)
-    if msg.channel != "eval" and not tool_specs:
+    # Only use FAQ cache when agent has no external tools (so live tool actions never return stale cache)
+    has_external_tools = any(b.kind != "builtin_lifecycle" for b in tool_bindings.values())
+    if msg.channel != "eval" and not has_external_tools:
         cached = faq_cache.get(msg.tenant_id, agent.id, msg.text)
         if cached is not None:
             cached_msg = Message(
@@ -409,7 +410,7 @@ async def run_agent_turn(
     )
     if quota is not None:
         quota.tokens_used += total_in + total_out
-    if msg.channel != "eval" and not citations and not tool_specs:
+    if msg.channel != "eval" and not citations and not has_external_tools:
         faq_cache.set(msg.tenant_id, agent.id, msg.text, final_reply)
     await db.commit()
     await db.refresh(assistant_msg)

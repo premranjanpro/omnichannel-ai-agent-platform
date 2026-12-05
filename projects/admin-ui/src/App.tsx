@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react';
+import ApiEventsModal from './ApiEventsModal';
 import { apiRequest } from './api';
 import CustomersPanel, { CustomerProfileItem } from './CustomersPanel';
 import DashboardPanel from './DashboardPanel';
@@ -217,6 +218,7 @@ export default function App() {
   const [govBlockedUntil, setGovBlockedUntil] = useState('');
   const [govAllowIps, setGovAllowIps] = useState('');
   const [govBlockIps, setGovBlockIps] = useState('');
+  const [eventHookTool, setEventHookTool] = useState<{ id: string; name: string } | null>(null);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [showAddAgentModal, setShowAddAgentModal] = useState(false);
@@ -1566,6 +1568,14 @@ export default function App() {
               <li key={t.id}>
                 <code>{t.http_method} {t.path}</code> — <strong>{t.name}</strong> ({t.status})
                 {t.status !== 'approved' && <button style={{ marginLeft: 8 }} onClick={() => approveTool(t.id)}>Approve &amp; Attach</button>}
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ marginLeft: 8, padding: '4px 8px', fontSize: 11 }}
+                  onClick={() => setEventHookTool({ id: t.id, name: t.name })}
+                >
+                  Events &amp; AI Reaction
+                </button>
               </li>
             ))}
           </ul>
@@ -1882,6 +1892,13 @@ export default function App() {
           <button type="submit" className="btn btn-primary">Save Governance &amp; IP Rules</button>
         </form>
       </Modal>
+
+      <ApiEventsModal
+        token={token}
+        tool={eventHookTool}
+        onClose={() => setEventHookTool(null)}
+        onSaved={(msg) => setNotice(msg)}
+      />
 
       <Modal title="Update My Profile" open={showProfileModal} onClose={() => setShowProfileModal(false)}>
         <form onSubmit={handleUpdateProfile} style={{ display: 'grid', gap: 10 }}>

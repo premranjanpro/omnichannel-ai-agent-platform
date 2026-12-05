@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import AuthContext, require_permission
 from app.core.mailer import send_email
 from app.core.security import hash_password
-from app.database.models import AuditLog, CustomerProfile, WalletAccount, WalletLedger
+from app.database.models import AuditLog, CustomerProfile, LeadRecord, WalletAccount, WalletLedger
 from app.database.session import get_db
 
 router = APIRouter(prefix="/api/v1/customers", tags=["customer-profiles-memory"])
@@ -143,6 +143,61 @@ async def list_customer_profiles(
         w = wallets_by_owner.get(p.external_user_id) or wallets_by_owner.get(str(p.id))
         out.append(_serialize_profile(p, w))
     return out
+
+
+@router.get("/leads")
+async def list_tenant_leads(
+    auth: AuthContext = Depends(require_permission("customers", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """List AI-analyzed leads, appointments, orders, and follow-ups for this tenant."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(LeadRecord)
+        .where(LeadRecord.tenant_id == auth.tenant.id)
+        .order_by(desc(LeadRecord.created_at))
+        .limit(100)
+    )
+    return [
+        {
+            "id": str(l.id),
+            "customer_name": l.customer_name,
+            "contact_info": l.contact_info,
+            "source_channel": l.source_channel,
+            "intent_type": l.intent_type,
+            "ai_score": l.ai_score,
+            "ai_analysis_summary": l.ai_analysis_summary,
+            "budget_or_value": l.budget_or_value,
+            "follow_up_at": l.follow_up_at.isoformat() if l.follow_up_at else None,
+            "follow_up_channel": l.follow_up_channel,
+            "status": l.status,
+            "created_at": l.created_at.isoformat(),
+        }
+        for l in res.scalars().all()
+    ]
+
+
+@router.patch("/leads/{lead_id}")
+async def update_tenant_lead(
+    lead_id: UUID,
+    body: dict[str, Any],
+    auth: AuthContext = Depends(require_permission("customers", "edit")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Update lead status or AI score."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(LeadRecord).where(LeadRecord.id == lead_id, LeadRecord.tenant_id == auth.tenant.id)
+    )
+    lead = res.scalar_one_or_none()
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    if "status" in body:
+        lead.status = str(body["status"])
+    if "ai_score" in body:
+        lead.ai_score = str(body["ai_score"])
+    await db.commit()
+    return {"id": str(lead.id), "status": lead.status, "ai_score": lead.ai_score}
 
 
 @router.get("/{profile_id}")
