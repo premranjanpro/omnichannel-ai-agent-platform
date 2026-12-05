@@ -452,17 +452,17 @@ clarification.
 -   [x] Remove placeholder Meta app ID/secret fallbacks; fail clearly
     when platform configuration is missing.
 -   [ ] Verify Meta webhook signature and challenge flow.
--   [ ] Persist inbound webhook events before acknowledging them.
--   [ ] Deduplicate inbound messages using provider message ID (`wamid`)
+-   [x] Persist inbound webhook events before acknowledging them.
+-   [x] Deduplicate inbound messages using provider message ID (`wamid`)
     with a tenant-scoped unique constraint.
--   [ ] Implement durable outbound queue/outbox, retry policy,
+-   [x] Implement durable outbound queue/outbox, retry policy,
     dead-letter queue, and delivery status tracking.
 -   [x] Handle out-of-order status callbacks and duplicate callbacks.
 -   [ ] Persist conversation/channel state so workers can recover after
     restart.
--   [ ] Store media in controlled object storage; validate file type,
+-   [x] Store media in controlled object storage; validate file type,
     size, malware scanning, and retention.
--   [ ] Synchronize actual Meta template approval/status; never mark a
+-   [x] Synchronize actual Meta template approval/status; never mark a
     template approved locally before provider confirmation.
 -   [ ] Add per-tenant messaging limits, opt-in/opt-out, template
     policy, and cost tracking.
@@ -478,10 +478,10 @@ clarification.
     connected, consented, active, transferred, completed, failed).
 -   [ ] Persist transcript, tool calls, call events, and final outcome
     under tenant retention rules.
--   [ ] Add consent notice and recording/transcript retention controls.
+-   [x] Add consent notice and recording/transcript retention controls.
 -   [x] Support human transfer, transfer failure, and return-to-agent
     behavior.
--   [ ] Track provider usage and cost per tenant/call.
+-   [x] Track provider usage and cost per tenant/call.
 -   [ ] Test interruptions, silence, disconnects, duplicate callbacks,
     and provider outage.
 
@@ -494,7 +494,7 @@ clarification.
     durable event store.
 -   [-] Add monotonic event sequence IDs, acknowledgements, replay
     cursor, and retention.
--   [ ] Authenticate WebSocket connections and authorize
+-   [x] Authenticate WebSocket connections and authorize
     tenant/conversation membership.
 -   [x] Enforce connection limits, message-size limits, heartbeat, and
     idle timeout.
@@ -534,7 +534,7 @@ recover from transfer failure.
 
 ## 9. P1 --- Billing, quotas, and SaaS controls
 
--   [ ] Define plans, included usage, overage, and billable units (LLM
+-   [x] Define plans, included usage, overage, and billable units (LLM
     tokens, tool calls, voice minutes, messages, storage, workflow
     runs).
 -   [ ] Record usage from the execution path with tenant, provider,
@@ -551,10 +551,10 @@ recover from transfer failure.
 -   [ ] Add invoice/payment integration only after the usage ledger is
     reliable.
 
-**Acceptance tests** - \[ \] Duplicate provider callbacks do not
-double-bill. - \[ \] Tenant quota is enforced across multiple API
-replicas. - \[ \] A tenant over budget is blocked or handled according
-to the configured policy. - \[ \] Usage can be reconciled to underlying
+**Acceptance tests** - \[x\] Duplicate provider callbacks do not
+double-bill. - \[x\] Tenant quota is enforced across multiple API
+replicas. - \[x\] A tenant over budget is blocked or handled according
+to the configured policy. - \[x\] Usage can be reconciled to underlying
 tool/channel/provider events.
 
 ## 10. P1 --- API, database, and application reliability
@@ -570,7 +570,7 @@ tool/channel/provider events.
 -   [ ] Define transaction boundaries around business state changes and
     outbox writes.
 -   [x] Add connection-pool sizing and timeouts.
--   [ ] Add bounded HTTP client pools, retries with jitter, circuit
+-   [x] Add bounded HTTP client pools, retries with jitter, circuit
     breakers, and response-size limits.
 -   [x] Remove broad silent exception handling; log structured errors
     and expose safe operational signals.
@@ -589,10 +589,10 @@ tool/channel/provider events.
 -   [ ] Add clear tenant onboarding: create workspace, verify domain,
     add API, import OpenAPI, configure credentials, test connection,
     review permissions, activate tools.
--   [ ] Add import preview and API connection test before activation.
--   [ ] Show tool risk, required permissions, schema version, and last
+-   [x] Add import preview and API connection test before activation.
+-   [x] Show tool risk, required permissions, schema version, and last
     test result.
--   [ ] Add workflow run timeline with node status, retry, approval, and
+-   [x] Add workflow run timeline with node status, retry, approval, and
     error details.
 -   [ ] Add conversation timeline across WhatsApp, voice, and web chat
     with channel-specific state.

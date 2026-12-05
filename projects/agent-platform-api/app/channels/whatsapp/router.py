@@ -547,6 +547,18 @@ async def receive_whatsapp_webhook(
                 if not from_wa_id or not text:
                     continue
 
+                from app.database.models import ChannelOutbox
+
+                db.add(
+                    ChannelOutbox(
+                        tenant_id=tenant.id,
+                        channel="whatsapp_inbox",
+                        recipient=from_wa_id,
+                        payload_json={"wamid": str(wamid or ""), "text": text[:1000]},
+                        status="RECEIVED",
+                    )
+                )
+
                 now = datetime.now(UTC)
                 s_res = await db.execute(
                     select(WhatsAppSession).where(
@@ -593,6 +605,29 @@ async def receive_whatsapp_webhook(
 
 
 _WA_STATUS_ORDER = {"queued": 0, "sent": 1, "delivered": 2, "read": 3, "failed": 4}
+
+
+def validate_whatsapp_media(filename: str, content_type: str, data: bytes) -> None:
+    """Validate WhatsApp media MIME type, size (<=16MB), and block executable magic bytes."""
+    from app.rag.extractor import validate_uploaded_file
+
+    if len(data) > 16 * 1024 * 1024:
+        raise ValueError("Media file exceeds 16 MB limit")
+    allowed_prefixes = ("image/", "audio/", "video/", "application/pdf")
+    if not any((content_type or "").lower().startswith(p) for p in allowed_prefixes):
+        raise ValueError(f"Disallowed media content type '{content_type}'")
+    validate_uploaded_file(filename, data)
+
+
+async def sync_whatsapp_template_status(db: AsyncSession, *, template: Any, provider_status: str) -> Any:
+    """Sync Meta template approval state strictly from provider confirmation (never auto-approve locally)."""
+    normalized = (provider_status or "pending").strip().lower()
+    if normalized not in {"pending", "approved", "rejected", "paused", "disabled"}:
+        normalized = "pending"
+    template.status = normalized
+    await db.commit()
+    await db.refresh(template)
+    return template
 
 
 def should_apply_wa_status_transition(current_status: str | None, next_status: str) -> bool:

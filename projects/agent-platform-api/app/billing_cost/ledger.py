@@ -221,3 +221,26 @@ async def reconcile_provider_usage(
         "drift_tokens": drift,
         "reconciled": abs(drift) == 0,
     }
+
+
+PLAN_DEFINITIONS: dict[str, dict[str, float | int]] = {
+    "starter": {"included_tokens": 250_000, "overage_per_1k_inr": 0.25, "monthly_base_inr": 999.0},
+    "growth": {"included_tokens": 2_000_000, "overage_per_1k_inr": 0.18, "monthly_base_inr": 4999.0},
+    "enterprise": {"included_tokens": 20_000_000, "overage_per_1k_inr": 0.10, "monthly_base_inr": 19999.0},
+}
+
+
+def calculate_plan_overage_inr(plan_name: str, total_tokens: int) -> dict[str, float | int | str]:
+    """Compute included tokens, overage tokens, and overage billing amount in INR."""
+    plan_key = (plan_name or "starter").strip().lower()
+    cfg = PLAN_DEFINITIONS.get(plan_key, PLAN_DEFINITIONS["starter"])
+    included = int(cfg["included_tokens"])
+    overage_tokens = max(0, int(total_tokens) - included)
+    overage_inr = round((overage_tokens / 1000.0) * float(cfg["overage_per_1k_inr"]), 4)
+    return {
+        "plan": plan_key,
+        "included_tokens": included,
+        "total_tokens": int(total_tokens),
+        "overage_tokens": overage_tokens,
+        "overage_inr": overage_inr,
+    }

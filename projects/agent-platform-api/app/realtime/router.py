@@ -20,6 +20,7 @@ async def ws_tenant_inbox(
     websocket: WebSocket,
     token: str = Query(...),
     after_seq: int | None = Query(default=None),
+    conversation_id: UUID | None = Query(default=None),
 ) -> None:
     """Real-time WebSocket stream for tenant operators/admins with missed-event replay."""
     try:
@@ -32,6 +33,16 @@ async def ws_tenant_inbox(
     except (jwt.PyJWTError, ValueError):
         await websocket.close(code=4001)
         return
+
+    if conversation_id is not None:
+        from app.database.models import Conversation
+        from app.database.session import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as session:
+            conv = await session.get(Conversation, conversation_id)
+            if conv is None or conv.tenant_id != tenant_id:
+                await websocket.close(code=4003)
+                return
 
     if len(realtime_hub._tenant_inboxes.get(tenant_id, ())) >= MAX_WS_PER_TENANT:
         await websocket.close(code=4008)

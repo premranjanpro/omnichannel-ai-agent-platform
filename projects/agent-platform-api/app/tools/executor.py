@@ -530,3 +530,20 @@ async def execute_api_tool(
         idem_record.response_json = shaped if isinstance(shaped, (dict, list)) else {"value": shaped}
         await db.commit()
     return result
+
+
+_HTTP_CIRCUIT_FAILS: dict[str, int] = {}
+
+
+def is_http_circuit_open(connection_id: str, *, threshold: int = 5) -> bool:
+    """Return True if an external API connection has exceeded consecutive failure threshold."""
+    return _HTTP_CIRCUIT_FAILS.get(connection_id, 0) >= threshold
+
+
+def record_http_circuit_outcome(connection_id: str, *, success: bool) -> int:
+    """Reset failure counter on success or increment on failure."""
+    if success:
+        _HTTP_CIRCUIT_FAILS.pop(connection_id, None)
+        return 0
+    _HTTP_CIRCUIT_FAILS[connection_id] = _HTTP_CIRCUIT_FAILS.get(connection_id, 0) + 1
+    return _HTTP_CIRCUIT_FAILS[connection_id]

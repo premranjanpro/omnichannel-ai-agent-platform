@@ -415,6 +415,20 @@ async def voice_call_end(
     call.recording_url = body.recording_url if body.consent_granted else None
     call.transcript_summary = body.transcript_summary
     call.ended_at = datetime.now(UTC)
+    if call.tenant_id is not None and body.duration_seconds > 0:
+        from app.billing_cost.ledger import record_cost_entry
+
+        est_tokens = max(1, (body.duration_seconds + 59) // 60) * 500
+        await record_cost_entry(
+            db,
+            tenant_id=call.tenant_id,
+            agent_id=call.agent_id,
+            model_tier="voice",
+            model_id="livekit-voice",
+            input_tokens=est_tokens,
+            output_tokens=0,
+            idempotency_key=f"voice:{call.id}",
+        )
     await db.commit()
     return {"call_id": str(call.id), "status": call.status, "duration_seconds": call.duration_seconds}
 
