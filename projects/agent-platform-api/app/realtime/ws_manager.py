@@ -1,5 +1,6 @@
 import json
-from collections import defaultdict
+from collections import defaultdict, deque
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -11,18 +12,36 @@ REALTIME_CHANNEL = "agentos:realtime"
 
 
 class RealtimeHub:
-    """WebSocket hub with optional Redis Pub/Sub fan-out for multi-worker scaling."""
+    """WebSocket hub with monotonic event ordering (seq), missed-event replay buffer, and Redis Pub/Sub."""
 
     def __init__(self) -> None:
         self._tenant_inboxes: dict[UUID, set[WebSocket]] = defaultdict(set)
         self._public_clients: dict[tuple[str, str], set[WebSocket]] = defaultdict(set)
+        self._tenant_seq: dict[UUID, int] = defaultdict(int)
+        self._tenant_history: dict[UUID, deque[dict[str, Any]]] = defaultdict(lambda: deque(maxlen=200))
 
-    async def connect_inbox(self, tenant_id: UUID, ws: WebSocket) -> None:
+    async def connect_inbox(
+        self,
+        tenant_id: UUID,
+        ws: WebSocket,
+        *,
+        after_seq: int | None = None,
+    ) -> None:
         await ws.accept()
         self._tenant_inboxes[tenant_id].add(ws)
+        if after_seq is not None:
+            for missed in self.get_missed_events(tenant_id, after_seq=after_seq):
+                try:
+                    await ws.send_json(missed)
+                except Exception:
+                    break
 
     def disconnect_inbox(self, tenant_id: UUID, ws: WebSocket) -> None:
         self._tenant_inboxes[tenant_id].discard(ws)
+
+    def get_missed_events(self, tenant_id: UUID, *, after_seq: int = 0) -> list[dict[str, Any]]:
+        """Return ordered events for a tenant with seq > after_seq for reconnect recovery."""
+        return [ev for ev in self._tenant_history.get(tenant_id, ()) if int(ev.get("seq", 0)) > after_seq]
 
     async def connect_public(self, public_slug: str, session_id: str, ws: WebSocket) -> None:
         await ws.accept()
@@ -63,17 +82,27 @@ class RealtimeHub:
         elif target == "public":
             await self._deliver_public(msg["public_slug"], msg["session_id"], msg["event"])
 
-    async def broadcast_to_tenant(self, tenant_id: UUID, event: dict[str, Any]) -> None:
-        await self._deliver_tenant(tenant_id, event)
+    async def broadcast_to_tenant(self, tenant_id: UUID, event: dict[str, Any]) -> dict[str, Any]:
+        self._tenant_seq[tenant_id] += 1
+        seq = self._tenant_seq[tenant_id]
+        enriched = {
+            **event,
+            "seq": seq,
+            "delivery_status": "delivered" if self._tenant_inboxes.get(tenant_id) else "buffered",
+            "timestamp": event.get("timestamp") or datetime.now(UTC).isoformat(),
+        }
+        self._tenant_history[tenant_id].append(enriched)
+        await self._deliver_tenant(tenant_id, enriched)
         ar = get_async_redis()
         if ar is not None:
             try:
                 await ar.publish(
                     REALTIME_CHANNEL,
-                    json.dumps({"target": "tenant", "tenant_id": str(tenant_id), "event": event}),
+                    json.dumps({"target": "tenant", "tenant_id": str(tenant_id), "event": enriched}),
                 )
             except Exception:
                 pass
+        return enriched
 
     async def broadcast_to_public(
         self, public_slug: str, session_id: str, event: dict[str, Any]

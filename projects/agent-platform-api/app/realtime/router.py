@@ -1,8 +1,10 @@
+from typing import Any
 from uuid import UUID
 
 import jwt
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 
+from app.auth.deps import AuthContext, require_tenant
 from app.core.security import decode_access_token
 from app.realtime.ws_manager import realtime_hub
 
@@ -13,8 +15,9 @@ router = APIRouter(tags=["realtime-ws"])
 async def ws_tenant_inbox(
     websocket: WebSocket,
     token: str = Query(...),
+    after_seq: int | None = Query(default=None),
 ) -> None:
-    """Real-time WebSocket stream for tenant operators/admins."""
+    """Real-time WebSocket stream for tenant operators/admins with missed-event replay."""
     try:
         payload = decode_access_token(token)
         tenant_id_raw = payload.get("tenant_id")
@@ -26,12 +29,24 @@ async def ws_tenant_inbox(
         await websocket.close(code=4001)
         return
 
-    await realtime_hub.connect_inbox(tenant_id, websocket)
+    await realtime_hub.connect_inbox(tenant_id, websocket, after_seq=after_seq)
     try:
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
         realtime_hub.disconnect_inbox(tenant_id, websocket)
+
+
+@router.get("/api/v1/realtime/events")
+async def get_missed_realtime_events(
+    after_seq: int = Query(default=0, ge=0),
+    auth: AuthContext = Depends(require_tenant),
+) -> dict[str, Any]:
+    """Reconnect & missed-event recovery endpoint for tenant Realtime Inbox."""
+    assert auth.tenant is not None
+    events = realtime_hub.get_missed_events(auth.tenant.id, after_seq=after_seq)
+    latest_seq = events[-1]["seq"] if events else after_seq
+    return {"events": events, "latest_seq": latest_seq}
 
 
 @router.websocket("/ws/public/{public_slug}")

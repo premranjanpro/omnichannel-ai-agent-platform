@@ -8,10 +8,10 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, require_permission, require_tenant
-from app.database.models import Agent, ApprovalRequest, AuditLog, EmailDraft, Flow
+from app.database.models import Agent, ApprovalRequest, AuditLog, EmailDraft, Flow, FlowRun
 from app.database.session import get_db
 from app.email.service import create_email_draft_with_approval, execute_approved_email
-from app.workflows.flow_engine import execute_flow_graph
+from app.workflows.flow_engine import execute_flow_graph, resume_flow_run
 
 router = APIRouter(prefix="/api/v1", tags=["flows-email-approvals"])
 
@@ -222,8 +222,71 @@ async def run_flow(
     return {
         "flow_run_id": str(run.id),
         "status": run.status,
+        "current_node_id": run.current_node_id,
         "state": run.state_json,
         "steps_trace": run.steps_trace_json,
+    }
+
+
+@router.get("/workflows/runs/{run_id}")
+async def get_flow_run(
+    run_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Inspect a workflow execution run, its saved state, and step-by-step trace."""
+    assert auth.tenant is not None
+    run = (
+        await db.execute(
+            select(FlowRun).where(FlowRun.id == run_id, FlowRun.tenant_id == auth.tenant.id)
+        )
+    ).scalar_one_or_none()
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="FlowRun not found")
+    return {
+        "flow_run_id": str(run.id),
+        "flow_id": str(run.flow_id),
+        "status": run.status,
+        "current_node_id": run.current_node_id,
+        "state": run.state_json,
+        "steps_trace": run.steps_trace_json,
+    }
+
+
+@router.post("/workflows/runs/{run_id}/resume")
+async def resume_workflow_run(
+    run_id: UUID,
+    body: RunFlowRequest | None = None,
+    auth: AuthContext = Depends(require_permission("flows", "edit")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Resume a failed or waiting_approval workflow run from its saved checkpoint."""
+    assert auth.tenant is not None
+    run = (
+        await db.execute(
+            select(FlowRun).where(FlowRun.id == run_id, FlowRun.tenant_id == auth.tenant.id)
+        )
+    ).scalar_one_or_none()
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="FlowRun not found")
+    flow = await db.get(Flow, run.flow_id)
+    if flow is None or flow.tenant_id != auth.tenant.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Flow not found")
+    try:
+        resumed = await resume_flow_run(
+            db,
+            flow=flow,
+            run=run,
+            override_state=body.initial_state if body else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {
+        "flow_run_id": str(resumed.id),
+        "status": resumed.status,
+        "current_node_id": resumed.current_node_id,
+        "state": resumed.state_json,
+        "steps_trace": resumed.steps_trace_json,
     }
 
 

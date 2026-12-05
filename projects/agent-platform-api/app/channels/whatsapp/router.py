@@ -21,6 +21,7 @@ from app.channels.whatsapp.error_explainer import explain_meta_error
 from app.channels.whatsapp.signature import verify_meta_signature
 from app.channels.whatsapp.stt import transcribe_whatsapp_audio
 from app.core.config import get_settings
+from app.core.redis_client import get_async_redis
 from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
 from app.database.models import (
     Agent,
@@ -439,13 +440,41 @@ async def verify_whatsapp_webhook(
     return Response(content=hub_challenge, media_type="text/plain")
 
 
+_SEEN_WAMIDS: dict[str, float] = {}
+
+
+async def _claim_wamid(tenant_id: UUID, wamid: str | None) -> bool:
+    """Return True if this wamid has NOT been seen yet (idempotency guard against duplicate webhooks)."""
+    if not wamid:
+        return True
+    key = f"wa:wamid:{tenant_id}:{wamid}"
+    ar = get_async_redis()
+    if ar is not None:
+        try:
+            claimed = await ar.set(key, "1", ex=86400, nx=True)
+            return bool(claimed)
+        except Exception:
+            pass
+    import time
+
+    now = time.monotonic()
+    if len(_SEEN_WAMIDS) > 5000:
+        cutoff = now - 3600
+        for k in [k for k, ts in _SEEN_WAMIDS.items() if ts < cutoff]:
+            _SEEN_WAMIDS.pop(k, None)
+    if key in _SEEN_WAMIDS:
+        return False
+    _SEEN_WAMIDS[key] = now
+    return True
+
+
 @router.post("/webhooks/whatsapp/{tenant_slug}")
 async def receive_whatsapp_webhook(
     tenant_slug: str,
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Receive Meta WhatsApp webhook events, verify signature, run AgentRuntime, and reply."""
+    """Receive Meta WhatsApp webhook events, verify signature, deduplicate wamid, run AgentRuntime, and reply."""
     raw_body = await request.body()
     payload = await request.json()
 
@@ -455,6 +484,7 @@ async def receive_whatsapp_webhook(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
 
     processed = 0
+    deduplicated = 0
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
             value = change.get("value") or {}
@@ -487,6 +517,10 @@ async def receive_whatsapp_webhook(
                 )
 
             for msg in value.get("messages", []):
+                wamid = msg.get("id")
+                if not await _claim_wamid(tenant.id, str(wamid) if wamid else None):
+                    deduplicated += 1
+                    continue
                 from_wa_id = str(msg.get("from", ""))
                 text = _extract_message_text(msg)
                 if msg.get("type") == "audio":
@@ -548,4 +582,4 @@ async def receive_whatsapp_webhook(
                     await db.commit()
                 processed += 1
 
-    return {"status": "ok", "processed_messages": processed}
+    return {"status": "ok", "processed_messages": processed, "deduplicated": deduplicated}

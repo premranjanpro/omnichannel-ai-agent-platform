@@ -1,8 +1,10 @@
+import hashlib
+import hmac
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -156,13 +158,57 @@ async def list_voice_channels(
     ]
 
 
+async def _verify_voice_webhook_auth(
+    db: AsyncSession,
+    vc: VoiceChannel | None,
+    request: Request,
+    raw_body: bytes,
+) -> None:
+    """Authenticate inbound voice webhooks when the tenant's VoiceChannel has a secret configured."""
+    if vc is None or not vc.vault_entry_id:
+        return
+    vault = await db.get(SecretVaultEntry, vc.vault_entry_id)
+    if vault is None:
+        return
+    secrets = decrypt_secret_dict(vault.encrypted_blob)
+    webhook_secret = (secrets.get("webhook_secret") or "").strip()
+    expected = (webhook_secret or secrets.get("livekit_api_secret") or "").strip()
+    if not expected:
+        return
+
+    provided_secret = request.headers.get("X-Voice-Secret", "").strip()
+    auth_header = request.headers.get("Authorization", "").strip()
+    if auth_header.lower().startswith("bearer "):
+        provided_secret = auth_header[7:].strip()
+    sig = request.headers.get("X-Voice-Signature", "").strip()
+
+    # Enforce strictly if webhook_secret is configured OR if caller supplied an auth header/signature
+    if not webhook_secret and not provided_secret and not sig:
+        return
+
+    if provided_secret and hmac.compare_digest(provided_secret, expected):
+        return
+
+    if sig.startswith("sha256="):
+        digest = hmac.new(expected.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        if hmac.compare_digest(sig[7:], digest):
+            return
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid voice webhook secret or signature",
+    )
+
+
 @router.post("/webhooks/voice/{tenant_slug}/call-start", status_code=status.HTTP_201_CREATED)
 async def voice_call_start(
     tenant_slug: str,
     body: CallStartRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Start a LiveKit/SIP voice call session and bind it to the tenant's voice agent."""
+    raw_body = await request.body()
     t_res = await db.execute(select(Tenant).where(Tenant.slug == tenant_slug))
     tenant = t_res.scalar_one_or_none()
     if tenant is None:
@@ -176,6 +222,7 @@ async def voice_call_start(
     vc = (await db.execute(stmt.limit(1))).scalar_one_or_none()
     if vc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice channel not found")
+    await _verify_voice_webhook_auth(db, vc, request, raw_body)
 
     call = VoiceCall(
         tenant_id=tenant.id,
@@ -203,9 +250,11 @@ async def voice_call_start(
 async def voice_call_turn(
     tenant_slug: str,
     body: VoiceTurnRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Process one spoken caller turn via AgentRuntime and return TTS-ready text."""
+    raw_body = await request.body()
     t_res = await db.execute(select(Tenant).where(Tenant.slug == tenant_slug))
     tenant = t_res.scalar_one_or_none()
     if tenant is None:
@@ -220,6 +269,9 @@ async def voice_call_turn(
     call = c_res.scalar_one_or_none()
     if call is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice call not found")
+
+    vc = await db.get(VoiceChannel, call.voice_channel_id)
+    await _verify_voice_webhook_auth(db, vc, request, raw_body)
 
     ai_res = await run_agent_turn(
         db,
@@ -243,6 +295,9 @@ async def voice_call_turn(
         "reply_text": ai_res.reply,
         "paused_for_human": ai_res.paused_for_human,
         "citations": ai_res.citations,
+        "stt_provider": vc.stt_provider if vc else "deepgram",
+        "tts_provider": vc.tts_provider if vc else "elevenlabs",
+        "voice_id": vc.voice_id if vc else "default",
     }
 
 
@@ -250,9 +305,11 @@ async def voice_call_turn(
 async def voice_call_end(
     tenant_slug: str,
     body: CallEndRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Finalize voice call with duration, recording URL, and transcript summary."""
+    raw_body = await request.body()
     t_res = await db.execute(select(Tenant).where(Tenant.slug == tenant_slug))
     tenant = t_res.scalar_one_or_none()
     if tenant is None:
@@ -264,6 +321,8 @@ async def voice_call_end(
     call = c_res.scalar_one_or_none()
     if call is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice call not found")
+    vc = await db.get(VoiceChannel, call.voice_channel_id)
+    await _verify_voice_webhook_auth(db, vc, request, raw_body)
 
     call.status = body.status
     call.duration_seconds = body.duration_seconds
