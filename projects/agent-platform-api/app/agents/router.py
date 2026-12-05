@@ -47,6 +47,9 @@ class CreateAgentRequest(BaseModel):
     active_start_time: str = Field(default="15:00", max_length=16)
     active_end_time: str = Field(default="17:00", max_length=16)
     bg_task_prompt: str = Field(default="", max_length=2000)
+    max_actions_per_run: int = Field(default=5, ge=1, le=50)
+    daily_cost_cap_inr: float = Field(default=100.0, ge=0.0, le=100000.0)
+    allowed_tool_names: list[str] = Field(default_factory=list)
 
 
 class UpdateAgentRequest(BaseModel):
@@ -70,6 +73,9 @@ class UpdateAgentRequest(BaseModel):
     active_start_time: str | None = Field(default=None, max_length=16)
     active_end_time: str | None = Field(default=None, max_length=16)
     bg_task_prompt: str | None = Field(default=None, max_length=2000)
+    max_actions_per_run: int | None = Field(default=None, ge=1, le=50)
+    daily_cost_cap_inr: float | None = Field(default=None, ge=0.0, le=100000.0)
+    allowed_tool_names: list[str] | None = None
 
 
 class AgentOut(BaseModel):
@@ -102,6 +108,9 @@ class AgentOut(BaseModel):
     last_run_at: datetime | None = None
     total_runs: int = 0
     total_errors: int = 0
+    max_actions_per_run: int = 5
+    daily_cost_cap_inr: float = 100.0
+    allowed_tool_names: list[str] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -136,6 +145,9 @@ def _to_out(a: Agent, cfg: AgentScheduleConfig | None = None) -> AgentOut:
         last_run_at=cfg.last_run_at if cfg else None,
         total_runs=cfg.total_runs if cfg else 0,
         total_errors=cfg.total_errors if cfg else 0,
+        max_actions_per_run=cfg.max_actions_per_run if cfg else 5,
+        daily_cost_cap_inr=cfg.daily_cost_cap_inr if cfg else 100.0,
+        allowed_tool_names=list(cfg.allowed_tool_names_json or []) if cfg else [],
         created_at=a.created_at,
     )
 
@@ -147,104 +159,10 @@ async def execute_autonomous_agent_task(
     cfg: AgentScheduleConfig | None,
     trigger_type: str = "manual",
 ) -> AgentRunLog:
-    """Run an autonomous background agent cycle: inspect live leads, conversations & approvals, log actions/errors."""
-    t0 = time.perf_counter()
-    now = datetime.now(UTC)
-    if cfg is None:
-        cfg = AgentScheduleConfig(agent_id=agent.id, tenant_id=agent.tenant_id)
-        db.add(cfg)
-        await db.flush()
+    """Delegate autonomous background execution to app.autonomous.executor."""
+    from app.autonomous.executor import run_autonomous_with_tools
 
-    cfg.is_running = True
-    if cfg.started_at is None:
-        cfg.started_at = now
-    await db.flush()
-
-    actions: list[str] = []
-    status_val = "success"
-    error_detail = ""
-    summary = ""
-
-    try:
-        hot_leads = int(
-            (
-                await db.execute(
-                    select(func.count(LeadRecord.id)).where(
-                        LeadRecord.tenant_id == agent.tenant_id,
-                        LeadRecord.ai_score == "hot",
-                        LeadRecord.status != "skipped",
-                    )
-                )
-            ).scalar()
-            or 0
-        )
-        pending_followups = int(
-            (
-                await db.execute(
-                    select(func.count(LeadRecord.id)).where(
-                        LeadRecord.tenant_id == agent.tenant_id,
-                        LeadRecord.status == "new",
-                    )
-                )
-            ).scalar()
-            or 0
-        )
-        active_convs = int(
-            (
-                await db.execute(
-                    select(func.count(Conversation.id)).where(
-                        Conversation.tenant_id == agent.tenant_id,
-                        Conversation.status == "ai_active",
-                    )
-                )
-            ).scalar()
-            or 0
-        )
-        pending_approvals = int(
-            (
-                await db.execute(
-                    select(func.count(ApprovalRequest.id)).where(
-                        ApprovalRequest.tenant_id == agent.tenant_id,
-                        ApprovalRequest.status == "pending",
-                    )
-                )
-            ).scalar()
-            or 0
-        )
-
-        actions.append(f"Scanned {hot_leads} hot lead(s) & {pending_followups} new lead(s)")
-        actions.append(f"Checked {active_convs} active conversation(s) & {pending_approvals} pending approval(s)")
-        if cfg.bg_task_prompt.strip():
-            actions.append(f"Applied task directive: {cfg.bg_task_prompt.strip()[:120]}")
-        summary = (
-            f"{agent.name} completed autonomous check ({trigger_type}): "
-            f"{hot_leads} hot leads, {pending_followups} new leads, {active_convs} active chats, {pending_approvals} approvals."
-        )
-        cfg.total_runs = (cfg.total_runs or 0) + 1
-    except Exception as exc:
-        status_val = "error"
-        error_detail = str(exc)
-        summary = f"{agent.name} encountered an issue during {trigger_type} run."
-        cfg.total_errors = (cfg.total_errors or 0) + 1
-    finally:
-        cfg.last_run_at = datetime.now(UTC)
-        cfg.is_running = bool(cfg.bg_enabled)
-
-    duration_ms = int((time.perf_counter() - t0) * 1000)
-    log = AgentRunLog(
-        agent_id=agent.id,
-        tenant_id=agent.tenant_id,
-        trigger_type=trigger_type,
-        status=status_val,
-        duration_ms=duration_ms,
-        actions_taken_json=actions,
-        summary=summary,
-        error_detail=error_detail,
-    )
-    db.add(log)
-    await db.commit()
-    await db.refresh(log)
-    return log
+    return await run_autonomous_with_tools(db, agent=agent, cfg=cfg, trigger_type=trigger_type)
 
 
 @router.post("", response_model=AgentOut, status_code=status.HTTP_201_CREATED)
@@ -311,6 +229,9 @@ async def create_agent(
         active_start_time=body.active_start_time,
         active_end_time=body.active_end_time,
         bg_task_prompt=body.bg_task_prompt.strip(),
+        max_actions_per_run=body.max_actions_per_run,
+        daily_cost_cap_inr=body.daily_cost_cap_inr,
+        allowed_tool_names_json=body.allowed_tool_names,
         is_running=body.bg_enabled,
         started_at=datetime.now(UTC) if body.bg_enabled else None,
     )
@@ -400,10 +321,12 @@ async def update_agent(
     cfg_fields = {
         "persona_tone", "persona_goal", "guardrails", "fast_model_id", "deep_model_id",
         "short_query_max_words", "bg_enabled", "schedule_frequency", "active_start_time",
-        "active_end_time", "bg_task_prompt",
+        "active_end_time", "bg_task_prompt", "max_actions_per_run", "daily_cost_cap_inr",
     }
     for field, value in body.model_dump(exclude_unset=True).items():
-        if field in cfg_fields:
+        if field == "allowed_tool_names":
+            cfg.allowed_tool_names_json = list(value or [])
+        elif field in cfg_fields:
             setattr(cfg, field, value)
         else:
             setattr(agent, field, value)

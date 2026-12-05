@@ -8,6 +8,7 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, require_tenant
+from app.core.config import get_settings
 from app.core.storage import storage_backend
 from app.database.models import (
     Agent,
@@ -19,6 +20,7 @@ from app.database.models import (
     KnowledgeBase,
 )
 from app.database.session import get_db
+from app.embeddings.factory import get_embedding_provider
 from app.rag.ingestion import run_ingestion_job
 from app.rag.retriever import hybrid_search
 
@@ -40,6 +42,11 @@ class UpdateKBRequest(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     description: str = Field(default="", max_length=1000)
     audience_role: str = Field(default="all", max_length=64)
+
+
+class ReindexRequest(BaseModel):
+    embedding_provider: str = Field(default="auto", max_length=64)
+    embedding_model: str = Field(default="text-embedding-3-small", max_length=120)
 
 
 class PasteTextRequest(BaseModel):
@@ -525,3 +532,90 @@ async def delete_document_from_kb(
     await db.delete(doc)
     await db.commit()
     return {"deleted": True, "id": str(doc_id)}
+
+
+async def _reindex_single_kb(
+    db: AsyncSession,
+    *,
+    kb: KnowledgeBase,
+    requested_provider: str,
+    requested_model: str,
+) -> tuple[int, str]:
+    settings = get_settings()
+    target_provider = requested_provider.strip().lower()
+    if target_provider in {"", "auto"}:
+        if settings.embedding_provider and settings.embedding_provider != "mock":
+            target_provider = settings.embedding_provider
+        elif settings.llm_api_key:
+            target_provider = "openai"
+        else:
+            target_provider = "mock"
+
+    embedder = get_embedding_provider(target_provider)
+    chunks = (
+        await db.execute(
+            select(DocumentChunk).where(DocumentChunk.knowledge_base_id == kb.id)
+        )
+    ).scalars().all()
+    if chunks:
+        vectors = await embedder.embed_texts(
+            [c.content for c in chunks],
+            model=requested_model,
+            dimensions=kb.embedding_dimensions,
+        )
+        for c, v in zip(chunks, vectors, strict=True):
+            c.embedding_vector = v
+    kb.embedding_provider = target_provider
+    kb.embedding_model = requested_model
+    return len(chunks), target_provider
+
+
+@router.post("/knowledge-bases/{kb_id}/reindex")
+async def reindex_knowledge_base(
+    kb_id: UUID,
+    body: ReindexRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """Upgrade a Knowledge Group's chunks to live embeddings (or re-index with selected provider)."""
+    assert auth.tenant is not None
+    kb = (
+        await db.execute(
+            select(KnowledgeBase).where(
+                KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == auth.tenant.id
+            )
+        )
+    ).scalar_one_or_none()
+    if kb is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="KnowledgeBase not found")
+    count, provider_used = await _reindex_single_kb(
+        db, kb=kb, requested_provider=body.embedding_provider, requested_model=body.embedding_model
+    )
+    await db.commit()
+    return {"knowledge_base_id": str(kb.id), "chunks_reindexed": count, "embedding_provider": provider_used}
+
+
+@router.post("/knowledge-bases/reindex-all")
+async def reindex_all_knowledge_bases(
+    body: ReindexRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """1-click upgrade all tenant Knowledge Groups from mock to live embeddings when API key is configured."""
+    assert auth.tenant is not None
+    kbs = (
+        await db.execute(select(KnowledgeBase).where(KnowledgeBase.tenant_id == auth.tenant.id))
+    ).scalars().all()
+    total_chunks = 0
+    provider_used = "mock"
+    for kb in kbs:
+        cnt, provider_used = await _reindex_single_kb(
+            db, kb=kb, requested_provider=body.embedding_provider, requested_model=body.embedding_model
+        )
+        total_chunks += cnt
+    await db.commit()
+    return {
+        "knowledge_bases_updated": len(kbs),
+        "chunks_reindexed": total_chunks,
+        "embedding_provider": provider_used,
+    }

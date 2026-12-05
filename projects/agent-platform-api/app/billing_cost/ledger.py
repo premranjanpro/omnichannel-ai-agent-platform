@@ -1,0 +1,119 @@
+from datetime import UTC, datetime, timedelta
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database.models import AIModelConfig, CostLedgerEntry
+
+USD_TO_INR = 84.0
+DEFAULT_FAST_IN_USD = 0.00015
+DEFAULT_FAST_OUT_USD = 0.00060
+DEFAULT_DEEP_IN_USD = 0.00250
+DEFAULT_DEEP_OUT_USD = 0.01000
+
+
+def compute_cost_inr(
+    *,
+    input_tokens: int,
+    output_tokens: int,
+    in_per_1k_usd: float,
+    out_per_1k_usd: float,
+) -> float:
+    usd = (input_tokens / 1000.0) * in_per_1k_usd + (output_tokens / 1000.0) * out_per_1k_usd
+    return round(usd * USD_TO_INR, 6)
+
+
+async def record_cost_entry(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    agent_id: UUID | None,
+    model_tier: str,
+    model_id: str,
+    input_tokens: int,
+    output_tokens: int,
+    used_cfg: AIModelConfig | None = None,
+    deep_cfg: AIModelConfig | None = None,
+) -> CostLedgerEntry:
+    """Persist a CostLedgerEntry comparing actual tier cost against Deep tier baseline."""
+    if model_tier == "fast":
+        in_usd = used_cfg.input_cost_per_1k_usd if used_cfg else DEFAULT_FAST_IN_USD
+        out_usd = used_cfg.output_cost_per_1k_usd if used_cfg else DEFAULT_FAST_OUT_USD
+    else:
+        in_usd = used_cfg.input_cost_per_1k_usd if used_cfg else DEFAULT_DEEP_IN_USD
+        out_usd = used_cfg.output_cost_per_1k_usd if used_cfg else DEFAULT_DEEP_OUT_USD
+
+    deep_in_usd = deep_cfg.input_cost_per_1k_usd if deep_cfg else DEFAULT_DEEP_IN_USD
+    deep_out_usd = deep_cfg.output_cost_per_1k_usd if deep_cfg else DEFAULT_DEEP_OUT_USD
+
+    actual_inr = compute_cost_inr(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        in_per_1k_usd=in_usd,
+        out_per_1k_usd=out_usd,
+    )
+    baseline_inr = compute_cost_inr(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        in_per_1k_usd=deep_in_usd,
+        out_per_1k_usd=deep_out_usd,
+    )
+    saved_inr = round(max(0.0, baseline_inr - actual_inr), 6) if model_tier == "fast" else 0.0
+
+    entry = CostLedgerEntry(
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        model_tier=model_tier,
+        model_id=model_id,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        actual_cost_inr=actual_inr,
+        baseline_deep_cost_inr=baseline_inr,
+        saved_inr=saved_inr,
+    )
+    db.add(entry)
+    await db.flush()
+    return entry
+
+
+async def get_today_cost_inr(db: AsyncSession, *, tenant_id: UUID, agent_id: UUID | None = None) -> float:
+    today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    stmt = select(func.coalesce(func.sum(CostLedgerEntry.actual_cost_inr), 0.0)).where(
+        CostLedgerEntry.tenant_id == tenant_id,
+        CostLedgerEntry.created_at >= today_start,
+    )
+    if agent_id is not None:
+        stmt = stmt.where(CostLedgerEntry.agent_id == agent_id)
+    return float((await db.execute(stmt)).scalar() or 0.0)
+
+
+async def get_cost_summary(db: AsyncSession, *, tenant_id: UUID, days: int = 7) -> dict:
+    since = datetime.now(UTC) - timedelta(days=days)
+    rows = (
+        await db.execute(
+            select(CostLedgerEntry).where(
+                CostLedgerEntry.tenant_id == tenant_id,
+                CostLedgerEntry.created_at >= since,
+            )
+        )
+    ).scalars().all()
+
+    total_actual = round(sum(r.actual_cost_inr for r in rows), 4)
+    total_saved = round(sum(r.saved_inr for r in rows), 4)
+    fast_cnt = sum(1 for r in rows if r.model_tier == "fast")
+    deep_cnt = sum(1 for r in rows if r.model_tier != "fast")
+    total_cnt = fast_cnt + deep_cnt
+    fast_pct = round((fast_cnt / total_cnt) * 100) if total_cnt > 0 else 0
+
+    return {
+        "days": days,
+        "total_actual_inr": total_actual,
+        "total_saved_inr": total_saved,
+        "total_actual_usd": round(total_actual / USD_TO_INR, 4),
+        "total_saved_usd": round(total_saved / USD_TO_INR, 4),
+        "fast_queries": fast_cnt,
+        "deep_queries": deep_cnt,
+        "fast_pct": fast_pct,
+        "headline": f"Saved ₹{total_saved:.2f} in the last {days} days by routing {fast_pct}% queries to Fast Tier",
+    }

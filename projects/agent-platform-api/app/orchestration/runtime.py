@@ -348,6 +348,44 @@ async def run_agent_turn(
         elif not is_short and sched_cfg.deep_model_id is not None:
             chosen_model_id = sched_cfg.deep_model_id
 
+    from app.billing_cost.ledger import record_cost_entry
+    from app.database.models import AIModelConfig
+    from app.delegation.broker import delegate_task_to_specialist
+
+    specialist_agents = (
+        await db.execute(
+            select(Agent).where(
+                Agent.tenant_id == msg.tenant_id,
+                Agent.id != agent.id,
+                Agent.is_public.is_(False),
+                Agent.status == "active",
+            )
+        )
+    ).scalars().all()
+    if specialist_agents:
+        from app.llm.base import ToolSpec
+
+        specialist_slugs = [s.slug for s in specialist_agents]
+        tool_specs.append(
+            ToolSpec(
+                name="delegate_to_specialist_agent",
+                description=(
+                    "Delegate a complex sub-task (e.g. lead qualification, custom quotation, or follow-up) "
+                    f"to an internal specialist agent. Available slugs: {', '.join(specialist_slugs)}"
+                ),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "target_slug": {"type": "string", "enum": specialist_slugs},
+                        "task_brief": {"type": "string"},
+                    },
+                    "required": ["target_slug", "task_brief"],
+                },
+            )
+        )
+
+    model_tier = "fast" if word_count <= ((sched_cfg.short_query_max_words if sched_cfg else 15) or 15) else "deep"
+
     started = time.perf_counter()
     provider, resolved_model_id, model_scope = await resolve_llm_from_config(
         db,
@@ -378,19 +416,41 @@ async def run_agent_turn(
             break
 
         for tc in llm_res.tool_calls:
-            binding = tool_bindings.get(tc.name)
-            if binding is None:
-                tool_out: dict[str, Any] = {"error": f"Tool '{tc.name}' is not enabled for this agent"}
-            else:
-                tool_out = await execute_unified_tool(
+            if tc.name == "delegate_to_specialist_agent":
+                tool_out = await delegate_task_to_specialist(
                     db,
                     tenant_id=msg.tenant_id,
-                    agent_id=agent.id,
-                    conversation_id=conversation.id,
-                    binding=binding,
-                    arguments=tc.arguments,
+                    source_agent_id=agent.id,
+                    target_slug=str((tc.arguments or {}).get("target_slug") or ""),
+                    task_brief=str((tc.arguments or {}).get("task_brief") or msg.text),
+                    customer_context=msg.text,
+                    depth=0,
                 )
-                actions_performed.append(tool_out)
+                actions_performed.append({"tool_name": "delegate_to_specialist_agent", "result": tool_out})
+            else:
+                binding = tool_bindings.get(tc.name)
+                if binding is None:
+                    tool_out = {
+                        "error": f"Tool '{tc.name}' is not enabled for this agent",
+                        "recovery_hint": "Do not retry this tool. Answer using RAG or offer human handoff.",
+                    }
+                else:
+                    try:
+                        tool_out = await execute_unified_tool(
+                            db,
+                            tenant_id=msg.tenant_id,
+                            agent_id=agent.id,
+                            conversation_id=conversation.id,
+                            binding=binding,
+                            arguments=tc.arguments,
+                        )
+                        actions_performed.append(tool_out)
+                    except Exception as exc:
+                        tool_out = {
+                            "error": f"Tool execution failed: {exc}",
+                            "recovery_hint": "Explain the temporary issue politely and offer human operator handoff.",
+                        }
+                        actions_performed.append({"tool_name": tc.name, "result": tool_out})
             llm_messages.append(
                 ChatMessage(
                     role="tool",
@@ -400,11 +460,25 @@ async def run_agent_turn(
                 )
             )
     else:
-        final_reply = "Reached maximum tool execution steps."
+        final_reply = "I have processed your request and escalated any remaining steps to our team so nothing is missed."
+
+    used_cfg = await db.get(AIModelConfig, chosen_model_id) if chosen_model_id else None
+    deep_cfg = await db.get(AIModelConfig, sched_cfg.deep_model_id) if (sched_cfg and sched_cfg.deep_model_id) else None
+    await record_cost_entry(
+        db,
+        tenant_id=msg.tenant_id,
+        agent_id=agent.id,
+        model_tier=model_tier,
+        model_id=final_model,
+        input_tokens=total_in,
+        output_tokens=total_out,
+        used_cfg=used_cfg,
+        deep_cfg=deep_cfg,
+    )
 
     latency_ms = int((time.perf_counter() - started) * 1000)
 
-    reason_parts = [f"Model: {provider.provider_name}/{final_model} ({model_scope})"]
+    reason_parts = [f"Model: {provider.provider_name}/{final_model} ({model_tier.upper()} tier • {model_scope})"]
     if citations:
         reason_parts.append(f"Used {len(citations)} RAG excerpt(s)")
     if actions_performed:

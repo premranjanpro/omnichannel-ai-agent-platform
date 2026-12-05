@@ -278,6 +278,26 @@ export default function RagPanel({
           <button
             type="button"
             className="btn"
+            onClick={async () => {
+              try {
+                const res = await apiRequest<{ chunks_reindexed: number; embedding_provider: string }>(
+                  '/api/v1/knowledge-bases/reindex-all',
+                  { method: 'POST', body: JSON.stringify({ embedding_provider: 'auto' }) },
+                  token
+                );
+                onNotice(`Re-indexed ${res.chunks_reindexed} chunk(s) using "${res.embedding_provider}" embeddings.`);
+                await onRefresh();
+              } catch (err) {
+                onNotice(err instanceof Error ? err.message : 'Re-index failed');
+              }
+            }}
+            disabled={kbs.length === 0}
+          >
+            Upgrade to Live Embeddings
+          </button>
+          <button
+            type="button"
+            className="btn"
             onClick={() => {
               setSearchKbId(kbs[0]?.id || '');
               setSearchHits([]);

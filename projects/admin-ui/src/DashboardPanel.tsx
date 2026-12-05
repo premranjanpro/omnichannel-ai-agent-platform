@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api';
+import CostSavingsPanel from './CostSavingsPanel';
 import RichChatBlocks from './RichChatBlocks';
 
 interface AnalyticsData {
@@ -244,6 +245,8 @@ export default function DashboardPanel({
               </table>
             </div>
           </div>
+
+          <CostSavingsPanel token={token} />
         </>
       )}
     </div>

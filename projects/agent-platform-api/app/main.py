@@ -12,7 +12,9 @@ from sqlalchemy import text
 
 from app.admin.router import router as admin_router
 from app.agents.router import router as agents_router
+from app.ai_coach.router import router as ai_coach_router
 from app.auth.router import router as auth_router
+from app.billing_cost.router import router as cost_ledger_router
 from app.campaigns.router import router as campaigns_router
 from app.channels.public.router import router as public_router
 from app.channels.voice.router import router as voice_router
@@ -20,6 +22,7 @@ from app.channels.whatsapp.router import router as whatsapp_router
 from app.contacts.router import router as contacts_router
 from app.conversations.router import router as conversations_router
 from app.customers.router import router as customers_router
+from app.delegation.router import router as delegation_router
 from app.core.config import get_settings
 from app.core.governance import extract_client_ip, mask_sensitive_payload
 from app.core.industry_seed import ensure_5_industry_tenants
@@ -91,12 +94,15 @@ async def lifespan(_app: FastAPI):
             await conn.run_sync(Base.metadata.create_all)
         async with AsyncSessionLocal() as session:
             try:
-                await session.execute(
-                    text(
-                        "ALTER TABLE tenant_control_configs ADD COLUMN IF NOT EXISTS "
-                        "default_public_role VARCHAR(64) NOT NULL DEFAULT 'customer'"
-                    )
-                )
+                for stmt in [
+                    "ALTER TABLE tenant_control_configs ADD COLUMN IF NOT EXISTS default_public_role VARCHAR(64) NOT NULL DEFAULT 'customer'",
+                    "ALTER TABLE ai_model_configs ADD COLUMN IF NOT EXISTS input_cost_per_1k_usd FLOAT NOT NULL DEFAULT 0.0005",
+                    "ALTER TABLE ai_model_configs ADD COLUMN IF NOT EXISTS output_cost_per_1k_usd FLOAT NOT NULL DEFAULT 0.0015",
+                    "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS max_actions_per_run INTEGER NOT NULL DEFAULT 5",
+                    "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS daily_cost_cap_inr FLOAT NOT NULL DEFAULT 100.0",
+                    "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS allowed_tool_names_json JSON NOT NULL DEFAULT '[]'",
+                ]:
+                    await session.execute(text(stmt))
                 await session.commit()
             except Exception:
                 await session.rollback()
@@ -269,6 +275,9 @@ def create_app() -> FastAPI:
     app.include_router(customers_router)
     app.include_router(payments_router)
     app.include_router(roles_router)
+    app.include_router(cost_ledger_router)
+    app.include_router(delegation_router)
+    app.include_router(ai_coach_router)
 
     return app
 

@@ -591,6 +591,8 @@ class AIModelConfig(Base):
     )
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    input_cost_per_1k_usd: Mapped[float] = mapped_column(Float, default=0.0005, nullable=False)
+    output_cost_per_1k_usd: Mapped[float] = mapped_column(Float, default=0.0015, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -1065,6 +1067,9 @@ class AgentScheduleConfig(Base):
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     total_runs: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     total_errors: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_actions_per_run: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    daily_cost_cap_inr: Mapped[float] = mapped_column(Float, default=100.0, nullable=False)
+    allowed_tool_names_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
@@ -1089,3 +1094,46 @@ class AgentRunLog(Base):
     summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
     error_detail: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class CostLedgerEntry(Base):
+    """Per-turn & per-run model tier cost ledger in INR/USD tracking Fast vs Deep savings."""
+
+    __tablename__ = "cost_ledger_entries"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    model_tier: Mapped[str] = mapped_column(String(16), default="fast", nullable=False, index=True)
+    model_id: Mapped[str] = mapped_column(String(160), default="mock", nullable=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    actual_cost_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    baseline_deep_cost_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    saved_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class AgentDelegationRule(Base):
+    """Bounded agent-to-agent task delegation rules from Public Agent to Specialist Task Agents."""
+
+    __tablename__ = "agent_delegation_rules"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source_agent_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    target_agent_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    task_trigger: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    max_depth: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

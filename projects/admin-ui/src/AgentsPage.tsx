@@ -28,6 +28,8 @@ export interface StudioAgentItem {
   last_run_at?: string | null;
   total_runs?: number;
   total_errors?: number;
+  max_actions_per_run?: number;
+  daily_cost_cap_inr?: number;
 }
 
 interface ModelOption {
@@ -99,6 +101,21 @@ export default function AgentsPage({
   const [startTime, setStartTime] = useState('15:00');
   const [endTime, setEndTime] = useState('17:00');
   const [bgTaskPrompt, setBgTaskPrompt] = useState('');
+  const [dailyBudgetInr, setDailyBudgetInr] = useState(100);
+  const [maxActions, setMaxActions] = useState(5);
+
+  // Persona Analyzer state
+  const [personaAnalysis, setPersonaAnalysis] = useState<{
+    score: number;
+    industry: string;
+    pros: string[];
+    cons: string[];
+    industry_tips: string[];
+    suggested_goal: string;
+    suggested_guardrails: string;
+    suggested_system_prompt: string;
+  } | null>(null);
+  const [analyzingPersona, setAnalyzingPersona] = useState(false);
 
   // Logs & Activity Modal
   const [logsAgent, setLogsAgent] = useState<StudioAgentItem | null>(null);
@@ -124,6 +141,9 @@ export default function AgentsPage({
     setStartTime('15:00');
     setEndTime('17:00');
     setBgTaskPrompt('Scan today’s hot leads, send follow-up reminders, and flag pending approvals.');
+    setDailyBudgetInr(100);
+    setMaxActions(5);
+    setPersonaAnalysis(null);
     setModalOpen(true);
   }
 
@@ -146,6 +166,9 @@ export default function AgentsPage({
     setStartTime(a.active_start_time || '15:00');
     setEndTime(a.active_end_time || '17:00');
     setBgTaskPrompt(a.bg_task_prompt || '');
+    setDailyBudgetInr(a.daily_cost_cap_inr ?? 100);
+    setMaxActions(a.max_actions_per_run ?? 5);
+    setPersonaAnalysis(null);
     setModalOpen(true);
   }
 
@@ -170,6 +193,8 @@ export default function AgentsPage({
         active_start_time: startTime,
         active_end_time: endTime,
         bg_task_prompt: bgTaskPrompt.trim(),
+        daily_cost_cap_inr: dailyBudgetInr,
+        max_actions_per_run: maxActions,
       };
       if (editingAgent) {
         await apiRequest(`/api/v1/agents/${editingAgent.id}`, { method: 'PUT', body: JSON.stringify(payload) }, token);
@@ -375,9 +400,71 @@ export default function AgentsPage({
                 <input value={guardrails} onChange={(e) => setGuardrails(e.target.value)} placeholder="e.g. Never invent prices or leak internal data" style={{ width: '100%' }} />
               </div>
               <div>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>Full System Prompt &amp; Instructions</label>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>Full System Prompt &amp; Instructions</label>
+                  <button
+                    type="button"
+                    style={{ fontSize: 11, padding: '3px 9px' }}
+                    disabled={analyzingPersona}
+                    onClick={async () => {
+                      setAnalyzingPersona(true);
+                      try {
+                        const res = await apiRequest<NonNullable<typeof personaAnalysis>>(
+                          '/api/v1/coach/analyze-persona',
+                          {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              name,
+                              industry,
+                              persona_tone: personaTone,
+                              persona_goal: personaGoal,
+                              guardrails,
+                              system_prompt: systemPrompt,
+                            }),
+                          },
+                          token
+                        );
+                        setPersonaAnalysis(res);
+                      } finally {
+                        setAnalyzingPersona(false);
+                      }
+                    }}
+                  >
+                    {analyzingPersona ? 'Analyzing...' : 'Analyze Persona (Pros & Cons)'}
+                  </button>
+                </div>
                 <textarea rows={4} value={systemPrompt} onChange={(e) => setSystemPrompt(e.target.value)} required style={{ width: '100%' }} />
               </div>
+
+              {personaAnalysis && (
+                <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 8, padding: 10, display: 'grid', gap: 6, fontSize: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <strong>Persona Readiness Score: {personaAnalysis.score}/100 ({personaAnalysis.industry})</strong>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      style={{ fontSize: 11, padding: '3px 8px' }}
+                      onClick={() => {
+                        setPersonaGoal(personaAnalysis.suggested_goal);
+                        setGuardrails(personaAnalysis.suggested_guardrails);
+                        setSystemPrompt(personaAnalysis.suggested_system_prompt);
+                      }}
+                    >
+                      1-Click Apply Improved Persona
+                    </button>
+                  </div>
+                  {personaAnalysis.pros.length > 0 && (
+                    <div style={{ color: '#166534' }}>
+                      <strong>Pros:</strong> {personaAnalysis.pros.join(' • ')}
+                    </div>
+                  )}
+                  {personaAnalysis.cons.length > 0 && (
+                    <div style={{ color: '#b45309' }}>
+                      <strong>Cons / Missing:</strong> {personaAnalysis.cons.join(' • ')}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -434,6 +521,16 @@ export default function AgentsPage({
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>Auto-Stop Time</label>
                   <input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} style={{ width: '100%' }} />
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>Daily Cost Budget Cap (₹ INR)</label>
+                  <input type="number" min={0} step="10" value={dailyBudgetInr} onChange={(e) => setDailyBudgetInr(Number(e.target.value))} style={{ width: '100%' }} />
+                </div>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>Max Tool Actions Per Run</label>
+                  <input type="number" min={1} max={50} value={maxActions} onChange={(e) => setMaxActions(Number(e.target.value))} style={{ width: '100%' }} />
                 </div>
               </div>
               <div>

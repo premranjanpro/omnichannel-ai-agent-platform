@@ -16,6 +16,7 @@ import PluginsPage from './PluginsPage';
 import RagPanel, { RagKBItem } from './RagPanel';
 import ReportsPanel from './ReportsPanel';
 import SettingsPanel from './SettingsPanel';
+import SetupCoachBar from './SetupCoachBar';
 import { DefaultQuotaModal, TenantQuotaModal } from './SuperadminQuotaModal';
 import TeamPanel from './TeamPanel';
 import TemplatesPanel from './TemplatesPanel';
@@ -1386,6 +1387,12 @@ export default function App() {
       </nav>
 
       <main className="main-content">
+
+      <SetupCoachBar
+        token={token}
+        hasTenantContext={Boolean(me.active_tenant_id)}
+        onNavigate={(p) => setTab(p as TabKey)}
+      />
 
       {!me.email_verified && !me.is_superadmin && (
         <form onSubmit={handleVerifyEmail} className="card" style={{ display: 'flex', gap: 8, alignItems: 'center', background: '#fffbeb', borderColor: '#fde68a', flexWrap: 'wrap' }}>
