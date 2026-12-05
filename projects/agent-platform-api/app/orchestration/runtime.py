@@ -400,13 +400,48 @@ async def run_agent_turn(
     final_reply = ""
     final_model = resolved_model_id
 
+    from app.incidents.service import report_incident, resolve_incident_by_key
+
     for _step in range(max_tool_steps):
-        llm_res = await provider.generate_with_tools(
-            llm_messages,
-            tool_specs,
-            model=resolved_model_id,
-            temperature=agent.temperature,
-        )
+        try:
+            llm_res = await provider.generate_with_tools(
+                llm_messages,
+                tool_specs,
+                model=resolved_model_id,
+                temperature=agent.temperature,
+            )
+            await resolve_incident_by_key(
+                db,
+                tenant_id=msg.tenant_id,
+                source="llm_model",
+                fingerprint_key=f"{provider.provider_name}:{resolved_model_id}",
+            )
+        except Exception as exc:
+            err_str = str(exc)
+            is_rate = "429" in err_str or "rate" in err_str.lower() or "limit" in err_str.lower()
+            is_auth = "401" in err_str or "403" in err_str or "key" in err_str.lower() or "auth" in err_str.lower()
+            title = (
+                f"{provider.provider_name.upper()} Rate Limit Exceeded ({resolved_model_id})"
+                if is_rate
+                else f"{provider.provider_name.upper()} API Key / Auth Error ({resolved_model_id})"
+                if is_auth
+                else f"{provider.provider_name.upper()} Model Error ({resolved_model_id})"
+            )
+            await report_incident(
+                db,
+                tenant_id=msg.tenant_id,
+                source="llm_model",
+                title=title,
+                detail=err_str[:800],
+                target_page="models",
+                severity="critical",
+                fingerprint_key=f"{provider.provider_name}:{resolved_model_id}",
+            )
+            final_reply = (
+                "I am experiencing a temporary AI model service interruption. "
+                "Our team has been notified automatically — please try again shortly or request a human agent."
+            )
+            break
         total_in += llm_res.input_tokens
         total_out += llm_res.output_tokens
         final_model = llm_res.model

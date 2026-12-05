@@ -30,6 +30,9 @@ export interface StudioAgentItem {
   total_errors?: number;
   max_actions_per_run?: number;
   daily_cost_cap_inr?: number;
+  heartbeat_interval_minutes?: number;
+  runner_type?: string;
+  external_webhook_url?: string;
 }
 
 interface ModelOption {
@@ -103,6 +106,9 @@ export default function AgentsPage({
   const [bgTaskPrompt, setBgTaskPrompt] = useState('');
   const [dailyBudgetInr, setDailyBudgetInr] = useState(100);
   const [maxActions, setMaxActions] = useState(5);
+  const [heartbeatMins, setHeartbeatMins] = useState(0);
+  const [runnerType, setRunnerType] = useState('internal');
+  const [externalWebhookUrl, setExternalWebhookUrl] = useState('');
 
   // Persona Analyzer state
   const [personaAnalysis, setPersonaAnalysis] = useState<{
@@ -143,6 +149,9 @@ export default function AgentsPage({
     setBgTaskPrompt('Scan today’s hot leads, send follow-up reminders, and flag pending approvals.');
     setDailyBudgetInr(100);
     setMaxActions(5);
+    setHeartbeatMins(0);
+    setRunnerType('internal');
+    setExternalWebhookUrl('');
     setPersonaAnalysis(null);
     setModalOpen(true);
   }
@@ -168,6 +177,9 @@ export default function AgentsPage({
     setBgTaskPrompt(a.bg_task_prompt || '');
     setDailyBudgetInr(a.daily_cost_cap_inr ?? 100);
     setMaxActions(a.max_actions_per_run ?? 5);
+    setHeartbeatMins(a.heartbeat_interval_minutes ?? 0);
+    setRunnerType(a.runner_type || 'internal');
+    setExternalWebhookUrl(a.external_webhook_url || '');
     setPersonaAnalysis(null);
     setModalOpen(true);
   }
@@ -195,6 +207,9 @@ export default function AgentsPage({
         bg_task_prompt: bgTaskPrompt.trim(),
         daily_cost_cap_inr: dailyBudgetInr,
         max_actions_per_run: maxActions,
+        heartbeat_interval_minutes: heartbeatMins,
+        runner_type: runnerType,
+        external_webhook_url: externalWebhookUrl.trim(),
       };
       if (editingAgent) {
         await apiRequest(`/api/v1/agents/${editingAgent.id}`, { method: 'PUT', body: JSON.stringify(payload) }, token);
@@ -533,6 +548,36 @@ export default function AgentsPage({
                   <input type="number" min={1} max={50} value={maxActions} onChange={(e) => setMaxActions(Number(e.target.value))} style={{ width: '100%' }} />
                 </div>
               </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>Optional Timer Heartbeat</label>
+                  <select value={heartbeatMins} onChange={(e) => setHeartbeatMins(Number(e.target.value))} style={{ width: '100%' }}>
+                    <option value={0}>Off (Wake on Assigned Work / Follow-Up only)</option>
+                    <option value={5}>Every 5 Minutes</option>
+                    <option value={15}>Every 15 Minutes</option>
+                    <option value={30}>Every 30 Minutes</option>
+                    <option value={60}>Every 60 Minutes</option>
+                  </select>
+                </div>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>Agent Execution Runner</label>
+                  <select value={runnerType} onChange={(e) => setRunnerType(e.target.value)} style={{ width: '100%' }}>
+                    <option value="internal">Internal AgentOS Runtime</option>
+                    <option value="external_webhook">External Runner (OpenClaw / Webhook)</option>
+                  </select>
+                </div>
+              </div>
+              {runnerType === 'external_webhook' && (
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>External Agent Webhook URL (e.g. OpenClaw /hooks/agent)</label>
+                  <input
+                    value={externalWebhookUrl}
+                    onChange={(e) => setExternalWebhookUrl(e.target.value)}
+                    placeholder="https://openclaw.yourdomain.com/hooks/agent"
+                    style={{ width: '100%' }}
+                  />
+                </div>
+              )}
               <div>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Autonomous Background Task Directive</label>
                 <textarea

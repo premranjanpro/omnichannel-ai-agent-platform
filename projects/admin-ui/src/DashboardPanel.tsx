@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api';
 import CostSavingsPanel from './CostSavingsPanel';
+import IncidentCenterCard from './IncidentCenterCard';
 import RichChatBlocks from './RichChatBlocks';
 
 interface AnalyticsData {
@@ -55,7 +56,7 @@ export default function DashboardPanel({
 }: {
   token: string;
   hasTenantContext: boolean;
-  onNavigate: (tab: 'inbox' | 'flows' | 'audit' | 'customers') => void;
+  onNavigate: (tab: string) => void;
 }) {
   const [data, setData] = useState<AnalyticsData | null>(null);
   const [error, setError] = useState('');
@@ -119,6 +120,10 @@ export default function DashboardPanel({
           {error}
         </div>
       )}
+
+      <div style={{ marginBottom: 14 }}>
+        <IncidentCenterCard token={token} onNavigate={(p) => onNavigate(p as 'agents')} />
+      </div>
 
       {data && (
         <>

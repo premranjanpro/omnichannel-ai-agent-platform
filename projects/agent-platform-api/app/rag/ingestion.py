@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.models import Document, DocumentChunk, IngestionJob, KnowledgeBase
 from app.embeddings.factory import get_embedding_provider
+from app.incidents.service import report_incident, resolve_incident_by_key
 from app.rag.chunker import chunk_pages
 from app.rag.extractor import extract_pages
 
@@ -63,6 +64,9 @@ async def run_ingestion_job(
 
         doc.status = "completed"
         job.status = "completed"
+        await resolve_incident_by_key(
+            db, tenant_id=job.tenant_id, source="rag", fingerprint_key=f"kb:{kb.id}"
+        )
         job.chunks_created = len(chunks)
         job.completed_at = datetime.now(UTC)
         await db.commit()

@@ -17,6 +17,7 @@ from app.database.models import (
     TenantControlConfig,
 )
 from app.core.mailer import send_email
+from app.incidents.service import report_incident, resolve_incident_by_key
 from app.tools.unified_registry import collect_agent_tools
 
 
@@ -195,11 +196,24 @@ async def run_autonomous_with_tools(
             )
             summary = f"{agent.name} completed {trigger_type} autonomous run ({actions_done} tool action(s), budget cap ₹{cfg.daily_cost_cap_inr:.0f})."
             cfg.total_runs = (cfg.total_runs or 0) + 1
+            await resolve_incident_by_key(
+                db, tenant_id=agent.tenant_id, source="agent", fingerprint_key=f"agent:{agent.id}"
+            )
     except Exception as exc:
         status_val = "error"
         error_detail = str(exc)
         summary = f"{agent.name} encountered an error during {trigger_type} autonomous run."
         cfg.total_errors = (cfg.total_errors or 0) + 1
+        await report_incident(
+            db,
+            tenant_id=agent.tenant_id,
+            source="agent",
+            title=f"Agent Run Failed: {agent.name}",
+            detail=error_detail,
+            target_page="agents",
+            severity="critical",
+            fingerprint_key=f"agent:{agent.id}",
+        )
     finally:
         cfg.last_run_at = datetime.now(UTC)
         cfg.is_running = bool(cfg.bg_enabled)

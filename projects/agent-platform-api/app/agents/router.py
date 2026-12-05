@@ -50,6 +50,9 @@ class CreateAgentRequest(BaseModel):
     max_actions_per_run: int = Field(default=5, ge=1, le=50)
     daily_cost_cap_inr: float = Field(default=100.0, ge=0.0, le=100000.0)
     allowed_tool_names: list[str] = Field(default_factory=list)
+    heartbeat_interval_minutes: int = Field(default=0, ge=0, le=1440)
+    runner_type: str = Field(default="internal", pattern=r"^(internal|external_webhook)$")
+    external_webhook_url: str = Field(default="", max_length=500)
 
 
 class UpdateAgentRequest(BaseModel):
@@ -76,6 +79,9 @@ class UpdateAgentRequest(BaseModel):
     max_actions_per_run: int | None = Field(default=None, ge=1, le=50)
     daily_cost_cap_inr: float | None = Field(default=None, ge=0.0, le=100000.0)
     allowed_tool_names: list[str] | None = None
+    heartbeat_interval_minutes: int | None = Field(default=None, ge=0, le=1440)
+    runner_type: str | None = Field(default=None, pattern=r"^(internal|external_webhook)$")
+    external_webhook_url: str | None = Field(default=None, max_length=500)
 
 
 class AgentOut(BaseModel):
@@ -111,6 +117,9 @@ class AgentOut(BaseModel):
     max_actions_per_run: int = 5
     daily_cost_cap_inr: float = 100.0
     allowed_tool_names: list[str] = Field(default_factory=list)
+    heartbeat_interval_minutes: int = 0
+    runner_type: str = "internal"
+    external_webhook_url: str = ""
     created_at: datetime
 
 
@@ -148,6 +157,9 @@ def _to_out(a: Agent, cfg: AgentScheduleConfig | None = None) -> AgentOut:
         max_actions_per_run=cfg.max_actions_per_run if cfg else 5,
         daily_cost_cap_inr=cfg.daily_cost_cap_inr if cfg else 100.0,
         allowed_tool_names=list(cfg.allowed_tool_names_json or []) if cfg else [],
+        heartbeat_interval_minutes=cfg.heartbeat_interval_minutes if cfg else 0,
+        runner_type=cfg.runner_type if cfg else "internal",
+        external_webhook_url=cfg.external_webhook_url if cfg else "",
         created_at=a.created_at,
     )
 
@@ -232,6 +244,9 @@ async def create_agent(
         max_actions_per_run=body.max_actions_per_run,
         daily_cost_cap_inr=body.daily_cost_cap_inr,
         allowed_tool_names_json=body.allowed_tool_names,
+        heartbeat_interval_minutes=body.heartbeat_interval_minutes,
+        runner_type=body.runner_type,
+        external_webhook_url=body.external_webhook_url.strip(),
         is_running=body.bg_enabled,
         started_at=datetime.now(UTC) if body.bg_enabled else None,
     )
@@ -322,6 +337,7 @@ async def update_agent(
         "persona_tone", "persona_goal", "guardrails", "fast_model_id", "deep_model_id",
         "short_query_max_words", "bg_enabled", "schedule_frequency", "active_start_time",
         "active_end_time", "bg_task_prompt", "max_actions_per_run", "daily_cost_cap_inr",
+        "heartbeat_interval_minutes", "runner_type", "external_webhook_url",
     }
     for field, value in body.model_dump(exclude_unset=True).items():
         if field == "allowed_tool_names":

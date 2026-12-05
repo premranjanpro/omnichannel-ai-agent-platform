@@ -1850,7 +1850,7 @@ export default function App() {
         <DashboardPanel
           token={token}
           hasTenantContext={Boolean(me.active_tenant_id)}
-          onNavigate={(nextTab) => setTab(nextTab === 'audit' ? 'reports' : nextTab)}
+          onNavigate={(nextTab) => setTab(nextTab === 'audit' ? 'reports' : (nextTab as TabKey))}
         />
       )}
 

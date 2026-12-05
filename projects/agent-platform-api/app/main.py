@@ -31,6 +31,8 @@ from app.core.seed import ensure_demo_agent, ensure_superadmin
 from app.database.models import ApiRequestLog, Base
 from app.database.session import AsyncSessionLocal, engine, get_db
 from app.files.router import router as files_router
+from app.heartbeats.router import router as heartbeats_router
+from app.incidents.router import router as incidents_router
 from app.integrations.router import router as integrations_router
 from app.models_registry.router import router as models_router
 from app.ops.router import router as ops_router
@@ -45,10 +47,10 @@ from app.workflows.router import router as workflows_router
 
 
 async def _agent_scheduler_loop() -> None:
-    """Lightweight background scheduler checking AgentScheduleConfig active windows every 60s."""
+    """Background scheduler checking time-windowed BG agents, timer heartbeats & recurring routines."""
     from sqlalchemy import select
-    from app.agents.router import execute_autonomous_agent_task
-    from app.database.models import Agent, AgentScheduleConfig
+    from app.database.models import Agent, AgentRoutine, AgentScheduleConfig
+    from app.heartbeats.service import wake_agent
 
     while True:
         try:
@@ -56,30 +58,53 @@ async def _agent_scheduler_loop() -> None:
             now = datetime.now()
             hhmm = now.strftime("%H:%M")
             async with AsyncSessionLocal() as session:
-                cfgs = (
-                    await session.execute(
-                        select(AgentScheduleConfig).where(AgentScheduleConfig.bg_enabled.is_(True))
-                    )
-                ).scalars().all()
+                cfgs = (await session.execute(select(AgentScheduleConfig))).scalars().all()
                 for cfg in cfgs:
-                    in_window = cfg.active_start_time <= hhmm <= cfg.active_end_time
-                    if not in_window:
-                        if cfg.is_running:
-                            cfg.is_running = False
-                            await session.commit()
-                        continue
-                    min_gap_sec = 3600 if cfg.schedule_frequency == "hourly" else (
-                        604800 if cfg.schedule_frequency == "weekly" else 86400
-                    )
-                    if cfg.last_run_at is not None:
-                        last = cfg.last_run_at if cfg.last_run_at.tzinfo else cfg.last_run_at.replace(tzinfo=UTC)
-                        if (datetime.now(UTC) - last).total_seconds() < min_gap_sec:
-                            continue
                     ag = await session.get(Agent, cfg.agent_id)
-                    if ag is not None and ag.status == "active":
-                        await execute_autonomous_agent_task(
-                            session, agent=ag, cfg=cfg, trigger_type="scheduled"
+                    if ag is None or ag.status != "active":
+                        continue
+
+                    # 1. Optional Timer Heartbeat (independent of active window)
+                    if cfg.heartbeat_interval_minutes > 0:
+                        hb_gap = cfg.heartbeat_interval_minutes * 60
+                        last = cfg.last_run_at if (cfg.last_run_at and cfg.last_run_at.tzinfo) else (
+                            cfg.last_run_at.replace(tzinfo=UTC) if cfg.last_run_at else None
                         )
+                        if last is None or (datetime.now(UTC) - last).total_seconds() >= hb_gap:
+                            await wake_agent(session, agent=ag, trigger_type="heartbeat_timer")
+                            continue
+
+                    # 2. Time-Windowed Background Schedule
+                    if cfg.bg_enabled:
+                        in_window = cfg.active_start_time <= hhmm <= cfg.active_end_time
+                        if not in_window:
+                            if cfg.is_running:
+                                cfg.is_running = False
+                                await session.commit()
+                            continue
+                        min_gap_sec = 3600 if cfg.schedule_frequency == "hourly" else (
+                            604800 if cfg.schedule_frequency == "weekly" else 86400
+                        )
+                        last = cfg.last_run_at if (cfg.last_run_at and cfg.last_run_at.tzinfo) else (
+                            cfg.last_run_at.replace(tzinfo=UTC) if cfg.last_run_at else None
+                        )
+                        if last is None or (datetime.now(UTC) - last).total_seconds() >= min_gap_sec:
+                            await wake_agent(session, agent=ag, trigger_type="scheduled")
+
+                # 3. Recurring Agent Routines
+                routines = (
+                    await session.execute(select(AgentRoutine).where(AgentRoutine.is_active.is_(True)))
+                ).scalars().all()
+                for rt in routines:
+                    last_r = rt.last_run_at if (rt.last_run_at and rt.last_run_at.tzinfo) else (
+                        rt.last_run_at.replace(tzinfo=UTC) if rt.last_run_at else None
+                    )
+                    if last_r is None or (datetime.now(UTC) - last_r).total_seconds() >= rt.interval_minutes * 60:
+                        ag = await session.get(Agent, rt.agent_id)
+                        if ag is not None and ag.status == "active":
+                            await wake_agent(session, agent=ag, trigger_type="routine", task_text=rt.task_prompt)
+                            rt.last_run_at = datetime.now(UTC)
+                            await session.commit()
         except asyncio.CancelledError:
             break
         except Exception:
@@ -101,6 +126,10 @@ async def lifespan(_app: FastAPI):
                     "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS max_actions_per_run INTEGER NOT NULL DEFAULT 5",
                     "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS daily_cost_cap_inr FLOAT NOT NULL DEFAULT 100.0",
                     "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS allowed_tool_names_json JSON NOT NULL DEFAULT '[]'",
+                    "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS heartbeat_interval_minutes INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS runner_type VARCHAR(32) NOT NULL DEFAULT 'internal'",
+                    "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS external_webhook_url VARCHAR(500) NOT NULL DEFAULT ''",
+                    "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS external_secret VARCHAR(255) NOT NULL DEFAULT ''",
                 ]:
                     await session.execute(text(stmt))
                 await session.commit()
@@ -278,6 +307,8 @@ def create_app() -> FastAPI:
     app.include_router(cost_ledger_router)
     app.include_router(delegation_router)
     app.include_router(ai_coach_router)
+    app.include_router(incidents_router)
+    app.include_router(heartbeats_router)
 
     return app
 

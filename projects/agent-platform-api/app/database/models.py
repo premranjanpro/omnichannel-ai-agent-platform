@@ -1070,6 +1070,10 @@ class AgentScheduleConfig(Base):
     max_actions_per_run: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
     daily_cost_cap_inr: Mapped[float] = mapped_column(Float, default=100.0, nullable=False)
     allowed_tool_names_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    heartbeat_interval_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    runner_type: Mapped[str] = mapped_column(String(32), default="internal", nullable=False)
+    external_webhook_url: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    external_secret: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
@@ -1136,4 +1140,46 @@ class AgentDelegationRule(Base):
     task_trigger: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     max_depth: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class PlatformIncident(Base):
+    """Deduplicated live operational incidents surfaced on Dashboard until resolved."""
+
+    __tablename__ = "platform_incidents"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    source: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    severity: Mapped[str] = mapped_column(String(16), default="critical", nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    detail: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    target_page: Mapped[str] = mapped_column(String(64), default="dashboard", nullable=False)
+    occurrence_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="open", nullable=False, index=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentRoutine(Base):
+    """Recurring scheduled routines per agent (e.g. Daily Standup, Hourly Lead Check)."""
+
+    __tablename__ = "agent_routines"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    interval_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    task_prompt: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

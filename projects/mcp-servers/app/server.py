@@ -53,15 +53,25 @@ async def list_tenant_agents(tenant_id: str) -> list[dict[str, Any]]:
 
 
 @mcp_server.tool()
-async def list_tenant_knowledge_bases(tenant_id: str) -> list[dict[str, Any]]:
-    """List RAG knowledge bases and embedding models configured for a tenant."""
+async def list_tenant_knowledge_bases(
+    tenant_id: str,
+    audience_role: str = "all",
+) -> list[dict[str, Any]]:
+    """List role-scoped RAG knowledge bases and embedding models configured for a tenant."""
     async with get_session() as db:
         tenant = await require_active_tenant(db, tenant_id)
-        res = await db.execute(select(KnowledgeBase).where(KnowledgeBase.tenant_id == tenant.id))
+        allowed_roles = ["all"] if audience_role == "all" else ["all", audience_role]
+        res = await db.execute(
+            select(KnowledgeBase).where(
+                KnowledgeBase.tenant_id == tenant.id,
+                KnowledgeBase.audience_role.in_(allowed_roles),
+            )
+        )
         return [
             {
                 "id": str(kb.id),
                 "name": kb.name,
+                "audience_role": kb.audience_role,
                 "embedding_provider": kb.embedding_provider,
                 "embedding_model": kb.embedding_model,
                 "embedding_dimensions": kb.embedding_dimensions,
@@ -75,9 +85,10 @@ async def rag_search_knowledge_base(
     tenant_id: str,
     knowledge_base_id: str,
     query: str,
+    audience_role: str = "all",
     top_k: int = 4,
 ) -> list[dict[str, Any]]:
-    """Run tenant-scoped hybrid RAG search (BM25 + pgvector HNSW + RRF) with citations."""
+    """Run role-scoped hybrid RAG search (BM25 + pgvector HNSW + RRF) with citations."""
     async with get_session() as db:
         tenant = await require_active_tenant(db, tenant_id)
         kb_uuid = UUID(knowledge_base_id.strip())
@@ -86,8 +97,11 @@ async def rag_search_knowledge_base(
                 KnowledgeBase.id == kb_uuid, KnowledgeBase.tenant_id == tenant.id
             )
         )
-        if kb_res.scalar_one_or_none() is None:
+        kb = kb_res.scalar_one_or_none()
+        if kb is None:
             raise PermissionError("KnowledgeBase not found for tenant")
+        if kb.audience_role not in {"all", audience_role}:
+            raise PermissionError(f"Role '{audience_role}' cannot access '{kb.audience_role}' knowledge base")
 
         hits = await hybrid_search(
             db,
@@ -108,6 +122,59 @@ async def rag_search_knowledge_base(
             }
             for h in hits
         ]
+
+
+@mcp_server.tool()
+async def capture_lead_tool(
+    tenant_id: str,
+    customer_name: str,
+    contact_info: str,
+    ai_score: str = "warm",
+    summary: str = "",
+) -> dict[str, Any]:
+    """Capture a qualified lead directly into the tenant's LeadRecord CRM."""
+    from app.database.models import LeadRecord
+
+    async with get_session() as db:
+        tenant = await require_active_tenant(db, tenant_id)
+        lead = LeadRecord(
+            tenant_id=tenant.id,
+            customer_name=customer_name.strip(),
+            contact_info=contact_info.strip(),
+            ai_score=ai_score if ai_score in {"hot", "warm", "cold"} else "warm",
+            ai_analysis_summary=summary.strip(),
+            source_channel="mcp",
+            status="new",
+        )
+        db.add(lead)
+        await db.commit()
+        await db.refresh(lead)
+        return {"id": str(lead.id), "status": "captured", "ai_score": lead.ai_score}
+
+
+@mcp_server.tool()
+async def wake_specialist_agent_tool(
+    tenant_id: str,
+    agent_slug: str,
+    task_text: str,
+) -> dict[str, Any]:
+    """Wake an internal specialist agent for assigned work (never for mentions alone)."""
+    from app.heartbeats.service import wake_agent
+
+    async with get_session() as db:
+        tenant = await require_active_tenant(db, tenant_id)
+        ag = (
+            await db.execute(
+                select(Agent).where(
+                    Agent.tenant_id == tenant.id,
+                    Agent.slug == agent_slug.strip(),
+                    Agent.status == "active",
+                )
+            )
+        ).scalar_one_or_none()
+        if ag is None:
+            return {"woken": False, "error": f"Agent '{agent_slug}' not found"}
+        return await wake_agent(db, agent=ag, trigger_type="assigned_work", task_text=task_text)
 
 
 @mcp_server.tool()
