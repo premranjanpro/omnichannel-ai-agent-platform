@@ -15,6 +15,10 @@ def get_embedding_provider(provider_name: str | None = None) -> EmbeddingProvide
     settings = get_settings()
     selected = (provider_name or settings.embedding_provider or "mock").strip().lower()
     if selected == "mock":
+        if getattr(settings, "app_env", "development").lower() == "production":
+            raise ValueError(
+                "Mock embedding provider is disallowed in production. Configure a real embedding provider."
+            )
         return MockEmbeddingProvider()
 
     base_url = settings.llm_base_url or DEFAULT_EMBED_BASE_URLS.get(selected, "")

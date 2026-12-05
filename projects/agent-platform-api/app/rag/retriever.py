@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database.models import Document, DocumentChunk, KnowledgeBase
 from app.embeddings.factory import get_embedding_provider
 
-_WORD_RE = re.compile(r"[a-z0-9]+")
+_WORD_RE = re.compile(r"[a-zA-Z0-9\u0900-\u097F]+", re.UNICODE)
 
 
 @dataclass
@@ -211,6 +211,13 @@ async def hybrid_search(
                     hybrid_score=round(rrf, 6),
                 )
             )
+
+    # Rerank by exact query term coverage + RRF score
+    q_terms = set(query_tokens)
+    for c in candidates:
+        c_terms = set(_tokenize(c.content))
+        coverage = (len(q_terms & c_terms) / max(1, len(q_terms))) if q_terms else 0.0
+        c.hybrid_score = round(c.hybrid_score + (0.02 * coverage), 6)
 
     candidates.sort(key=lambda c: c.hybrid_score, reverse=True)
     return candidates[:top_k]

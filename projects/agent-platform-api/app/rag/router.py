@@ -234,6 +234,20 @@ async def upload_document(
         tenant_id=auth.tenant.id, kb_id=kb.id, filename=safe_name, data=raw_bytes
     )
 
+    from sqlalchemy import update
+
+    # Supersede older versions of the same filename in this KB so stale chunks are excluded
+    await db.execute(
+        update(Document)
+        .where(
+            Document.tenant_id == auth.tenant.id,
+            Document.knowledge_base_id == kb.id,
+            Document.filename == safe_name,
+            Document.status == "completed",
+        )
+        .values(status="superseded")
+    )
+
     doc = Document(
         tenant_id=auth.tenant.id,
         knowledge_base_id=kb.id,
@@ -317,6 +331,20 @@ async def ingest_website_url(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="No text extracted from URL")
 
     safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", body.url.replace("https://", "").replace("http://", ""))[:80] + ".txt"
+    from sqlalchemy import update
+
+    # Supersede older versions of the same filename in this KB so stale chunks are excluded
+    await db.execute(
+        update(Document)
+        .where(
+            Document.tenant_id == auth.tenant.id,
+            Document.knowledge_base_id == kb.id,
+            Document.filename == safe_name,
+            Document.status == "completed",
+        )
+        .values(status="superseded")
+    )
+
     doc = Document(
         tenant_id=auth.tenant.id,
         knowledge_base_id=kb.id,
