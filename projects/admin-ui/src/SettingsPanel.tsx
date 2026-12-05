@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useState } from 'react';
+import { apiRequest } from './api';
 
 const COLOR_SWATCHES = ['#4f46e5', '#0ea5e9', '#10b981', '#f59e0b', '#db2777', '#0f172a'];
 
@@ -332,6 +333,45 @@ export default function SettingsPanel({
               </div>
             )}
           </form>
+
+          <div className="card" style={{ display: 'grid', gap: 10 }}>
+            <h3 style={{ marginTop: 0 }}>Tenant Data Governance (GDPR Export &amp; Wipe)</h3>
+            <p style={{ margin: 0, fontSize: 12.5, color: '#64748b' }}>
+              Export all workspace metadata, agents, flows, tools, and customers (secrets excluded), or wipe customer conversation history.
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={async () => {
+                  const tok = localStorage.getItem('agentos_token') || '';
+                  const data = await apiRequest<Record<string, unknown>>('/api/v1/tenants/me/export', {}, tok);
+                  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${tenantSlug || 'tenant'}-export.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+              >
+                Export Workspace JSON
+              </button>
+              <button
+                type="button"
+                className="btn"
+                style={{ borderColor: '#ef4444', color: '#dc2626' }}
+                onClick={async () => {
+                  if (!window.confirm('Delete all customer conversations, messages, profiles, and tool logs for this tenant?')) return;
+                  const tok = localStorage.getItem('agentos_token') || '';
+                  await apiRequest('/api/v1/tenants/me/data?confirm=DELETE', { method: 'DELETE' }, tok);
+                  window.alert('Tenant customer data deleted.');
+                }}
+              >
+                Delete Customer Data (GDPR)
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

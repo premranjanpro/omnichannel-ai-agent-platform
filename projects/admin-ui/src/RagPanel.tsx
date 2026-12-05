@@ -64,10 +64,11 @@ export default function RagPanel({
 
   // Upload / Paste Content Modal
   const [ingestKb, setIngestKb] = useState<RagKBItem | null>(null);
-  const [ingestMode, setIngestMode] = useState<'file' | 'paste'>('file');
+  const [ingestMode, setIngestMode] = useState<'file' | 'paste' | 'url'>('file');
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [pasteTitle, setPasteTitle] = useState('');
   const [pasteContent, setPasteContent] = useState('');
+  const [ingestUrl, setIngestUrl] = useState('');
   const [ingesting, setIngesting] = useState(false);
 
   // Search Modal
@@ -199,6 +200,15 @@ export default function RagPanel({
         const data = await res.json();
         onNotice(`Indexed "${data.filename}" (${data.chunks_created} chunks) into ${ingestKb.name}.`);
         setUploadFile(null);
+      } else if (ingestMode === 'url') {
+        if (!ingestUrl.trim()) return;
+        const data = await apiRequest<{ filename: string; chunks_created: number }>(
+          `/api/v1/knowledge-bases/${ingestKb.id}/ingest-url`,
+          { method: 'POST', body: JSON.stringify({ url: ingestUrl.trim() }) },
+          token
+        );
+        onNotice(`Ingested URL "${data.filename}" (${data.chunks_created} chunks) into ${ingestKb.name}.`);
+        setIngestUrl('');
       } else {
         if (!pasteTitle.trim() || !pasteContent.trim()) return;
         const data = await apiRequest<{ filename: string; chunks_created: number }>(
@@ -557,7 +567,7 @@ export default function RagPanel({
                 style={{ flex: 1 }}
                 onClick={() => setIngestMode('file')}
               >
-                Upload File (PDF / TXT / MD)
+                Upload File
               </button>
               <button
                 type="button"
@@ -565,7 +575,15 @@ export default function RagPanel({
                 style={{ flex: 1 }}
                 onClick={() => setIngestMode('paste')}
               >
-                Quick Paste Text / FAQ
+                Paste Text / FAQ
+              </button>
+              <button
+                type="button"
+                className={`btn ${ingestMode === 'url' ? 'btn-primary' : ''}`}
+                style={{ flex: 1 }}
+                onClick={() => setIngestMode('url')}
+              >
+                Website URL
               </button>
             </div>
 
@@ -573,6 +591,17 @@ export default function RagPanel({
               <div style={{ display: 'grid', gap: 8, padding: 12, background: '#f8fafc', borderRadius: 8, border: '1px dashed #cbd5e1' }}>
                 <label style={{ fontSize: 12, fontWeight: 600 }}>Choose Document</label>
                 <input type="file" onChange={(e) => setUploadFile(e.target.files?.[0] || null)} required />
+              </div>
+            ) : ingestMode === 'url' ? (
+              <div style={{ display: 'grid', gap: 8 }}>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>Public Website URL (SSRF Protected)</label>
+                <input
+                  type="url"
+                  value={ingestUrl}
+                  onChange={(e) => setIngestUrl(e.target.value)}
+                  placeholder="https://yourdomain.com/faq"
+                  required
+                />
               </div>
             ) : (
               <div style={{ display: 'grid', gap: 8 }}>
