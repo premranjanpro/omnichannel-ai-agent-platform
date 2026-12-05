@@ -1,0 +1,24 @@
+# Practical AI Engineering Glossary
+
+- **LLM:** A language model that generates or transforms text from context.
+- **Prompt:** Instructions and input supplied to a model.
+- **Token:** A unit used by a model tokenizer; not exactly the same as a word.
+- **Embedding:** A numerical representation of text in a learned vector space.
+- **Vector:** An ordered list of numbers.
+- **Cosine similarity:** A measure comparing vector direction.
+- **Chunk:** A bounded piece of a document used for retrieval.
+- **RAG:** Retrieval-Augmented Generation; retrieve relevant information and provide it to an LLM.
+- **BM25:** A lexical information-retrieval ranking method.
+- **Vector database:** Storage/search system supporting vector similarity; here PostgreSQL + pgvector.
+- **Tool calling:** Model emits a structured request to invoke an application-defined tool.
+- **Agent:** A model-driven runtime that can reason over a task and use approved tools.
+- **Orchestrator:** Coordinates steps, agents and workflows.
+- **MCP:** Model Context Protocol for connecting clients to servers exposing tools/resources/prompts.
+- **Memory:** Persisted context; distinguish conversation history from user profile and knowledge documents.
+- **RBAC:** Role-Based Access Control.
+- **Tenant:** An organisation/customer boundary in a multi-tenant SaaS.
+- **RLS:** PostgreSQL Row-Level Security.
+- **OpenAPI:** A machine-readable description of HTTP APIs.
+- **Human-in-the-loop:** A person approves or reviews a consequential action.
+- **Idempotency:** Repeating the same request safely without duplicating its side effect.
+- **Prompt injection:** Untrusted content attempts to override the agent's instructions.

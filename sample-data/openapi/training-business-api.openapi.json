@@ -1,0 +1,122 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Training Business API",
+    "version": "1.0.0",
+    "description": "Fictional API schema for learning API tool registration."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:8001"
+    }
+  ],
+  "paths": {
+    "/api/school/fees": {
+      "get": {
+        "operationId": "getSchoolFees",
+        "summary": "Get sample school fees",
+        "parameters": [
+          {
+            "name": "class_number",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 12
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Fee details"
+          }
+        }
+      }
+    },
+    "/api/cab/rates": {
+      "get": {
+        "operationId": "getCabRate",
+        "summary": "Get a sample cab fare estimate",
+        "parameters": [
+          {
+            "name": "pickup",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "drop",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "vehicle_type",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "Sedan",
+                "SUV",
+                "Premium SUV"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Fare estimate"
+          }
+        }
+      }
+    },
+    "/api/cab/bookings": {
+      "post": {
+        "operationId": "createCabBooking",
+        "summary": "Create a sample cab booking after customer confirmation",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pickup",
+                  "drop",
+                  "pickup_datetime",
+                  "vehicle_type"
+                ],
+                "properties": {
+                  "pickup": {
+                    "type": "string"
+                  },
+                  "drop": {
+                    "type": "string"
+                  },
+                  "pickup_datetime": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "vehicle_type": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Booking created"
+          }
+        }
+      }
+    }
+  }
+}

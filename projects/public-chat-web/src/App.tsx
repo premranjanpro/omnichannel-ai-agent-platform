@@ -1,0 +1,500 @@
+import { FormEvent, useEffect, useMemo, useState } from 'react';
+import AnimatedAgentAvatar from './AnimatedAgentAvatar';
+import CallModal from './CallModal';
+import CheckoutView from './CheckoutView';
+
+interface Citation {
+  filename: string;
+  page_number: number;
+  score: number;
+  excerpt: string;
+}
+
+interface UICard {
+  type: 'calendar_event' | 'payment_link';
+  title: string;
+  status: string;
+  event_id?: string;
+  link?: string;
+}
+
+interface ChatItem {
+  id?: string;
+  role: 'user' | 'assistant';
+  text: string;
+  provider?: string;
+  reply_to_message_id?: string | null;
+  citations?: Citation[];
+  ui_cards?: UICard[];
+}
+
+interface AgentMeta {
+  public_slug: string;
+  name: string;
+  industry: string;
+  tenant_name: string;
+  quick_replies?: string[];
+  brand_color?: string;
+  brand_logo_url?: string;
+}
+
+const API_BASE =
+  (import.meta as unknown as { env: Record<string, string> }).env?.VITE_API_BASE_URL ||
+  'http://localhost:8000';
+
+function getSlugFromLocation(): string | null {
+  const parts = window.location.pathname.split('/').filter(Boolean);
+  if (parts[0] === 'chat' && parts[1]) return parts[1];
+  const params = new URLSearchParams(window.location.search);
+  return params.get('agent');
+}
+
+export default function App() {
+  const payMatch = window.location.pathname.match(/^\/pay\/([a-zA-Z0-9_-]+)/);
+  if (payMatch) {
+    return <CheckoutView shortCode={payMatch[1]} />;
+  }
+
+  const [publicSlug, setPublicSlug] = useState<string>(() => getSlugFromLocation() || 'demo-agent');
+  const sessionId = useMemo(() => {
+    const key = `pub_sess_${publicSlug}`;
+    const existing = localStorage.getItem(key);
+    if (existing) return existing;
+    const created = `sess_${Math.random().toString(36).slice(2, 11)}`;
+    localStorage.setItem(key, created);
+    return created;
+  }, [publicSlug]);
+
+  const [agent, setAgent] = useState<AgentMeta | null>(null);
+  const [error, setError] = useState<string>('');
+  const [messages, setMessages] = useState<ChatItem[]>([]);
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [replyTo, setReplyTo] = useState<ChatItem | null>(null);
+
+  // First-time Mobile + OTP Login state
+  const [customerName, setCustomerName] = useState<string>(
+    () => localStorage.getItem(`cust_name_${publicSlug}`) || ''
+  );
+  const [identifier, setIdentifier] = useState('');
+  const [otpCode, setOtpCode] = useState('1234');
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpNote, setOtpNote] = useState('');
+  const [showCallModal, setShowCallModal] = useState(false);
+  const [customerToken, setCustomerToken] = useState<string | null>(() =>
+    localStorage.getItem(`cust_tok_${publicSlug}`)
+  );
+  const [verifiedId, setVerifiedId] = useState<string | null>(() =>
+    localStorage.getItem(`cust_id_${publicSlug}`)
+  );
+
+  useEffect(() => {
+    const explicit = getSlugFromLocation();
+    if (!explicit) {
+      fetch(`${API_BASE}/api/v1/public/resolve-host?host=${encodeURIComponent(window.location.hostname)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((resolved) => {
+          if (resolved?.public_slug) setPublicSlug(resolved.public_slug);
+        })
+        .catch(() => undefined);
+    }
+  }, []);
+
+  useEffect(() => {
+    setError('');
+    fetch(`${API_BASE}/api/v1/public/agents/${encodeURIComponent(publicSlug)}`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error('Public agent not found or unavailable');
+        return res.json();
+      })
+      .then((data: AgentMeta) => setAgent(data))
+      .catch((err: Error) => setError(err.message));
+  }, [publicSlug]);
+
+  useEffect(() => {
+    if (!customerToken) return;
+    const wsUrl =
+      API_BASE.replace(/^http/, 'ws') +
+      `/ws/public/${encodeURIComponent(publicSlug)}?session_id=${encodeURIComponent(sessionId)}`;
+    const ws = new WebSocket(wsUrl);
+    ws.onmessage = (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        if (data.event === 'new_message' && data.message) {
+          setMessages((prev) => {
+            if (prev.some((m) => m.id && m.id === data.message.id)) return prev;
+            return [
+              ...prev,
+              {
+                id: data.message.id,
+                role: data.message.role === 'user' ? 'user' : 'assistant',
+                text: data.message.content,
+                citations: data.message.citations || [],
+              },
+            ];
+          });
+        }
+      } catch {
+        // ignore malformed websocket event
+      }
+    };
+    return () => ws.close();
+  }, [publicSlug, sessionId, customerToken]);
+
+  async function sendMessageText(userText: string) {
+    if (!userText.trim() || loading) return;
+    setLoading(true);
+    const replyTargetId = replyTo?.id || null;
+    setMessages((prev) => [...prev, { role: 'user', text: userText, reply_to_message_id: replyTargetId }]);
+    setReplyTo(null);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (customerToken) headers.Authorization = `Bearer ${customerToken}`;
+
+      const res = await fetch(`${API_BASE}/api/v1/public/chat/${encodeURIComponent(publicSlug)}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          message: userText,
+          session_id: sessionId,
+          conversation_id: conversationId,
+          reply_to_message_id: replyTargetId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || 'Chat failed');
+      setConversationId(data.conversation_id);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: data.message_id,
+          role: 'assistant',
+          text: data.reply,
+          citations: data.citations || [],
+          ui_cards: data.ui_cards || [],
+        },
+      ]);
+    } catch (err) {
+      setMessages((prev) => [...prev, { role: 'assistant', text: `Error: ${(err as Error).message}` }]);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleSend(e: FormEvent) {
+    e.preventDefault();
+    const userText = input.trim();
+    if (!userText) return;
+    setInput('');
+    await sendMessageText(userText);
+  }
+
+  async function handleSendOtp(e: FormEvent) {
+    e.preventDefault();
+    setOtpNote('');
+    const res = await fetch(`${API_BASE}/api/v1/public/auth/${encodeURIComponent(publicSlug)}/send-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setOtpSent(true);
+      setOtpCode('1234');
+      setOtpNote(`OTP sent to ${identifier}! Use Demo OTP: 1234${data.dev_otp ? ` (or ${data.dev_otp})` : ''}`);
+    } else {
+      setOtpNote(data.detail || 'Failed to send OTP');
+    }
+  }
+
+  async function handleVerifyOtp(e: FormEvent) {
+    e.preventDefault();
+    setOtpNote('');
+    const res = await fetch(`${API_BASE}/api/v1/public/auth/${encodeURIComponent(publicSlug)}/verify-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier, otp: otpCode, name: customerName }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      const resolvedName = data.customer_name || customerName || data.verified_identifier;
+      localStorage.setItem(`cust_tok_${publicSlug}`, data.customer_token);
+      localStorage.setItem(`cust_id_${publicSlug}`, data.verified_identifier);
+      localStorage.setItem(`cust_name_${publicSlug}`, resolvedName);
+      setCustomerToken(data.customer_token);
+      setVerifiedId(data.verified_identifier);
+      setCustomerName(resolvedName);
+      setOtpNote('');
+    } else {
+      setOtpNote(data.detail || 'Invalid OTP');
+    }
+  }
+
+  function handleLogout() {
+    localStorage.removeItem(`cust_tok_${publicSlug}`);
+    localStorage.removeItem(`cust_id_${publicSlug}`);
+    localStorage.removeItem(`cust_name_${publicSlug}`);
+    setCustomerToken(null);
+    setVerifiedId(null);
+    setOtpSent(false);
+    setMessages([]);
+    setConversationId(null);
+  }
+
+  const brandColor = agent?.brand_color || '#4f46e5';
+  const tenantDisplayName = agent?.tenant_name || 'AgentOS Workspace';
+  const tenantInitial = tenantDisplayName.slice(0, 1).toUpperCase();
+  const userDisplay = customerName || verifiedId || 'Guest';
+  const userInitial = userDisplay.slice(0, 1).toUpperCase();
+
+  // NOT LOGGED IN: Fancy Animated Tenant Branding + Mobile OTP (1234) Login Gate
+  if (!customerToken) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+        <div className="glass-login-card">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, marginBottom: 18 }}>
+            {agent?.brand_logo_url ? (
+              <img src={agent.brand_logo_url} alt={tenantDisplayName} style={{ width: 42, height: 42, borderRadius: 12, objectFit: 'cover', boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }} />
+            ) : (
+              <div style={{ width: 42, height: 42, borderRadius: 12, background: brandColor, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: 18 }}>
+                {tenantInitial}
+              </div>
+            )}
+            <div>
+              <div style={{ fontWeight: 800, fontSize: 18, color: '#0f172a' }}>{tenantDisplayName}</div>
+              <div style={{ fontSize: 12, color: '#64748b' }}>AI Support &amp; Voice Portal</div>
+            </div>
+          </div>
+
+          <div style={{ margin: '10px 0 18px', textAlign: 'center' }}>
+            <AnimatedAgentAvatar brandColor={brandColor} size={84} active />
+            <div style={{ fontWeight: 700, fontSize: 16, marginTop: 12 }}>
+              {agent ? agent.name : 'AI Assistant'}
+            </div>
+            <div style={{ fontSize: 12, color: '#64748b' }}>
+              Sign in with your mobile number to start chatting or calling
+            </div>
+          </div>
+
+          {error && (
+            <div style={{ padding: 10, borderRadius: 10, background: '#fef2f2', color: '#b91c1c', fontSize: 13, marginBottom: 12 }}>
+              {error}
+            </div>
+          )}
+
+          {!otpSent ? (
+            <form onSubmit={handleSendOtp} style={{ display: 'grid', gap: 10 }}>
+              <input
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="Your Name (e.g. Aarav)"
+                style={{ padding: '11px 13px', borderRadius: 10, border: '1px solid #cbd5e1', fontSize: 14 }}
+              />
+              <input
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="Mobile Number (e.g. +919876543210)"
+                required
+                style={{ padding: '11px 13px', borderRadius: 10, border: '1px solid #cbd5e1', fontSize: 14 }}
+              />
+              <button
+                type="submit"
+                disabled={Boolean(error)}
+                style={{ padding: 12, borderRadius: 10, border: 'none', background: brandColor, color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: 14 }}
+              >
+                Send OTP (Demo: 1234)
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleVerifyOtp} style={{ display: 'grid', gap: 10 }}>
+              <input
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value)}
+                placeholder="Enter OTP (1234)"
+                required
+                style={{ padding: '11px 13px', borderRadius: 10, border: '1px solid #cbd5e1', fontSize: 16, letterSpacing: 4, textAlign: 'center', fontWeight: 700 }}
+              />
+              <button
+                type="submit"
+                style={{ padding: 12, borderRadius: 10, border: 'none', background: '#16a34a', color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: 14 }}
+              >
+                Verify &amp; Enter Chat
+              </button>
+              <button
+                type="button"
+                onClick={() => setOtpSent(false)}
+                style={{ background: 'none', border: 'none', color: '#64748b', fontSize: 12, cursor: 'pointer' }}
+              >
+                Change Mobile Number
+              </button>
+            </form>
+          )}
+          {otpNote && (
+            <div style={{ marginTop: 10, fontSize: 12, textAlign: 'center', color: '#3730a3', background: '#eef2ff', padding: 8, borderRadius: 8 }}>
+              {otpNote}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // LOGGED IN: Left Tenant Logo & Name | Right User Profile, Name, Call AI & Logout
+  return (
+    <div style={{ maxWidth: 860, margin: '0 auto', height: '100vh', display: 'flex', flexDirection: 'column', background: '#ffffff', boxShadow: '0 0 40px rgba(15,23,42,0.06)' }}>
+      <header style={{ padding: '10px 18px', borderBottom: `2px solid ${brandColor}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(255,255,255,0.96)', gap: 12 }}>
+        {/* Left: Tenant Logo & Name + Animated Agent */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {agent?.brand_logo_url ? (
+            <img src={agent.brand_logo_url} alt={tenantDisplayName} style={{ width: 38, height: 38, borderRadius: 10, objectFit: 'cover' }} />
+          ) : (
+            <div style={{ width: 38, height: 38, borderRadius: 10, background: brandColor, color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800 }}>
+              {tenantInitial}
+            </div>
+          )}
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 16, display: 'flex', alignItems: 'center', gap: 6 }}>
+              {tenantDisplayName}
+              <span style={{ width: 8, height: 8, borderRadius: 999, background: '#22c55e', display: 'inline-block' }} title="AI Online" />
+            </div>
+            <div style={{ fontSize: 11, color: '#64748b' }}>
+              {agent ? `${agent.name} • ${agent.industry.toUpperCase()}` : publicSlug}
+            </div>
+          </div>
+        </div>
+
+        {/* Right: Call AI + User Profile + Name + Logout */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <button
+            type="button"
+            onClick={() => setShowCallModal(true)}
+            disabled={Boolean(error)}
+            style={{ fontSize: 12, padding: '7px 13px', borderRadius: 999, border: 'none', background: brandColor, color: '#fff', cursor: 'pointer', fontWeight: 600 }}
+          >
+            Call AI
+          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 10px 4px 5px', borderRadius: 999, background: '#f1f5f9', border: '1px solid #e2e8f0' }}>
+            <div style={{ width: 28, height: 28, borderRadius: 999, background: '#0f172a', color: '#fff', fontSize: 12, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              {userInitial}
+            </div>
+            <div style={{ lineHeight: 1.2 }}>
+              <div style={{ fontSize: 12, fontWeight: 700 }}>{userDisplay}</div>
+              {verifiedId && verifiedId !== userDisplay && (
+                <div style={{ fontSize: 10, color: '#64748b' }}>{verifiedId}</div>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleLogout}
+            style={{ fontSize: 12, padding: '6px 11px', borderRadius: 8, border: '1px solid #fecaca', background: '#fef2f2', color: '#dc2626', cursor: 'pointer', fontWeight: 600 }}
+          >
+            Logout
+          </button>
+        </div>
+      </header>
+
+      <main style={{ flex: 1, overflowY: 'auto', padding: 20, background: '#f8fafc' }}>
+        {error && (
+          <div style={{ padding: 14, borderRadius: 10, background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca' }}>
+            {error}
+          </div>
+        )}
+        {!error && messages.length === 0 && (
+          <div style={{ textAlign: 'center', color: '#64748b', marginTop: 32 }}>
+            <AnimatedAgentAvatar brandColor={brandColor} size={78} active />
+            <h3 style={{ margin: '14px 0 4px', color: '#0f172a' }}>Hi {userDisplay}!</h3>
+            <p style={{ marginTop: 0, fontSize: 13 }}>Ask a question or pick a quick action below:</p>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap', marginTop: 14 }}>
+              {(agent?.quick_replies || ['What services do you offer?', 'Book an appointment']).map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => void sendMessageText(q)}
+                  style={{ padding: '8px 14px', borderRadius: 999, border: `1px solid ${brandColor}`, background: '#fff', color: brandColor, fontWeight: 600, cursor: 'pointer', fontSize: 13 }}
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {messages.map((m, idx) => (
+          <div key={idx} className="msg-animate" style={{ display: 'flex', justifyContent: m.role === 'user' ? 'flex-end' : 'flex-start', marginBottom: 14 }}>
+            <div style={{
+              maxWidth: '80%',
+              padding: '11px 15px',
+              borderRadius: 14,
+              background: m.role === 'user' ? brandColor : '#ffffff',
+              color: m.role === 'user' ? '#ffffff' : '#111827',
+              border: m.role === 'user' ? 'none' : '1px solid #e2e8f0',
+              boxShadow: '0 2px 6px rgba(15,23,42,0.04)',
+            }}>
+              <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
+              {m.id && (
+                <div style={{ marginTop: 4, fontSize: 10, opacity: 0.8 }}>
+                  <button type="button" onClick={() => setReplyTo(m)} style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, textDecoration: 'underline' }}>
+                    Reply
+                  </button>
+                </div>
+              )}
+              {m.ui_cards && m.ui_cards.map((card, cIdx) => (
+                <div key={cIdx} style={{ marginTop: 10, padding: 10, borderRadius: 8, background: '#f0fdf4', border: '1px solid #bbf7d0', fontSize: 13 }}>
+                  <strong>{card.type === 'calendar_event' ? 'Calendar Confirmed' : 'Payment Link'}</strong>: {card.title} ({card.status})
+                  {card.link && (
+                    <div><a href={card.link} target="_blank" rel="noreferrer" style={{ color: brandColor }}>Open Link</a></div>
+                  )}
+                </div>
+              ))}
+              {m.citations && m.citations.length > 0 && (
+                <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px solid #e2e8f0', fontSize: 11, color: '#4b5563' }}>
+                  <strong>Sources:</strong>{' '}
+                  {m.citations.map((c, cIdx) => (
+                    <span key={cIdx} style={{ marginRight: 8 }}>[{c.filename} p.{c.page_number}]</span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ))}
+      </main>
+
+      <form onSubmit={handleSend} style={{ padding: 14, borderTop: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 8, background: '#ffffff' }}>
+        {replyTo && (
+          <div style={{ fontSize: 12, background: '#f1f5f9', padding: '4px 10px', borderRadius: 6, display: 'flex', justifyContent: 'space-between' }}>
+            <span>Replying to: {replyTo.text.slice(0, 60)}...</span>
+            <button type="button" onClick={() => setReplyTo(null)}>x</button>
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: 10 }}>
+          <input
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Type your question..."
+            disabled={Boolean(error) || loading}
+            style={{ flex: 1, padding: '11px 14px', borderRadius: 10, border: '1px solid #cbd5e1', fontSize: 14 }}
+          />
+          <button
+            type="submit"
+            disabled={Boolean(error) || loading}
+            style={{ padding: '11px 20px', borderRadius: 10, border: 'none', background: brandColor, color: '#fff', fontWeight: 700, cursor: 'pointer' }}
+          >
+            {loading ? 'Sending...' : 'Send'}
+          </button>
+        </div>
+      </form>
+
+      {showCallModal && (
+        <CallModal
+          publicSlug={publicSlug}
+          agentName={agent ? agent.name : 'AI Assistant'}
+          sessionId={sessionId}
+          brandColor={brandColor}
+          onClose={() => setShowCallModal(false)}
+        />
+      )}
+    </div>
+  );
+}

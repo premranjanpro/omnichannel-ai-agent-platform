@@ -1,0 +1,18 @@
+{
+  "name": "Universal AI Agent Platform — Master Plan",
+  "short_name": "AgentOS Plan",
+  "description": "Offline-capable 100x FDE Master Index & Architecture Blueprint for the Universal Multi-Tenant AI Agent Platform.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#4f46e5",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

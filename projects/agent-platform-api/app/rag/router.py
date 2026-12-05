@@ -1,0 +1,293 @@
+from datetime import datetime
+from pathlib import Path
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth.deps import AuthContext, require_tenant
+from app.core.storage import storage_backend
+from app.database.models import (
+    Agent,
+    AgentKnowledgeBase,
+    AuditLog,
+    Document,
+    IngestionJob,
+    KnowledgeBase,
+)
+from app.database.session import get_db
+from app.rag.ingestion import run_ingestion_job
+from app.rag.retriever import hybrid_search
+
+router = APIRouter(prefix="/api/v1", tags=["rag-knowledge"])
+
+UPLOAD_ROOT = Path("./var/uploads")
+
+
+class CreateKBRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    embedding_provider: str = Field(default="mock", max_length=64)
+    embedding_model: str = Field(default="text-embedding-3-small", max_length=120)
+    embedding_dimensions: int = Field(default=128, ge=16, le=4096)
+    audience_role: str = Field(default="all", max_length=64)
+
+
+class KBOut(BaseModel):
+    id: UUID
+    tenant_id: UUID
+    name: str
+    description: str
+    embedding_provider: str
+    embedding_model: str
+    embedding_dimensions: int
+    audience_role: str = "all"
+    created_at: datetime
+
+
+class DocumentUploadResponse(BaseModel):
+    document_id: UUID
+    job_id: UUID
+    filename: str
+    status: str
+    chunks_created: int
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    top_k: int = Field(default=4, ge=1, le=20)
+
+
+class SearchHitOut(BaseModel):
+    chunk_id: UUID
+    document_id: UUID
+    filename: str
+    page_number: int
+    chunk_index: int
+    content: str
+    lexical_score: float
+    semantic_score: float
+    hybrid_score: float
+
+
+@router.post("/knowledge-bases", response_model=KBOut, status_code=status.HTTP_201_CREATED)
+async def create_knowledge_base(
+    body: CreateKBRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> KBOut:
+    assert auth.tenant is not None
+    kb = KnowledgeBase(
+        tenant_id=auth.tenant.id,
+        name=body.name.strip(),
+        description=body.description.strip(),
+        embedding_provider=body.embedding_provider,
+        embedding_model=body.embedding_model,
+        embedding_dimensions=body.embedding_dimensions,
+        audience_role=body.audience_role.strip().lower() or "all",
+    )
+    db.add(kb)
+    await db.flush()
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="kb.created",
+            target_type="knowledge_base",
+            target_id=str(kb.id),
+            details_json={"name": kb.name, "embedding_model": kb.embedding_model},
+        )
+    )
+    await db.commit()
+    await db.refresh(kb)
+    return KBOut(
+        id=kb.id,
+        tenant_id=kb.tenant_id,
+        name=kb.name,
+        description=kb.description,
+        embedding_provider=kb.embedding_provider,
+        embedding_model=kb.embedding_model,
+        embedding_dimensions=kb.embedding_dimensions,
+        created_at=kb.created_at,
+    )
+
+
+@router.get("/knowledge-bases", response_model=list[KBOut])
+async def list_knowledge_bases(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[KBOut]:
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(KnowledgeBase)
+        .where(KnowledgeBase.tenant_id == auth.tenant.id)
+        .order_by(desc(KnowledgeBase.created_at))
+    )
+    return [
+        KBOut(
+            id=k.id,
+            tenant_id=k.tenant_id,
+            name=k.name,
+            description=k.description,
+            embedding_provider=k.embedding_provider,
+            embedding_model=k.embedding_model,
+            embedding_dimensions=k.embedding_dimensions,
+            created_at=k.created_at,
+        )
+        for k in res.scalars().all()
+    ]
+
+
+@router.post(
+    "/knowledge-bases/{kb_id}/documents",
+    response_model=DocumentUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_document(
+    kb_id: UUID,
+    file: UploadFile = File(...),
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentUploadResponse:
+    assert auth.tenant is not None
+    kb_res = await db.execute(
+        select(KnowledgeBase).where(
+            KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == auth.tenant.id
+        )
+    )
+    kb = kb_res.scalar_one_or_none()
+    if kb is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="KnowledgeBase not found")
+
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded file is empty")
+    if len(raw_bytes) > 20 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="File exceeds 20 MB limit",
+        )
+
+    safe_name = Path(file.filename or "document.txt").name
+    dest_path = storage_backend.save_document(
+        tenant_id=auth.tenant.id, kb_id=kb.id, filename=safe_name, data=raw_bytes
+    )
+
+    doc = Document(
+        tenant_id=auth.tenant.id,
+        knowledge_base_id=kb.id,
+        filename=safe_name,
+        content_type=file.content_type or "application/octet-stream",
+        file_size_bytes=len(raw_bytes),
+        storage_path=str(dest_path),
+        status="pending",
+    )
+    db.add(doc)
+    await db.flush()
+
+    job = IngestionJob(
+        tenant_id=auth.tenant.id,
+        knowledge_base_id=kb.id,
+        document_id=doc.id,
+        status="pending",
+    )
+    db.add(job)
+    await db.commit()
+    await db.refresh(job)
+
+    job = await run_ingestion_job(db, job_id=job.id, file_bytes=raw_bytes)
+    if job.status == "failed":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Document ingestion failed: {job.error_message}",
+        )
+
+    return DocumentUploadResponse(
+        document_id=doc.id,
+        job_id=job.id,
+        filename=doc.filename,
+        status=job.status,
+        chunks_created=job.chunks_created,
+    )
+
+
+@router.post("/agents/{agent_id}/knowledge-bases/{kb_id}", status_code=status.HTTP_201_CREATED)
+async def attach_kb_to_agent(
+    agent_id: UUID,
+    kb_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    assert auth.tenant is not None
+    agent_res = await db.execute(
+        select(Agent).where(Agent.id == agent_id, Agent.tenant_id == auth.tenant.id)
+    )
+    if agent_res.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    kb_res = await db.execute(
+        select(KnowledgeBase).where(
+            KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == auth.tenant.id
+        )
+    )
+    if kb_res.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="KnowledgeBase not found")
+
+    existing = await db.execute(
+        select(AgentKnowledgeBase).where(
+            AgentKnowledgeBase.agent_id == agent_id,
+            AgentKnowledgeBase.knowledge_base_id == kb_id,
+        )
+    )
+    if existing.scalar_one_or_none() is None:
+        db.add(
+            AgentKnowledgeBase(
+                tenant_id=auth.tenant.id,
+                agent_id=agent_id,
+                knowledge_base_id=kb_id,
+            )
+        )
+        await db.commit()
+
+    return {"status": "attached", "agent_id": str(agent_id), "knowledge_base_id": str(kb_id)}
+
+
+@router.post("/knowledge-bases/{kb_id}/search", response_model=list[SearchHitOut])
+async def search_knowledge_base(
+    kb_id: UUID,
+    body: SearchRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[SearchHitOut]:
+    assert auth.tenant is not None
+    kb_res = await db.execute(
+        select(KnowledgeBase).where(
+            KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == auth.tenant.id
+        )
+    )
+    if kb_res.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="KnowledgeBase not found")
+
+    hits = await hybrid_search(
+        db,
+        tenant_id=auth.tenant.id,
+        knowledge_base_ids=[kb_id],
+        query=body.query,
+        top_k=body.top_k,
+    )
+    return [
+        SearchHitOut(
+            chunk_id=h.chunk_id,
+            document_id=h.document_id,
+            filename=h.filename,
+            page_number=h.page_number,
+            chunk_index=h.chunk_index,
+            content=h.content,
+            lexical_score=h.lexical_score,
+            semantic_score=h.semantic_score,
+            hybrid_score=h.hybrid_score,
+        )
+        for h in hits
+    ]

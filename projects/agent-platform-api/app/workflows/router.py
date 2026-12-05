@@ -1,0 +1,260 @@
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth.deps import AuthContext, require_menu, require_tenant
+from app.database.models import Agent, ApprovalRequest, AuditLog, EmailDraft, Flow
+from app.database.session import get_db
+from app.email.service import create_email_draft_with_approval, execute_approved_email
+from app.workflows.flow_engine import execute_flow_graph
+
+router = APIRouter(prefix="/api/v1", tags=["flows-email-approvals"])
+
+
+class CreateFlowRequest(BaseModel):
+    agent_id: UUID
+    name: str = Field(min_length=2, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    nodes: list[dict[str, Any]]
+    edges: list[dict[str, Any]]
+
+
+class FlowOut(BaseModel):
+    id: UUID
+    agent_id: UUID
+    name: str
+    description: str
+    nodes: list[dict[str, Any]]
+    edges: list[dict[str, Any]]
+    version: int
+    created_at: datetime
+
+
+class RunFlowRequest(BaseModel):
+    initial_state: dict[str, Any] = Field(default_factory=dict)
+
+
+class CreateEmailDraftRequest(BaseModel):
+    to_email: EmailStr
+    subject: str = Field(min_length=1, max_length=255)
+    body: str = Field(min_length=1, max_length=16000)
+    agent_id: UUID | None = None
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class ApprovalDecideRequest(BaseModel):
+    decision: str = Field(pattern=r"^(approve|reject)$")
+    note: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/flows", response_model=FlowOut, status_code=status.HTTP_201_CREATED)
+async def create_flow(
+    body: CreateFlowRequest,
+    auth: AuthContext = Depends(require_menu("flows")),
+    db: AsyncSession = Depends(get_db),
+) -> FlowOut:
+    assert auth.tenant is not None
+    a_res = await db.execute(
+        select(Agent).where(Agent.id == body.agent_id, Agent.tenant_id == auth.tenant.id)
+    )
+    if a_res.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    flow = Flow(
+        tenant_id=auth.tenant.id,
+        agent_id=body.agent_id,
+        name=body.name.strip(),
+        description=body.description.strip(),
+        nodes_json=body.nodes,
+        edges_json=body.edges,
+    )
+    db.add(flow)
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="flow.created",
+            target_type="flow",
+            target_id=body.name.strip(),
+            details_json={"agent_id": str(body.agent_id), "node_count": len(body.nodes)},
+        )
+    )
+    await db.commit()
+    await db.refresh(flow)
+    return FlowOut(
+        id=flow.id,
+        agent_id=flow.agent_id,
+        name=flow.name,
+        description=flow.description,
+        nodes=flow.nodes_json,
+        edges=flow.edges_json,
+        version=flow.version,
+        created_at=flow.created_at,
+    )
+
+
+@router.get("/flows", response_model=list[FlowOut])
+async def list_flows(
+    auth: AuthContext = Depends(require_menu("flows")),
+    db: AsyncSession = Depends(get_db),
+) -> list[FlowOut]:
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(Flow).where(Flow.tenant_id == auth.tenant.id).order_by(desc(Flow.created_at))
+    )
+    return [
+        FlowOut(
+            id=f.id,
+            agent_id=f.agent_id,
+            name=f.name,
+            description=f.description,
+            nodes=f.nodes_json,
+            edges=f.edges_json,
+            version=f.version,
+            created_at=f.created_at,
+        )
+        for f in res.scalars().all()
+    ]
+
+
+@router.post("/flows/{flow_id}/run")
+async def run_flow(
+    flow_id: UUID,
+    body: RunFlowRequest,
+    auth: AuthContext = Depends(require_menu("flows")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(Flow).where(Flow.id == flow_id, Flow.tenant_id == auth.tenant.id)
+    )
+    flow = res.scalar_one_or_none()
+    if flow is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Flow not found")
+
+    run = await execute_flow_graph(db, flow=flow, initial_state=body.initial_state)
+    return {
+        "flow_run_id": str(run.id),
+        "status": run.status,
+        "state": run.state_json,
+        "steps_trace": run.steps_trace_json,
+    }
+
+
+@router.post("/email/drafts", status_code=status.HTTP_201_CREATED)
+async def create_email_draft(
+    body: CreateEmailDraftRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert auth.tenant is not None
+    draft, approval = await create_email_draft_with_approval(
+        db,
+        tenant_id=auth.tenant.id,
+        to_email=str(body.to_email),
+        subject=body.subject,
+        body=body.body,
+        agent_id=body.agent_id,
+        idempotency_key=body.idempotency_key,
+    )
+    return {
+        "draft_id": str(draft.id),
+        "approval_request_id": str(approval.id),
+        "status": draft.status,
+        "payload_hash": approval.payload_hash,
+        "idempotency_key": approval.idempotency_key,
+    }
+
+
+@router.get("/approvals")
+async def list_approvals(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(ApprovalRequest)
+        .where(ApprovalRequest.tenant_id == auth.tenant.id)
+        .order_by(desc(ApprovalRequest.created_at))
+    )
+    return [
+        {
+            "id": str(a.id),
+            "action_type": a.action_type,
+            "status": a.status,
+            "payload": a.payload_json,
+            "payload_hash": a.payload_hash,
+            "idempotency_key": a.idempotency_key,
+            "created_at": a.created_at.isoformat(),
+        }
+        for a in res.scalars().all()
+    ]
+
+
+@router.post("/approvals/{approval_id}/decide")
+async def decide_approval(
+    approval_id: UUID,
+    body: ApprovalDecideRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    assert auth.tenant is not None
+    if auth.role not in {"owner", "admin", "manager", "platform_super_admin"} and not auth.user.is_superadmin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient role to approve or reject actions",
+        )
+
+    res = await db.execute(
+        select(ApprovalRequest).where(
+            ApprovalRequest.id == approval_id,
+            ApprovalRequest.tenant_id == auth.tenant.id,
+        )
+    )
+    approval = res.scalar_one_or_none()
+    if approval is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval request not found")
+
+    if body.decision == "reject":
+        if approval.status == "executed":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot reject an already executed action",
+            )
+        approval.status = "rejected"
+        approval.review_note = body.note
+        approval.reviewed_by_user_id = auth.user.id
+        approval.reviewed_at = datetime.now(UTC)
+        await db.commit()
+        return {"status": "rejected", "approval_id": str(approval.id)}
+
+    # Approve & execute if email_send
+    if approval.action_type == "email_send":
+        d_res = await db.execute(
+            select(EmailDraft).where(EmailDraft.approval_request_id == approval.id)
+        )
+        draft = d_res.scalar_one_or_none()
+        if draft is None:
+            raise HTTPException(status_code=404, detail="Linked email draft not found")
+        exec_res = await execute_approved_email(
+            db,
+            approval=approval,
+            draft=draft,
+            reviewer_user_id=auth.user.id,
+        )
+        return {
+            "status": approval.status,
+            "approval_id": str(approval.id),
+            **exec_res,
+        }
+
+    approval.status = "approved"
+    approval.reviewed_by_user_id = auth.user.id
+    approval.reviewed_at = datetime.now(UTC)
+    await db.commit()
+    return {"status": "approved", "approval_id": str(approval.id)}

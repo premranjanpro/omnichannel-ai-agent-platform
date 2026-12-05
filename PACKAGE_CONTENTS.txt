@@ -1,0 +1,5 @@
+Universal AI Agent Platform — Codex Starter Pack
+
+Contains: README, project plan, architecture, Codex rules/start prompt, PostgreSQL + pgvector setup template, database design, phase acceptance tests, learning guide, future roadmap, glossary, sample school PDF/Markdown, cab/hospital sample documents and sample OpenAPI schema.
+
+This is documentation and starter configuration, not a completed application.

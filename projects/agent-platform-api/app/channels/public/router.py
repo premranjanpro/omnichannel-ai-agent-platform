@@ -1,0 +1,435 @@
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+import jwt
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.channels.public.customer_auth import (
+    create_customer_token,
+    customer_otp_store,
+    decode_customer_token,
+)
+from app.channels.voice.livekit_client import _livekit_admin_jwt
+from app.core.config import get_settings
+from app.core.rate_limit import public_chat_limiter
+from app.core.vault import decrypt_secret_dict
+from app.database.models import Agent, SecretVaultEntry, Tenant, VoiceCall, VoiceChannel
+from app.database.session import get_db
+from app.orchestration.runtime import CanonicalMessage, QuotaExceededError, run_agent_turn
+from app.realtime.ws_manager import realtime_hub
+
+router = APIRouter(prefix="/api/v1/public", tags=["public-chat"])
+
+
+class PublicChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=8000)
+    session_id: str = Field(default="anon", min_length=1, max_length=120)
+    conversation_id: UUID | None = None
+    reply_to_message_id: UUID | None = None
+
+
+class SendOtpRequest(BaseModel):
+    identifier: str = Field(min_length=4, max_length=160)
+
+
+class VerifyOtpRequest(BaseModel):
+    identifier: str = Field(min_length=4, max_length=160)
+    otp: str = Field(min_length=4, max_length=10)
+    name: str = Field(default="", max_length=120)
+
+
+async def _resolve_public_agent(db: AsyncSession, public_slug: str) -> tuple[Agent, Tenant]:
+    res = await db.execute(
+        select(Agent, Tenant)
+        .join(Tenant, Tenant.id == Agent.tenant_id)
+        .where(
+            Agent.public_slug == public_slug,
+            Agent.is_public.is_(True),
+            Agent.status == "active",
+        )
+    )
+    row = res.first()
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Public agent not found",
+        )
+    agent, tenant = row
+    if tenant.status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tenant is currently unavailable",
+        )
+    return agent, tenant
+
+
+def _build_ui_cards(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cards: list[dict[str, Any]] = []
+    for act in actions:
+        plugin_id = act.get("plugin_id")
+        tool_name = act.get("tool_name")
+        res = act.get("result") or {}
+        if plugin_id == "google-calendar" and isinstance(res, dict) and res.get("event_id"):
+            cards.append(
+                {
+                    "type": "calendar_event",
+                    "title": res.get("summary") or f"Calendar ({tool_name})",
+                    "status": res.get("status", "confirmed"),
+                    "event_id": res.get("event_id"),
+                    "link": res.get("html_link"),
+                }
+            )
+        elif plugin_id == "razorpay-payments" and isinstance(res, dict) and res.get("short_url"):
+            cards.append(
+                {
+                    "type": "payment_link",
+                    "title": f"Pay INR {res.get('amount_inr')}",
+                    "status": res.get("status", "created"),
+                    "link": res.get("short_url"),
+                }
+            )
+    return cards
+
+
+@router.get("/resolve-host")
+async def resolve_public_host(
+    host: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """White-label custom domain resolver: map custom_domain -> default public agent."""
+    clean_host = host.strip().lower().split(":")[0]
+    res = await db.execute(
+        select(Agent, Tenant)
+        .join(Tenant, Tenant.id == Agent.tenant_id)
+        .where(
+            Tenant.custom_domain == clean_host,
+            Tenant.status == "active",
+            Agent.is_public.is_(True),
+            Agent.status == "active",
+        )
+        .limit(1)
+    )
+    row = res.first()
+    if row is None and clean_host in {"localhost", "127.0.0.1"}:
+        res2 = await db.execute(
+            select(Agent, Tenant)
+            .join(Tenant, Tenant.id == Agent.tenant_id)
+            .where(Tenant.status == "active", Agent.is_public.is_(True), Agent.status == "active")
+            .order_by(Agent.created_at)
+            .limit(1)
+        )
+        row = res2.first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Custom domain not mapped")
+    agent, tenant = row
+    return {
+        "public_slug": agent.public_slug,
+        "name": agent.name,
+        "tenant_name": tenant.name,
+        "brand_color": tenant.brand_color,
+        "brand_logo_url": tenant.brand_logo_url,
+    }
+
+
+@router.get("/agents/{public_slug}")
+async def get_public_agent_info(
+    public_slug: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return safe public metadata and starter quick-replies for /chat/{public_slug}."""
+    agent, tenant = await _resolve_public_agent(db, public_slug)
+    return {
+        "public_slug": agent.public_slug,
+        "name": agent.name,
+        "industry": agent.industry,
+        "tenant_name": tenant.name,
+        "tenant_slug": tenant.slug,
+        "brand_color": tenant.brand_color,
+        "brand_logo_url": tenant.brand_logo_url,
+        "quick_replies": [
+            "What services do you offer?",
+            "Book an appointment",
+            "Check my schedule",
+        ],
+    }
+
+
+@router.post("/auth/{public_slug}/send-otp")
+async def send_customer_otp(
+    public_slug: str,
+    body: SendOtpRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Issue a 6-digit verification OTP for an end-user on a public agent."""
+    agent, tenant = await _resolve_public_agent(db, public_slug)
+    ident = body.identifier.strip().lower()
+    key = f"{tenant.id}:{agent.public_slug}:{ident}"
+    otp = customer_otp_store.issue(key)
+    settings = get_settings()
+    payload: dict[str, Any] = {
+        "status": "otp_sent",
+        "identifier": ident,
+        "expires_in_seconds": 300,
+    }
+    if settings.app_env == "development" and settings.dev_otp_bypass:
+        payload["dev_otp"] = otp
+    return payload
+
+
+@router.post("/auth/{public_slug}/verify-otp")
+async def verify_customer_otp(
+    public_slug: str,
+    body: VerifyOtpRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Verify OTP (dev demo OTP 1234 allowed only when DEV_OTP_BYPASS=true and non-production)."""
+    from app.customers.service import get_or_create_customer_profile
+
+    agent, tenant = await _resolve_public_agent(db, public_slug)
+    settings = get_settings()
+    ident = body.identifier.strip().lower()
+    key = f"{tenant.id}:{agent.public_slug}:{ident}"
+    is_demo_otp = (
+        settings.app_env != "production"
+        and settings.dev_otp_bypass
+        and body.otp.strip() == "1234"
+    )
+    if not is_demo_otp and not customer_otp_store.verify(key, body.otp):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired OTP",
+        )
+    profile = await get_or_create_customer_profile(
+        db, tenant_id=tenant.id, external_user_id=ident, channel="web_public"
+    )
+    if body.name.strip():
+        profile.display_name = body.name.strip()
+    if ident.lstrip("+").isdigit():
+        profile.phone = ident
+    await db.commit()
+
+    token = create_customer_token(
+        tenant_id=tenant.id, public_slug=agent.public_slug, customer_id=ident
+    )
+    return {
+        "customer_token": token,
+        "verified_identifier": ident,
+        "customer_name": profile.display_name or ident,
+        "token_type": "bearer",
+    }
+
+
+@router.post("/chat/{public_slug}")
+async def public_chat(
+    public_slug: str,
+    body: PublicChatRequest,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Public chat endpoint supporting anonymous sessions and verified Customer JWTs."""
+    client_ip = request.client.host if request.client else "unknown"
+    rate_key = f"{public_slug}:{client_ip}:{body.session_id}"
+    if not public_chat_limiter.allow(rate_key):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Rate limit exceeded. Please wait before sending more messages.",
+        )
+
+    agent, tenant = await _resolve_public_agent(db, public_slug)
+
+    verified_customer: str | None = None
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_tok = authorization.split(" ", 1)[1].strip()
+        try:
+            claims = decode_customer_token(raw_tok)
+        except (jwt.PyJWTError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid customer token",
+            ) from exc
+        if claims.get("tenant_id") != str(tenant.id) or claims.get("public_slug") != agent.public_slug:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Customer token does not match this tenant agent",
+            )
+        verified_customer = str(claims.get("sub"))
+
+    metadata = {"verified_customer": verified_customer} if verified_customer else {}
+    try:
+        res = await run_agent_turn(
+            db,
+            CanonicalMessage(
+                tenant_id=tenant.id,
+                agent_id=agent.id,
+                text=body.message,
+                channel="web_public",
+                external_user_id=verified_customer or body.session_id,
+                conversation_id=body.conversation_id,
+                reply_to_message_id=body.reply_to_message_id,
+                metadata=metadata,
+            ),
+        )
+    except QuotaExceededError as exc:
+        raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(exc)) from exc
+
+    if not res.paused_for_human and res.reply:
+        await realtime_hub.broadcast_to_public(
+            agent.public_slug,
+            body.session_id,
+            {
+                "event": "new_message",
+                "conversation_id": str(res.conversation_id),
+                "message": {
+                    "id": str(res.message_id),
+                    "role": "assistant",
+                    "content": res.reply,
+                    "citations": res.citations,
+                },
+            },
+        )
+
+    return {
+        "conversation_id": str(res.conversation_id),
+        "message_id": str(res.message_id),
+        "reply": res.reply,
+        "citations": res.citations,
+        "actions_performed": res.actions_performed,
+        "ui_cards": _build_ui_cards(res.actions_performed),
+        "verified_customer": verified_customer,
+        "paused_for_human": res.paused_for_human,
+    }
+
+
+class PublicCallStartRequest(BaseModel):
+    session_id: str = Field(default="anon", min_length=1, max_length=120)
+
+
+class PublicCallTurnRequest(BaseModel):
+    transcript: str = Field(min_length=1, max_length=8000)
+    session_id: str = Field(default="anon", min_length=1, max_length=120)
+    call_id: UUID | None = None
+    conversation_id: UUID | None = None
+
+
+class PublicCallEndRequest(BaseModel):
+    call_id: UUID | None = None
+    duration_seconds: int = Field(default=0, ge=0)
+    transcript_summary: str = Field(default="", max_length=16000)
+
+
+@router.post("/agents/{public_slug}/call/start")
+async def start_public_voice_call(
+    public_slug: str,
+    body: PublicCallStartRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Start an in-browser AI voice call from the public chat page (LiveKit or Browser Voice fallback)."""
+    agent, tenant = await _resolve_public_agent(db, public_slug)
+    room_name = f"webcall-{public_slug}-{uuid4().hex[:8]}"
+
+    vc_res = await db.execute(
+        select(VoiceChannel).where(
+            VoiceChannel.agent_id == agent.id,
+            VoiceChannel.tenant_id == tenant.id,
+            VoiceChannel.status == "active",
+        )
+    )
+    vc = vc_res.scalar_one_or_none()
+
+    mode = "browser_voice"
+    livekit_url = ""
+    livekit_token = ""
+    call_id: str | None = None
+
+    if vc is not None:
+        call = VoiceCall(
+            tenant_id=tenant.id,
+            voice_channel_id=vc.id,
+            agent_id=agent.id,
+            room_name=room_name,
+            caller_number=body.session_id,
+            direction="inbound",
+            status="active",
+        )
+        db.add(call)
+        await db.commit()
+        await db.refresh(call)
+        call_id = str(call.id)
+
+        if vc.livekit_url and not vc.livekit_url.startswith("wss://mock"):
+            vault = await db.get(SecretVaultEntry, vc.vault_entry_id)
+            secrets = decrypt_secret_dict(vault.encrypted_blob) if vault else {}
+            if secrets.get("livekit_api_key") and secrets.get("livekit_api_secret"):
+                mode = "livekit"
+                livekit_url = vc.livekit_url
+                livekit_token = _livekit_admin_jwt(
+                    secrets["livekit_api_key"], secrets["livekit_api_secret"], room_name
+                )
+
+    return {
+        "call_id": call_id,
+        "room_name": room_name,
+        "mode": mode,
+        "livekit_url": livekit_url,
+        "livekit_token": livekit_token,
+        "greeting": f"Connected to {agent.name}. How can I help you today?",
+    }
+
+
+@router.post("/agents/{public_slug}/call/turn")
+async def public_voice_call_turn(
+    public_slug: str,
+    body: PublicCallTurnRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Process one spoken user turn during a public web voice call."""
+    agent, tenant = await _resolve_public_agent(db, public_slug)
+    res = await run_agent_turn(
+        db,
+        CanonicalMessage(
+            tenant_id=tenant.id,
+            agent_id=agent.id,
+            text=body.transcript,
+            channel="voice",
+            external_user_id=body.session_id,
+            conversation_id=body.conversation_id,
+            metadata={"source": "public_web_call", "call_id": str(body.call_id) if body.call_id else ""},
+        ),
+    )
+    if body.call_id:
+        call = await db.get(VoiceCall, body.call_id)
+        if call is not None and call.tenant_id == tenant.id and call.conversation_id is None:
+            call.conversation_id = res.conversation_id
+            await db.commit()
+
+    return {
+        "conversation_id": str(res.conversation_id),
+        "reply_text": res.reply,
+        "citations": res.citations,
+        "paused_for_human": res.paused_for_human,
+    }
+
+
+@router.post("/agents/{public_slug}/call/end")
+async def end_public_voice_call(
+    public_slug: str,
+    body: PublicCallEndRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Finalize a public web voice call and record duration."""
+    _, tenant = await _resolve_public_agent(db, public_slug)
+    if body.call_id:
+        call = await db.get(VoiceCall, body.call_id)
+        if call is not None and call.tenant_id == tenant.id:
+            call.status = "completed"
+            call.duration_seconds = body.duration_seconds
+            if body.transcript_summary:
+                call.transcript_summary = body.transcript_summary
+            call.ended_at = datetime.now(UTC)
+            await db.commit()
+    return {"status": "completed", "duration_seconds": body.duration_seconds}

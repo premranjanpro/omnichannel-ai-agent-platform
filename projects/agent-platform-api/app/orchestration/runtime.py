@@ -1,0 +1,455 @@
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.contacts.service import upsert_contact
+from app.core.cache import faq_cache
+from app.core.guardrails import check_prompt_injection
+from app.customers.service import (
+    build_customer_memory_prompt,
+    get_or_create_customer_profile,
+    update_customer_memories,
+)
+from app.database.models import (
+    Agent,
+    AgentKnowledgeBase,
+    Conversation,
+    Flow,
+    KnowledgeBase,
+    Message,
+    TenantUsageQuota,
+)
+from app.llm.base import ChatMessage
+from app.llm.factory import resolve_llm_from_config
+from app.rag.retriever import hybrid_search
+from app.realtime.ws_manager import realtime_hub
+from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
+
+
+@dataclass
+class CanonicalMessage:
+    tenant_id: UUID
+    agent_id: UUID
+    text: str
+    channel: str = "api"
+    external_user_id: str | None = None
+    conversation_id: UUID | None = None
+    reply_to_message_id: UUID | None = None
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class CanonicalResponse:
+    conversation_id: UUID
+    message_id: UUID
+    reply: str
+    channel: str
+    provider: str
+    model: str
+    input_tokens: int
+    output_tokens: int
+    latency_ms: int
+    citations: list[dict[str, Any]] = field(default_factory=list)
+    actions_performed: list[dict[str, Any]] = field(default_factory=list)
+    paused_for_human: bool = False
+    cache_hit: bool = False
+    blocked_by_guardrail: bool = False
+
+
+class QuotaExceededError(ValueError):
+    """Raised when a tenant exceeds its configured token quota."""
+
+
+async def run_agent_turn(
+    db: AsyncSession,
+    msg: CanonicalMessage,
+    *,
+    max_tool_steps: int = 5,
+) -> CanonicalResponse:
+    """Channel-agnostic runtime with dynamic multi-step LLM tool-calling loop."""
+    q_res = await db.execute(
+        select(TenantUsageQuota).where(TenantUsageQuota.tenant_id == msg.tenant_id)
+    )
+    quota = q_res.scalar_one_or_none()
+    if quota is not None and quota.tokens_used >= quota.monthly_token_limit:
+        raise QuotaExceededError("Tenant monthly token quota exceeded")
+
+    agent_res = await db.execute(
+        select(Agent).where(Agent.id == msg.agent_id, Agent.tenant_id == msg.tenant_id)
+    )
+    agent = agent_res.scalar_one_or_none()
+    if agent is None:
+        raise ValueError("Agent not found for tenant")
+
+    conversation: Conversation | None = None
+    if msg.conversation_id is not None:
+        c_res = await db.execute(
+            select(Conversation).where(
+                Conversation.id == msg.conversation_id,
+                Conversation.tenant_id == msg.tenant_id,
+            )
+        )
+        conversation = c_res.scalar_one_or_none()
+    elif msg.external_user_id:
+        c_res = await db.execute(
+            select(Conversation).where(
+                Conversation.tenant_id == msg.tenant_id,
+                Conversation.agent_id == msg.agent_id,
+                Conversation.channel == msg.channel,
+                Conversation.external_user_id == msg.external_user_id,
+            )
+        )
+        conversation = c_res.scalar_one_or_none()
+
+    if conversation is None:
+        conversation = Conversation(
+            tenant_id=msg.tenant_id,
+            agent_id=agent.id,
+            channel=msg.channel,
+            external_user_id=msg.external_user_id,
+            title=msg.text[:80],
+            status="ai_active",
+        )
+        db.add(conversation)
+        await db.flush()
+
+    user_msg = Message(
+        tenant_id=msg.tenant_id,
+        conversation_id=conversation.id,
+        role="user",
+        content=msg.text,
+        reply_to_message_id=msg.reply_to_message_id,
+        metadata_json=msg.metadata or None,
+    )
+    db.add(user_msg)
+    await db.flush()
+
+    await realtime_hub.broadcast_to_tenant(
+        msg.tenant_id,
+        {
+            "event": "new_message",
+            "conversation_id": str(conversation.id),
+            "channel": msg.channel,
+            "message": {
+                "id": str(user_msg.id),
+                "role": "user",
+                "content": user_msg.content,
+                "reply_to_message_id": str(msg.reply_to_message_id) if msg.reply_to_message_id else None,
+            },
+        },
+    )
+
+    if msg.external_user_id and msg.channel in {"whatsapp", "web_public", "voice"}:
+        await upsert_contact(
+            db,
+            tenant_id=msg.tenant_id,
+            channel=msg.channel,
+            external_id=msg.external_user_id,
+            message_preview=msg.text,
+            display_name=str(msg.metadata.get("verified_customer") or msg.external_user_id),
+        )
+
+    if conversation.status == "human_assigned":
+        await db.commit()
+        return CanonicalResponse(
+            conversation_id=conversation.id,
+            message_id=user_msg.id,
+            reply="",
+            channel=msg.channel,
+            provider="human_handoff",
+            model="human",
+            input_tokens=0,
+            output_tokens=0,
+            latency_ms=0,
+            paused_for_human=True,
+        )
+
+    is_injected, reason = check_prompt_injection(msg.text)
+    if is_injected:
+        safe_reply = "I cannot process that request as it violates safety policy."
+        blocked_msg = Message(
+            tenant_id=msg.tenant_id,
+            conversation_id=conversation.id,
+            role="assistant",
+            content=safe_reply,
+            provider="guardrail",
+            model="policy-v1",
+            metadata_json={"blocked_reason": reason},
+        )
+        db.add(blocked_msg)
+        await db.commit()
+        await db.refresh(blocked_msg)
+        return CanonicalResponse(
+            conversation_id=conversation.id,
+            message_id=blocked_msg.id,
+            reply=safe_reply,
+            channel=msg.channel,
+            provider="guardrail",
+            model="policy-v1",
+            input_tokens=0,
+            output_tokens=0,
+            latency_ms=0,
+            blocked_by_guardrail=True,
+        )
+
+    ext_id = msg.external_user_id or str(conversation.id)
+    customer_profile = await get_or_create_customer_profile(
+        db, tenant_id=msg.tenant_id, external_user_id=ext_id, channel=msg.channel
+    )
+    user_role = str(
+        (msg.metadata or {}).get("audience_role") or customer_profile.audience_role or "customer"
+    ).lower()
+
+    # Collect dynamic tools (Plugins + OpenAPI + MCP) available to this tenant, agent & user role
+    tool_bindings = await collect_agent_tools(
+        db, tenant_id=msg.tenant_id, agent_id=agent.id, audience_role=user_role
+    )
+    tool_specs = [b.spec for b in tool_bindings.values()]
+
+    # Only use FAQ cache when agent has no live tools (so live tool actions never return stale cache)
+    if msg.channel != "eval" and not tool_specs:
+        cached = faq_cache.get(msg.tenant_id, agent.id, msg.text)
+        if cached is not None:
+            cached_msg = Message(
+                tenant_id=msg.tenant_id,
+                conversation_id=conversation.id,
+                role="assistant",
+                content=cached,
+                provider="faq_cache",
+                model="cache",
+            )
+            db.add(cached_msg)
+            await db.commit()
+            await db.refresh(cached_msg)
+            return CanonicalResponse(
+                conversation_id=conversation.id,
+                message_id=cached_msg.id,
+                reply=cached,
+                channel=msg.channel,
+                provider="faq_cache",
+                model="cache",
+                input_tokens=0,
+                output_tokens=0,
+                latency_ms=0,
+                cache_hit=True,
+            )
+
+    history_res = await db.execute(
+        select(Message)
+        .where(
+            Message.conversation_id == conversation.id,
+            Message.tenant_id == msg.tenant_id,
+            Message.id != user_msg.id,
+        )
+        .order_by(Message.created_at)
+    )
+    history = history_res.scalars().all()
+
+    llm_messages = [ChatMessage(role="system", content=agent.system_prompt)]
+
+    mem_prompt = build_customer_memory_prompt(customer_profile)
+    if mem_prompt:
+        llm_messages.append(ChatMessage(role="system", content=mem_prompt))
+
+    # Inject active role-scoped Conversation Flows so the AI follows configured steps
+    flow_res = await db.execute(
+        select(Flow).where(
+            Flow.agent_id == agent.id,
+            Flow.tenant_id == msg.tenant_id,
+            Flow.is_active.is_(True),
+            Flow.audience_role.in_(["all", user_role]),
+        )
+    )
+    active_flows = flow_res.scalars().all()
+    if active_flows:
+        flow_lines = [f"Active Conversation Flows (user role: {user_role}):"]
+        for fl in active_flows:
+            nodes_desc = " -> ".join(
+                f"[{n.get('id', '?')}: {n.get('label') or n.get('type', 'step')}]"
+                for n in (fl.nodes_json or [])
+            )
+            edges_desc = ", ".join(
+                f"{e.get('source')}->{e.get('target')}" + (f"({e.get('label')})" if e.get('label') else "")
+                for e in (fl.edges_json or [])
+            )
+            flow_lines.append(f"- Flow '{fl.name}': {nodes_desc}" + (f" | Transitions: {edges_desc}" if edges_desc else ""))
+        llm_messages.append(ChatMessage(role="system", content="\n".join(flow_lines)))
+
+    kb_res = await db.execute(
+        select(AgentKnowledgeBase.knowledge_base_id)
+        .join(KnowledgeBase, KnowledgeBase.id == AgentKnowledgeBase.knowledge_base_id)
+        .where(
+            AgentKnowledgeBase.agent_id == agent.id,
+            AgentKnowledgeBase.tenant_id == msg.tenant_id,
+            KnowledgeBase.audience_role.in_(["all", user_role]),
+        )
+    )
+    kb_ids = list(kb_res.scalars().all())
+    citations: list[dict[str, Any]] = []
+    if kb_ids:
+        hits = await hybrid_search(
+            db,
+            tenant_id=msg.tenant_id,
+            knowledge_base_ids=kb_ids,
+            query=msg.text,
+            top_k=4,
+        )
+        if hits:
+            excerpts = [f"[Source: {h.filename}, Page {h.page_number}] {h.content}" for h in hits]
+            llm_messages.append(
+                ChatMessage(
+                    role="system",
+                    content="Use these verified excerpts:\n\n" + "\n\n".join(excerpts),
+                )
+            )
+            citations = [
+                {
+                    "filename": h.filename,
+                    "page_number": h.page_number,
+                    "score": h.hybrid_score,
+                    "excerpt": h.content[:220],
+                }
+                for h in hits
+            ]
+
+    for h_msg in history[-12:]:
+        llm_messages.append(ChatMessage(role=h_msg.role, content=h_msg.content))
+    if msg.reply_to_message_id is not None:
+        quoted = await db.get(Message, msg.reply_to_message_id)
+        if quoted is not None and quoted.tenant_id == msg.tenant_id:
+            llm_messages.append(
+                ChatMessage(
+                    role="system",
+                    content=f"User is specifically replying to this earlier message: '{quoted.content[:300]}'",
+                )
+            )
+    llm_messages.append(ChatMessage(role="user", content=msg.text))
+
+    started = time.perf_counter()
+    provider, resolved_model_id, model_scope = await resolve_llm_from_config(
+        db,
+        model_config_id=agent.model_config_id,
+        fallback_provider=agent.llm_provider,
+        fallback_model=agent.llm_model,
+    )
+
+    actions_performed: list[dict[str, Any]] = []
+    total_in = 0
+    total_out = 0
+    final_reply = ""
+    final_model = resolved_model_id
+
+    for _step in range(max_tool_steps):
+        llm_res = await provider.generate_with_tools(
+            llm_messages,
+            tool_specs,
+            model=resolved_model_id,
+            temperature=agent.temperature,
+        )
+        total_in += llm_res.input_tokens
+        total_out += llm_res.output_tokens
+        final_model = llm_res.model
+
+        if not llm_res.tool_calls:
+            final_reply = llm_res.content
+            break
+
+        for tc in llm_res.tool_calls:
+            binding = tool_bindings.get(tc.name)
+            if binding is None:
+                tool_out: dict[str, Any] = {"error": f"Tool '{tc.name}' is not enabled for this agent"}
+            else:
+                tool_out = await execute_unified_tool(
+                    db,
+                    tenant_id=msg.tenant_id,
+                    agent_id=agent.id,
+                    conversation_id=conversation.id,
+                    binding=binding,
+                    arguments=tc.arguments,
+                )
+                actions_performed.append(tool_out)
+            llm_messages.append(
+                ChatMessage(
+                    role="tool",
+                    tool_call_id=tc.id,
+                    name=tc.name,
+                    content=json.dumps(tool_out),
+                )
+            )
+    else:
+        final_reply = "Reached maximum tool execution steps."
+
+    latency_ms = int((time.perf_counter() - started) * 1000)
+
+    reason_parts = [f"Model: {provider.provider_name}/{final_model} ({model_scope})"]
+    if citations:
+        reason_parts.append(f"Used {len(citations)} RAG excerpt(s)")
+    if actions_performed:
+        tool_names = ", ".join(str(a.get("tool_name", "tool")) for a in actions_performed)
+        reason_parts.append(f"Executed tools: {tool_names}")
+    reason_summary = " | ".join(reason_parts)
+
+    assistant_msg = Message(
+        tenant_id=msg.tenant_id,
+        conversation_id=conversation.id,
+        role="assistant",
+        content=final_reply,
+        provider=provider.provider_name,
+        model=final_model,
+        input_tokens=total_in,
+        output_tokens=total_out,
+        latency_ms=latency_ms,
+        metadata_json={
+            "model_config_id": str(agent.model_config_id) if agent.model_config_id else None,
+            "model_scope": model_scope,
+            "reason_summary": reason_summary,
+            "citations": citations,
+            "actions_performed": actions_performed,
+        },
+    )
+    db.add(assistant_msg)
+    update_customer_memories(
+        customer_profile, user_text=msg.text, assistant_reply=final_reply
+    )
+    if quota is not None:
+        quota.tokens_used += total_in + total_out
+    if msg.channel != "eval" and not citations and not tool_specs:
+        faq_cache.set(msg.tenant_id, agent.id, msg.text, final_reply)
+    await db.commit()
+    await db.refresh(assistant_msg)
+
+    await realtime_hub.broadcast_to_tenant(
+        msg.tenant_id,
+        {
+            "event": "new_message",
+            "conversation_id": str(conversation.id),
+            "channel": msg.channel,
+            "message": {
+                "id": str(assistant_msg.id),
+                "role": "assistant",
+                "content": final_reply,
+                "provider": provider.provider_name,
+                "model": final_model,
+                "metadata_json": assistant_msg.metadata_json,
+            },
+        },
+    )
+
+    return CanonicalResponse(
+        conversation_id=conversation.id,
+        message_id=assistant_msg.id,
+        reply=final_reply,
+        channel=msg.channel,
+        provider=provider.provider_name,
+        model=final_model,
+        input_tokens=total_in,
+        output_tokens=total_out,
+        latency_ms=latency_ms,
+        citations=citations,
+        actions_performed=actions_performed,
+    )

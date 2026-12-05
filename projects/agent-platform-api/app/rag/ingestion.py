@@ -1,0 +1,94 @@
+from datetime import UTC, datetime
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database.models import Document, DocumentChunk, IngestionJob, KnowledgeBase
+from app.embeddings.factory import get_embedding_provider
+from app.rag.chunker import chunk_pages
+from app.rag.extractor import extract_pages
+
+
+async def run_ingestion_job(
+    db: AsyncSession,
+    *,
+    job_id: UUID,
+    file_bytes: bytes,
+) -> IngestionJob:
+    """Execute document extraction, chunking, and embedding generation for a job."""
+    job = await db.get(IngestionJob, job_id)
+    if job is None:
+        raise ValueError(f"IngestionJob {job_id} not found")
+
+    doc = await db.get(Document, job.document_id)
+    kb = await db.get(KnowledgeBase, job.knowledge_base_id)
+    if doc is None or kb is None:
+        job.status = "failed"
+        job.error_message = "Document or KnowledgeBase missing"
+        await db.commit()
+        return job
+
+    job.status = "processing"
+    doc.status = "processing"
+    await db.commit()
+
+    try:
+        pages = extract_pages(doc.filename, file_bytes)
+        chunks = chunk_pages(pages)
+        if not chunks:
+            raise ValueError("No readable text extracted from document")
+
+        embedder = get_embedding_provider(kb.embedding_provider)
+        vectors = await embedder.embed_texts(
+            [c.content for c in chunks],
+            model=kb.embedding_model,
+            dimensions=kb.embedding_dimensions,
+        )
+
+        for chunk, vec in zip(chunks, vectors, strict=True):
+            db.add(
+                DocumentChunk(
+                    tenant_id=job.tenant_id,
+                    knowledge_base_id=kb.id,
+                    document_id=doc.id,
+                    chunk_index=chunk.chunk_index,
+                    page_number=chunk.page_number,
+                    content=chunk.content,
+                    token_count=chunk.token_count,
+                    embedding_vector=vec,
+                    metadata_json={"filename": doc.filename, "page": chunk.page_number},
+                )
+            )
+
+        doc.status = "completed"
+        job.status = "completed"
+        job.chunks_created = len(chunks)
+        job.completed_at = datetime.now(UTC)
+        await db.commit()
+
+        # Sync native pgvector HNSW column when running on PostgreSQL
+        bind = db.get_bind()
+        if bind is not None and bind.dialect.name == "postgresql":
+            for chunk, vec in zip(chunks, vectors, strict=True):
+                if len(vec) == 1536:
+                    vec_literal = "[" + ",".join(f"{float(v):.6f}" for v in vec) + "]"
+                    await db.execute(
+                        text(
+                            "UPDATE document_chunks "
+                            "SET embedding_vec = CAST(:vec AS vector) "
+                            "WHERE document_id = :doc_id AND chunk_index = :idx"
+                        ),
+                        {"vec": vec_literal, "doc_id": str(doc.id), "idx": chunk.chunk_index},
+                    )
+            await db.commit()
+    except Exception as exc:
+        doc.status = "failed"
+        doc.error_message = str(exc)
+        job.status = "failed"
+        job.error_message = str(exc)
+        job.completed_at = datetime.now(UTC)
+        await db.commit()
+
+    await db.refresh(job)
+    return job

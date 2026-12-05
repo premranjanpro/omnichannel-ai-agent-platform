@@ -1,0 +1,430 @@
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth.deps import AuthContext, require_tenant
+from app.channels.voice.livekit_client import (
+    dispatch_livekit_outbound_call,
+    transfer_livekit_sip_participant,
+)
+from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
+from app.database.models import (
+    Agent,
+    AuditLog,
+    SecretVaultEntry,
+    Tenant,
+    VoiceCall,
+    VoiceChannel,
+)
+from app.database.session import get_db
+from app.orchestration.runtime import CanonicalMessage, run_agent_turn
+
+router = APIRouter(tags=["voice-and-livekit"])
+
+
+class ConnectVoiceRequest(BaseModel):
+    agent_id: UUID
+    provider: str = Field(default="livekit", pattern=r"^(livekit|twilio_sip|exotel_sip|telnyx_sip)$")
+    livekit_url: str = Field(default="", max_length=500)
+    livekit_api_key: str = Field(default="", max_length=255)
+    livekit_api_secret: str = Field(default="", max_length=512)
+    sip_trunk_uri: str = Field(default="", max_length=500)
+    phone_did: str | None = Field(default=None, max_length=64)
+    stt_provider: str = Field(default="deepgram", max_length=64)
+    tts_provider: str = Field(default="elevenlabs", max_length=64)
+    voice_id: str = Field(default="default", max_length=120)
+
+
+class CallStartRequest(BaseModel):
+    phone_did: str | None = None
+    room_name: str = Field(min_length=2, max_length=255)
+    caller_number: str = Field(default="", max_length=64)
+    direction: str = Field(default="inbound", pattern=r"^(inbound|outbound)$")
+
+
+class VoiceTurnRequest(BaseModel):
+    call_id: UUID
+    transcript: str = Field(min_length=1, max_length=8000)
+
+
+class CallEndRequest(BaseModel):
+    call_id: UUID
+    duration_seconds: int = Field(default=0, ge=0)
+    recording_url: str | None = Field(default=None, max_length=500)
+    transcript_summary: str = Field(default="", max_length=16000)
+    status: str = Field(default="completed", pattern=r"^(completed|transferred|failed)$")
+
+
+@router.post("/api/v1/channels/voice/connect", status_code=status.HTTP_201_CREATED)
+async def connect_voice_channel(
+    body: ConnectVoiceRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Attach tenant's LiveKit server and/or SIP Calling trunk to an agent."""
+    assert auth.tenant is not None
+    a_res = await db.execute(
+        select(Agent).where(Agent.id == body.agent_id, Agent.tenant_id == auth.tenant.id)
+    )
+    if a_res.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    if body.phone_did:
+        dup = await db.execute(
+            select(VoiceChannel).where(VoiceChannel.phone_did == body.phone_did)
+        )
+        if dup.scalar_one_or_none() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="phone_did is already assigned to a voice channel",
+            )
+
+    vault = SecretVaultEntry(
+        tenant_id=auth.tenant.id,
+        scope="channel",
+        name=f"voice-{body.agent_id}-{body.provider}",
+        encrypted_blob=encrypt_secret_dict(
+            {
+                "livekit_api_key": body.livekit_api_key,
+                "livekit_api_secret": body.livekit_api_secret,
+            }
+        ),
+    )
+    db.add(vault)
+    await db.flush()
+
+    vc = VoiceChannel(
+        tenant_id=auth.tenant.id,
+        agent_id=body.agent_id,
+        provider=body.provider,
+        livekit_url=body.livekit_url,
+        sip_trunk_uri=body.sip_trunk_uri,
+        phone_did=body.phone_did,
+        stt_provider=body.stt_provider,
+        tts_provider=body.tts_provider,
+        voice_id=body.voice_id,
+        vault_entry_id=vault.id,
+        status="active",
+    )
+    db.add(vc)
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="channel.voice_connected",
+            target_type="voice_channel",
+            target_id=str(vc.id),
+            details_json={"provider": body.provider, "phone_did": body.phone_did},
+        )
+    )
+    await db.commit()
+    await db.refresh(vc)
+    return {
+        "voice_channel_id": str(vc.id),
+        "provider": vc.provider,
+        "phone_did": vc.phone_did,
+        "webhook_base": f"/webhooks/voice/{auth.tenant.slug}",
+        "status": vc.status,
+    }
+
+
+@router.get("/api/v1/channels/voice")
+async def list_voice_channels(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(VoiceChannel).where(VoiceChannel.tenant_id == auth.tenant.id)
+    )
+    return [
+        {
+            "id": str(c.id),
+            "agent_id": str(c.agent_id),
+            "provider": c.provider,
+            "phone_did": c.phone_did,
+            "stt_provider": c.stt_provider,
+            "tts_provider": c.tts_provider,
+            "status": c.status,
+        }
+        for c in res.scalars().all()
+    ]
+
+
+@router.post("/webhooks/voice/{tenant_slug}/call-start", status_code=status.HTTP_201_CREATED)
+async def voice_call_start(
+    tenant_slug: str,
+    body: CallStartRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Start a LiveKit/SIP voice call session and bind it to the tenant's voice agent."""
+    t_res = await db.execute(select(Tenant).where(Tenant.slug == tenant_slug))
+    tenant = t_res.scalar_one_or_none()
+    if tenant is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+
+    stmt = select(VoiceChannel).where(
+        VoiceChannel.tenant_id == tenant.id, VoiceChannel.status == "active"
+    )
+    if body.phone_did:
+        stmt = stmt.where(VoiceChannel.phone_did == body.phone_did)
+    vc = (await db.execute(stmt.limit(1))).scalar_one_or_none()
+    if vc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice channel not found")
+
+    call = VoiceCall(
+        tenant_id=tenant.id,
+        voice_channel_id=vc.id,
+        agent_id=vc.agent_id,
+        room_name=body.room_name,
+        caller_number=body.caller_number,
+        direction=body.direction,
+        status="active",
+    )
+    db.add(call)
+    await db.commit()
+    await db.refresh(call)
+    return {
+        "call_id": str(call.id),
+        "room_name": call.room_name,
+        "agent_id": str(vc.agent_id),
+        "stt_provider": vc.stt_provider,
+        "tts_provider": vc.tts_provider,
+        "voice_id": vc.voice_id,
+    }
+
+
+@router.post("/webhooks/voice/{tenant_slug}/turn")
+async def voice_call_turn(
+    tenant_slug: str,
+    body: VoiceTurnRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Process one spoken caller turn via AgentRuntime and return TTS-ready text."""
+    t_res = await db.execute(select(Tenant).where(Tenant.slug == tenant_slug))
+    tenant = t_res.scalar_one_or_none()
+    if tenant is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+
+    c_res = await db.execute(
+        select(VoiceCall).where(
+            VoiceCall.id == body.call_id,
+            VoiceCall.tenant_id == tenant.id,
+        )
+    )
+    call = c_res.scalar_one_or_none()
+    if call is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice call not found")
+
+    ai_res = await run_agent_turn(
+        db,
+        CanonicalMessage(
+            tenant_id=tenant.id,
+            agent_id=call.agent_id,
+            text=body.transcript,
+            channel="voice",
+            external_user_id=call.caller_number or call.room_name,
+            conversation_id=call.conversation_id,
+            metadata={"call_id": str(call.id), "room_name": call.room_name},
+        ),
+    )
+    if call.conversation_id is None:
+        call.conversation_id = ai_res.conversation_id
+        await db.commit()
+
+    return {
+        "call_id": str(call.id),
+        "conversation_id": str(ai_res.conversation_id),
+        "reply_text": ai_res.reply,
+        "paused_for_human": ai_res.paused_for_human,
+        "citations": ai_res.citations,
+    }
+
+
+@router.post("/webhooks/voice/{tenant_slug}/call-end")
+async def voice_call_end(
+    tenant_slug: str,
+    body: CallEndRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Finalize voice call with duration, recording URL, and transcript summary."""
+    t_res = await db.execute(select(Tenant).where(Tenant.slug == tenant_slug))
+    tenant = t_res.scalar_one_or_none()
+    if tenant is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+
+    c_res = await db.execute(
+        select(VoiceCall).where(VoiceCall.id == body.call_id, VoiceCall.tenant_id == tenant.id)
+    )
+    call = c_res.scalar_one_or_none()
+    if call is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice call not found")
+
+    call.status = body.status
+    call.duration_seconds = body.duration_seconds
+    call.recording_url = body.recording_url
+    call.transcript_summary = body.transcript_summary
+    call.ended_at = datetime.now(UTC)
+    await db.commit()
+    return {"call_id": str(call.id), "status": call.status, "duration_seconds": call.duration_seconds}
+
+
+class OutboundCallRequest(BaseModel):
+    voice_channel_id: UUID
+    to_number: str = Field(min_length=5, max_length=64)
+    reminder_text: str = Field(default="Hello, this is an automated reminder call.", max_length=2000)
+
+
+class WarmTransferRequest(BaseModel):
+    target_sip_or_phone: str = Field(min_length=4, max_length=255)
+    whisper_summary: str = Field(default="", max_length=2000)
+
+
+@router.get("/api/v1/voice/calls")
+async def list_voice_calls(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """List all voice call logs for the active tenant."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(VoiceCall)
+        .where(VoiceCall.tenant_id == auth.tenant.id)
+        .order_by(desc(VoiceCall.started_at))
+    )
+    return [
+        {
+            "id": str(c.id),
+            "room_name": c.room_name,
+            "caller_number": c.caller_number,
+            "direction": c.direction,
+            "status": c.status,
+            "duration_seconds": c.duration_seconds,
+            "recording_url": c.recording_url,
+            "transcript_summary": c.transcript_summary,
+            "started_at": c.started_at.isoformat(),
+        }
+        for c in res.scalars().all()
+    ]
+
+
+@router.post("/api/v1/channels/voice/outbound", status_code=status.HTTP_201_CREATED)
+async def start_outbound_voice_call(
+    body: OutboundCallRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Initiate an outbound LiveKit / SIP reminder call for the tenant."""
+    assert auth.tenant is not None
+    vc_res = await db.execute(
+        select(VoiceChannel).where(
+            VoiceChannel.id == body.voice_channel_id,
+            VoiceChannel.tenant_id == auth.tenant.id,
+        )
+    )
+    vc = vc_res.scalar_one_or_none()
+    if vc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice channel not found")
+
+    vault = await db.get(SecretVaultEntry, vc.vault_entry_id)
+    secrets = decrypt_secret_dict(vault.encrypted_blob) if vault else {}
+    room_name = f"outbound-{auth.tenant.slug}-{uuid4().hex[:8]}"
+
+    dispatch_res = await dispatch_livekit_outbound_call(
+        livekit_url=vc.livekit_url,
+        api_key=secrets.get("livekit_api_key", ""),
+        api_secret=secrets.get("livekit_api_secret", ""),
+        sip_trunk_uri=vc.sip_trunk_uri,
+        room_name=room_name,
+        to_number=body.to_number,
+    )
+
+    call = VoiceCall(
+        tenant_id=auth.tenant.id,
+        voice_channel_id=vc.id,
+        agent_id=vc.agent_id,
+        room_name=room_name,
+        caller_number=body.to_number,
+        direction="outbound",
+        status="ringing",
+        transcript_summary=body.reminder_text,
+    )
+    db.add(call)
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="voice.outbound_call_started",
+            target_type="voice_call",
+            target_id=room_name,
+            details_json={"to_number": body.to_number, **dispatch_res},
+        )
+    )
+    await db.commit()
+    await db.refresh(call)
+    return {
+        "call_id": str(call.id),
+        "room_name": call.room_name,
+        "status": call.status,
+        "direction": call.direction,
+        **dispatch_res,
+    }
+
+
+@router.post("/api/v1/channels/voice/calls/{call_id}/warm-transfer")
+async def warm_transfer_voice_call(
+    call_id: UUID,
+    body: WarmTransferRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Warm-transfer an active voice call to a human operator's SIP URI or phone number."""
+    assert auth.tenant is not None
+    c_res = await db.execute(
+        select(VoiceCall).where(VoiceCall.id == call_id, VoiceCall.tenant_id == auth.tenant.id)
+    )
+    call = c_res.scalar_one_or_none()
+    if call is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice call not found")
+
+    vc = await db.get(VoiceChannel, call.voice_channel_id)
+    vault = await db.get(SecretVaultEntry, vc.vault_entry_id) if vc else None
+    secrets = decrypt_secret_dict(vault.encrypted_blob) if vault else {}
+
+    transfer_res = await transfer_livekit_sip_participant(
+        livekit_url=vc.livekit_url if vc else "",
+        api_key=secrets.get("livekit_api_key", ""),
+        api_secret=secrets.get("livekit_api_secret", ""),
+        room_name=call.room_name,
+        participant_identity=call.caller_number or call.room_name,
+        transfer_to=body.target_sip_or_phone,
+    )
+
+    call.status = "transferred"
+    if body.whisper_summary:
+        call.transcript_summary = (
+            f"{call.transcript_summary}\n[Warm Transfer Summary]: {body.whisper_summary}".strip()
+        )
+    call.ended_at = datetime.now(UTC)
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="voice.warm_transfer",
+            target_type="voice_call",
+            target_id=str(call.id),
+            details_json={"target": body.target_sip_or_phone, **transfer_res},
+        )
+    )
+    await db.commit()
+    return {
+        "call_id": str(call.id),
+        "status": call.status,
+        "transferred_to": body.target_sip_or_phone,
+        **transfer_res,
+    }

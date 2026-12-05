@@ -1,0 +1,222 @@
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.vault import decrypt_secret_dict
+from app.database.models import (
+    AgentTool,
+    ApiConnection,
+    ApiTool,
+    McpConnection,
+    PaymentGatewayConfig,
+    SecretVaultEntry,
+    TenantPlugin,
+)
+from app.integrations.google_oauth import get_valid_google_credentials
+from app.llm.base import ToolSpec
+from app.mcp.client import call_mcp_tool_http
+from app.payments.service import create_dynamic_payment_link
+from app.plugins.registry import get_plugin
+from app.tools.executor import execute_api_tool
+
+
+@dataclass
+class RegisteredToolBinding:
+    spec: ToolSpec
+    kind: str  # "plugin" | "openapi" | "mcp"
+    plugin_id: str | None = None
+    raw_tool_name: str = ""
+    vault_entry_id: UUID | None = None
+    api_tool: ApiTool | None = None
+    api_conn: ApiConnection | None = None
+    mcp_conn: McpConnection | None = None
+
+
+async def collect_agent_tools(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    agent_id: UUID,
+    audience_role: str = "all",
+) -> dict[str, RegisteredToolBinding]:
+    """Gather all enabled plugins, approved OpenAPI tools, and MCP tools for an agent."""
+    bindings: dict[str, RegisteredToolBinding] = {}
+
+    # 1. Tenant's enabled Marketplace Plugins (Calendar, Gmail, Razorpay, Webhook, etc.)
+    tp_res = await db.execute(
+        select(TenantPlugin).where(
+            TenantPlugin.tenant_id == tenant_id,
+            TenantPlugin.is_enabled.is_(True),
+        )
+    )
+    for tp in tp_res.scalars().all():
+        plugin = get_plugin(tp.plugin_id)
+        if plugin is None:
+            continue
+        for t_def in plugin.manifest.tools:
+            fq_name = f"{tp.plugin_id}__{t_def.name}"
+            bindings[fq_name] = RegisteredToolBinding(
+                spec=ToolSpec(
+                    name=fq_name,
+                    description=f"[{plugin.manifest.name}] {t_def.description}",
+                    parameters_schema=t_def.parameters_schema,
+                ),
+                kind="plugin",
+                plugin_id=tp.plugin_id,
+                raw_tool_name=t_def.name,
+                vault_entry_id=tp.vault_entry_id,
+            )
+
+    # 2. Approved OpenAPI Tools attached to this agent
+    api_res = await db.execute(
+        select(ApiTool, ApiConnection)
+        .join(AgentTool, AgentTool.tool_id == ApiTool.id)
+        .join(ApiConnection, ApiConnection.id == ApiTool.connection_id)
+        .where(
+            AgentTool.agent_id == agent_id,
+            ApiTool.tenant_id == tenant_id,
+            ApiTool.status == "approved",
+            ApiTool.audience_role.in_(["all", audience_role]),
+        )
+    )
+    for api_tool, api_conn in api_res.all():
+        bindings[api_tool.name] = RegisteredToolBinding(
+            spec=ToolSpec(
+                name=api_tool.name,
+                description=api_tool.description,
+                parameters_schema=api_tool.parameters_schema,
+            ),
+            kind="openapi",
+            raw_tool_name=api_tool.name,
+            api_tool=api_tool,
+            api_conn=api_conn,
+        )
+
+    # 3. Tenant's active MCP connections
+    mcp_res = await db.execute(
+        select(McpConnection).where(
+            McpConnection.tenant_id == tenant_id,
+            McpConnection.status == "active",
+        )
+    )
+    for mcp_conn in mcp_res.scalars().all():
+        for m_tool in mcp_conn.discovered_tools_json or []:
+            t_name = str(m_tool.get("name", ""))
+            if not t_name:
+                continue
+            fq_name = f"mcp__{t_name}"
+            bindings[fq_name] = RegisteredToolBinding(
+                spec=ToolSpec(
+                    name=fq_name,
+                    description=str(m_tool.get("description", "")),
+                    parameters_schema=m_tool.get("input_schema") or {"type": "object", "properties": {}},
+                ),
+                kind="mcp",
+                raw_tool_name=t_name,
+                mcp_conn=mcp_conn,
+            )
+
+    # 4. Built-in Dynamic Payment Link tool (auto-enabled when tenant has active payment gateway)
+    pg_res = await db.execute(
+        select(PaymentGatewayConfig.id)
+        .where(
+            PaymentGatewayConfig.scope == "tenant",
+            PaymentGatewayConfig.tenant_id == tenant_id,
+            PaymentGatewayConfig.is_active.is_(True),
+        )
+        .limit(1)
+    )
+    if pg_res.scalar_one_or_none() is not None:
+        bindings["create_dynamic_payment_link"] = RegisteredToolBinding(
+            spec=ToolSpec(
+                name="create_dynamic_payment_link",
+                description="Generate a dynamic payment link for wallet recharge, booking, driver, or custom payment.",
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "amount_inr": {"type": "number"},
+                        "purpose": {"type": "string", "enum": ["wallet_recharge", "booking", "driver", "custom"]},
+                        "entity_type": {"type": "string", "enum": ["customer", "driver", "booking"]},
+                        "entity_id": {"type": "string"},
+                        "description": {"type": "string"},
+                    },
+                    "required": ["amount_inr", "purpose"],
+                },
+            ),
+            kind="builtin_payment",
+            raw_tool_name="create_dynamic_payment_link",
+        )
+
+    return bindings
+
+
+async def execute_unified_tool(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    agent_id: UUID,
+    conversation_id: UUID,
+    binding: RegisteredToolBinding,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    """Execute a Plugin, OpenAPI, or MCP tool with strict tenant-scoped credentials."""
+    if binding.kind == "plugin" and binding.plugin_id and binding.vault_entry_id:
+        plugin = get_plugin(binding.plugin_id)
+        vault = await db.get(SecretVaultEntry, binding.vault_entry_id)
+        if plugin is None or vault is None:
+            return {"error": "Plugin or credentials missing"}
+        if binding.plugin_id in {"google-calendar", "gmail"}:
+            creds = await get_valid_google_credentials(db, vault)
+        else:
+            creds = decrypt_secret_dict(vault.encrypted_blob)
+        res = await plugin.execute_tool(binding.raw_tool_name, arguments, creds)
+        return {"plugin_id": binding.plugin_id, "tool_name": binding.raw_tool_name, "result": res}
+
+    if binding.kind == "openapi" and binding.api_tool and binding.api_conn:
+        run = await execute_api_tool(
+            db,
+            tenant_id=tenant_id,
+            tool=binding.api_tool,
+            connection=binding.api_conn,
+            arguments=arguments,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+        )
+        return {"tool_name": binding.raw_tool_name, "status": run.status, "result": run.data}
+
+    if binding.kind == "mcp" and binding.mcp_conn:
+        res = await call_mcp_tool_http(
+            binding.mcp_conn.server_url,
+            tool_name=binding.raw_tool_name,
+            arguments=arguments,
+        )
+        return {"mcp_server": binding.mcp_conn.name, "tool_name": binding.raw_tool_name, "result": res}
+
+    if binding.kind == "builtin_payment":
+        amount_inr = float(arguments.get("amount_inr") or 100)
+        link = await create_dynamic_payment_link(
+            db,
+            scope="tenant",
+            tenant_id=tenant_id,
+            purpose=str(arguments.get("purpose") or "custom"),
+            entity_type=str(arguments.get("entity_type") or "customer"),
+            entity_id=str(arguments.get("entity_id") or str(conversation_id)),
+            amount_minor=max(100, int(round(amount_inr * 100))),
+            description=str(arguments.get("description") or "AI Generated Payment Link"),
+            created_by="ai_agent",
+        )
+        return {
+            "plugin_id": "payments",
+            "tool_name": "create_payment_link",
+            "result": {
+                "short_code": link.short_code,
+                "payment_link": f"/pay/{link.short_code}",
+                "amount_inr": amount_inr,
+                "status": link.status,
+            },
+        }
+
+    return {"error": "Unsupported tool binding"}

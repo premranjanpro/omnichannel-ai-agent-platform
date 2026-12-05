@@ -1,0 +1,205 @@
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth.deps import AuthContext, require_menu, require_superadmin, require_tenant
+from app.core.vault import encrypt_secret_dict
+from app.database.models import AIModelConfig, AuditLog, SecretVaultEntry
+from app.database.session import get_db
+from app.llm.base import ChatMessage
+from app.llm.factory import resolve_llm_from_config
+
+router = APIRouter(prefix="/api/v1", tags=["ai-models-registry"])
+
+ALLOWED_PROVIDERS = (
+    r"^(openai|gemini|groq|anthropic|openrouter|ollama|vllm|custom|mock)$"
+)
+
+
+class CreateModelConfigRequest(BaseModel):
+    display_name: str = Field(min_length=2, max_length=120)
+    provider: str = Field(pattern=ALLOWED_PROVIDERS)
+    model_id: str = Field(min_length=1, max_length=160)
+    base_url: str = Field(default="", max_length=500)
+    api_key: str = Field(default="", max_length=1024)
+    is_default: bool = False
+
+
+class ModelConfigOut(BaseModel):
+    id: UUID
+    scope: str
+    display_name: str
+    provider: str
+    model_id: str
+    base_url: str
+    has_api_key: bool
+    is_default: bool
+    is_active: bool
+    created_at: datetime
+
+
+def _to_out(m: AIModelConfig) -> ModelConfigOut:
+    scope = (
+        "local_hosted"
+        if m.provider in {"ollama", "vllm"}
+        else ("global" if m.tenant_id is None else "tenant_byok")
+    )
+    return ModelConfigOut(
+        id=m.id,
+        scope=scope,
+        display_name=m.display_name,
+        provider=m.provider,
+        model_id=m.model_id,
+        base_url=m.base_url,
+        has_api_key=m.vault_entry_id is not None,
+        is_default=m.is_default,
+        is_active=m.is_active,
+        created_at=m.created_at,
+    )
+
+
+async def _create_model_entry(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID | None,
+    actor_user_id: UUID,
+    body: CreateModelConfigRequest,
+) -> AIModelConfig:
+    if body.provider in {"ollama", "vllm", "custom"} and not body.base_url and body.provider != "ollama":
+        pass
+    vault_id: UUID | None = None
+    if body.api_key:
+        vault = SecretVaultEntry(
+            tenant_id=tenant_id or actor_user_id,
+            scope="model",
+            name=f"{body.provider}-{body.model_id}-{body.display_name[:24]}",
+            encrypted_blob=encrypt_secret_dict({"api_key": body.api_key}),
+        )
+        # Note: SecretVaultEntry.tenant_id has FK to tenants.id when non-null; for global models without tenant,
+        # only store vault_entry if tenant_id is set or skip FK issue on Postgres by requiring tenant or env fallback.
+        if tenant_id is not None:
+            db.add(vault)
+            await db.flush()
+            vault_id = vault.id
+
+    cfg = AIModelConfig(
+        tenant_id=tenant_id,
+        display_name=body.display_name.strip(),
+        provider=body.provider,
+        model_id=body.model_id.strip(),
+        base_url=body.base_url.strip(),
+        vault_entry_id=vault_id,
+        is_default=body.is_default,
+        is_active=True,
+    )
+    db.add(cfg)
+    db.add(
+        AuditLog(
+            tenant_id=tenant_id,
+            actor_user_id=actor_user_id,
+            action="model_config.created",
+            target_type="ai_model_config",
+            target_id=body.model_id,
+            details_json={"provider": body.provider, "global": tenant_id is None},
+        )
+    )
+    await db.commit()
+    await db.refresh(cfg)
+    return cfg
+
+
+@router.post("/admin/models", response_model=ModelConfigOut, status_code=status.HTTP_201_CREATED)
+async def create_global_model(
+    body: CreateModelConfigRequest,
+    auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> ModelConfigOut:
+    """Superuser (premranjan.pro@gmail.com) adds a Global Cloud or Local/Hosted AI model."""
+    cfg = await _create_model_entry(
+        db, tenant_id=None, actor_user_id=auth.user.id, body=body
+    )
+    return _to_out(cfg)
+
+
+@router.get("/admin/models", response_model=list[ModelConfigOut])
+async def list_global_models(
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> list[ModelConfigOut]:
+    res = await db.execute(
+        select(AIModelConfig)
+        .where(AIModelConfig.tenant_id.is_(None))
+        .order_by(desc(AIModelConfig.created_at))
+    )
+    return [_to_out(m) for m in res.scalars().all()]
+
+
+@router.post("/models", response_model=ModelConfigOut, status_code=status.HTTP_201_CREATED)
+async def create_tenant_model(
+    body: CreateModelConfigRequest,
+    auth: AuthContext = Depends(require_menu("models")),
+    db: AsyncSession = Depends(get_db),
+) -> ModelConfigOut:
+    """Tenant adds their own AI model (OpenAI, Gemini, Groq, OpenRouter, or Local Ollama/vLLM)."""
+    assert auth.tenant is not None
+    cfg = await _create_model_entry(
+        db, tenant_id=auth.tenant.id, actor_user_id=auth.user.id, body=body
+    )
+    return _to_out(cfg)
+
+
+@router.get("/models", response_model=list[ModelConfigOut])
+async def list_available_models(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[ModelConfigOut]:
+    """List all Global platform models + this tenant's own configured models."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(AIModelConfig)
+        .where(
+            AIModelConfig.is_active.is_(True),
+            or_(
+                AIModelConfig.tenant_id.is_(None),
+                AIModelConfig.tenant_id == auth.tenant.id,
+            ),
+        )
+        .order_by(desc(AIModelConfig.created_at))
+    )
+    return [_to_out(m) for m in res.scalars().all()]
+
+
+@router.post("/models/{model_config_id}/test")
+async def test_model_config(
+    model_config_id: UUID,
+    auth: AuthContext = Depends(require_menu("models")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Smoke-test a configured Global or Tenant AI model."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(AIModelConfig).where(
+            AIModelConfig.id == model_config_id,
+            or_(
+                AIModelConfig.tenant_id.is_(None),
+                AIModelConfig.tenant_id == auth.tenant.id,
+            ),
+        )
+    )
+    cfg = res.scalar_one_or_none()
+    if cfg is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model config not found")
+
+    provider, model_id, scope = await resolve_llm_from_config(
+        db,
+        model_config_id=cfg.id,
+        fallback_provider=cfg.provider,
+        fallback_model=cfg.model_id,
+    )
+    reply = await provider.generate([ChatMessage(role="user", content="Say OK")], model=model_id)
+    return {"status": "ok", "scope": scope, "model": reply.model, "reply": reply.content[:120]}

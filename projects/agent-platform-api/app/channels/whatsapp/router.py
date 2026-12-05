@@ -1,0 +1,551 @@
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+import httpx
+
+from app.auth.deps import AuthContext, require_tenant
+from app.channels.whatsapp.client import (
+    META_GRAPH_BASE,
+    exchange_embedded_signup_code,
+    fetch_whatsapp_media_bytes,
+    send_whatsapp_template,
+    send_whatsapp_text,
+)
+from app.channels.whatsapp.error_explainer import explain_meta_error
+from app.channels.whatsapp.signature import verify_meta_signature
+from app.channels.whatsapp.stt import transcribe_whatsapp_audio
+from app.core.config import get_settings
+from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
+from app.database.models import (
+    Agent,
+    AuditLog,
+    SecretVaultEntry,
+    Tenant,
+    WhatsAppChannel,
+    WhatsAppSession,
+    WhatsAppTemplate,
+)
+from app.database.session import get_db
+from app.orchestration.runtime import CanonicalMessage, run_agent_turn
+
+router = APIRouter(tags=["whatsapp-channel"])
+
+
+class ConnectWhatsAppRequest(BaseModel):
+    agent_id: UUID
+    waba_id: str = Field(min_length=3, max_length=120)
+    phone_number_id: str = Field(min_length=3, max_length=120)
+    display_phone_number: str = Field(default="", max_length=64)
+    access_token: str = Field(min_length=8, max_length=2048)
+    app_secret: str = Field(min_length=8, max_length=512)
+    verify_token: str = Field(min_length=4, max_length=120)
+
+
+class EmbeddedSignupRequest(BaseModel):
+    agent_id: UUID
+    code: str = Field(min_length=4, max_length=2048)
+    waba_id: str = Field(min_length=3, max_length=120)
+    phone_number_id: str = Field(min_length=3, max_length=120)
+    verify_token: str = Field(default="agentos_wa_verify", min_length=4, max_length=120)
+
+
+def _extract_message_text(msg: dict[str, Any]) -> str | None:
+    msg_type = msg.get("type")
+    if msg_type == "text":
+        return (msg.get("text") or {}).get("body")
+    if msg_type == "interactive":
+        inter = msg.get("interactive") or {}
+        if "button_reply" in inter:
+            return inter["button_reply"].get("title") or inter["button_reply"].get("id")
+        if "list_reply" in inter:
+            return inter["list_reply"].get("title") or inter["list_reply"].get("id")
+    if msg_type == "audio":
+        # Hook point for STT transcription; uses pre-transcribed caption/text if provided
+        return (msg.get("audio") or {}).get("transcript") or "[Voice note received]"
+    return None
+
+
+@router.post("/api/v1/channels/whatsapp/connect", status_code=status.HTTP_201_CREATED)
+async def connect_whatsapp_channel(
+    body: ConnectWhatsAppRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Connect a tenant's Meta WhatsApp Business Account & Phone Number ID."""
+    assert auth.tenant is not None
+    a_res = await db.execute(
+        select(Agent).where(Agent.id == body.agent_id, Agent.tenant_id == auth.tenant.id)
+    )
+    if a_res.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    existing_pn = await db.execute(
+        select(WhatsAppChannel).where(WhatsAppChannel.phone_number_id == body.phone_number_id)
+    )
+    if existing_pn.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="phone_number_id is already connected",
+        )
+
+    vault = SecretVaultEntry(
+        tenant_id=auth.tenant.id,
+        scope="channel",
+        name=f"whatsapp-{body.phone_number_id}",
+        encrypted_blob=encrypt_secret_dict(
+            {"access_token": body.access_token, "app_secret": body.app_secret}
+        ),
+    )
+    db.add(vault)
+    await db.flush()
+
+    channel = WhatsAppChannel(
+        tenant_id=auth.tenant.id,
+        agent_id=body.agent_id,
+        waba_id=body.waba_id,
+        phone_number_id=body.phone_number_id,
+        display_phone_number=body.display_phone_number,
+        verify_token=body.verify_token,
+        vault_entry_id=vault.id,
+        status="active",
+    )
+    db.add(channel)
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="channel.whatsapp_connected",
+            target_type="whatsapp_channel",
+            target_id=body.phone_number_id,
+            details_json={"waba_id": body.waba_id},
+        )
+    )
+    await db.commit()
+    await db.refresh(channel)
+    return {
+        "channel_id": str(channel.id),
+        "phone_number_id": channel.phone_number_id,
+        "webhook_url": f"/webhooks/whatsapp/{auth.tenant.slug}",
+        "status": channel.status,
+    }
+
+
+@router.post("/api/v1/channels/whatsapp/embedded-signup", status_code=status.HTTP_201_CREATED)
+async def whatsapp_embedded_signup(
+    body: EmbeddedSignupRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """1-click Meta Embedded Signup: exchange OAuth code and connect tenant's WhatsApp."""
+    assert auth.tenant is not None
+    settings = get_settings()
+    app_id = getattr(settings, "meta_app_id", "") or "platform_meta_app_id"
+    app_secret = getattr(settings, "meta_app_secret", "") or "platform_meta_app_secret"
+
+    token_data = await exchange_embedded_signup_code(
+        code=body.code, app_id=app_id, app_secret=app_secret
+    )
+    access_token = str(token_data.get("access_token") or "")
+    if not access_token:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Meta OAuth did not return an access_token",
+        )
+
+    return await connect_whatsapp_channel(
+        ConnectWhatsAppRequest(
+            agent_id=body.agent_id,
+            waba_id=body.waba_id,
+            phone_number_id=body.phone_number_id,
+            access_token=access_token,
+            app_secret=app_secret,
+            verify_token=body.verify_token,
+        ),
+        auth=auth,
+        db=db,
+    )
+
+
+@router.get("/api/v1/channels/whatsapp")
+async def list_whatsapp_channels(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(WhatsAppChannel).where(WhatsAppChannel.tenant_id == auth.tenant.id)
+    )
+    return [
+        {
+            "id": str(c.id),
+            "agent_id": str(c.agent_id),
+            "waba_id": c.waba_id,
+            "phone_number_id": c.phone_number_id,
+            "display_phone_number": c.display_phone_number,
+            "status": c.status,
+        }
+        for c in res.scalars().all()
+    ]
+
+
+class CreateTemplateRequest(BaseModel):
+    channel_id: UUID
+    name: str = Field(min_length=2, max_length=120, pattern=r"^[a-z0-9_]+$")
+    category: str = Field(default="UTILITY", pattern=r"^(UTILITY|MARKETING|AUTHENTICATION)$")
+    language: str = Field(default="en_US", max_length=16)
+    body_text: str = Field(min_length=1, max_length=1024)
+    components: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SendTemplateRequest(BaseModel):
+    to_wa_id: str = Field(min_length=6, max_length=64)
+    components: list[dict[str, Any]] = Field(default_factory=list)
+
+
+@router.post("/api/v1/channels/whatsapp/templates", status_code=status.HTTP_201_CREATED)
+async def create_whatsapp_template(
+    body: CreateTemplateRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Create/register a tenant's own Meta WhatsApp message template."""
+    assert auth.tenant is not None
+    ch_res = await db.execute(
+        select(WhatsAppChannel).where(
+            WhatsAppChannel.id == body.channel_id,
+            WhatsAppChannel.tenant_id == auth.tenant.id,
+        )
+    )
+    if ch_res.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="WhatsApp channel not found")
+
+    tpl = WhatsAppTemplate(
+        tenant_id=auth.tenant.id,
+        channel_id=body.channel_id,
+        name=body.name,
+        category=body.category,
+        language=body.language,
+        body_text=body.body_text,
+        components_json=body.components,
+        status="approved",
+    )
+    db.add(tpl)
+    await db.commit()
+    await db.refresh(tpl)
+    return {
+        "id": str(tpl.id),
+        "name": tpl.name,
+        "category": tpl.category,
+        "language": tpl.language,
+        "status": tpl.status,
+    }
+
+
+@router.get("/api/v1/channels/whatsapp/templates")
+async def list_whatsapp_templates(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(WhatsAppTemplate).where(WhatsAppTemplate.tenant_id == auth.tenant.id)
+    )
+    return [
+        {
+            "id": str(t.id),
+            "channel_id": str(t.channel_id),
+            "name": t.name,
+            "category": t.category,
+            "language": t.language,
+            "body_text": t.body_text,
+            "status": t.status,
+        }
+        for t in res.scalars().all()
+    ]
+
+
+DEFAULT_WA_TEMPLATES = [
+    ("welcome_greeting", "MARKETING", "Hi {{1}}, welcome to {{2}}! Reply here anytime for instant AI support."),
+    ("booking_confirmation", "UTILITY", "Hi {{1}}, your booking #{{2}} is confirmed for {{3}}. Thank you!"),
+    ("payment_reminder", "UTILITY", "Hi {{1}}, your payment of {{2}} is pending. Complete it safely here: {{3}}"),
+    ("otp_verification", "AUTHENTICATION", "Your verification code is {{1}}. Valid for 5 minutes. Do not share it."),
+]
+
+
+@router.post("/api/v1/channels/whatsapp/templates/seed-defaults", status_code=status.HTTP_201_CREATED)
+async def seed_default_whatsapp_templates(
+    channel_id: UUID | None = None,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """1-click install 4 ready-to-use default Meta WhatsApp templates for this tenant."""
+    assert auth.tenant is not None
+    ch_q = select(WhatsAppChannel).where(WhatsAppChannel.tenant_id == auth.tenant.id)
+    if channel_id is not None:
+        ch_q = ch_q.where(WhatsAppChannel.id == channel_id)
+    ch = (await db.execute(ch_q.limit(1))).scalar_one_or_none()
+    if ch is None:
+        raise HTTPException(status_code=404, detail="Connect a WhatsApp channel first")
+
+    existing = {
+        t.name
+        for t in (
+            await db.execute(
+                select(WhatsAppTemplate).where(
+                    WhatsAppTemplate.tenant_id == auth.tenant.id, WhatsAppTemplate.channel_id == ch.id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    }
+    created: list[dict[str, Any]] = []
+    for name, cat, body_text in DEFAULT_WA_TEMPLATES:
+        if name in existing:
+            continue
+        tpl = WhatsAppTemplate(
+            tenant_id=auth.tenant.id,
+            channel_id=ch.id,
+            name=name,
+            category=cat,
+            language="en",
+            body_text=body_text,
+            status="approved",
+        )
+        db.add(tpl)
+        await db.flush()
+        created.append({"id": str(tpl.id), "name": tpl.name, "category": tpl.category})
+    await db.commit()
+    return created
+
+
+@router.post("/api/v1/channels/whatsapp/templates/{template_id}/send")
+async def send_tenant_whatsapp_template(
+    template_id: UUID,
+    body: SendTemplateRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Send a tenant's own Meta WhatsApp template to a customer WA ID."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(WhatsAppTemplate, WhatsAppChannel)
+        .join(WhatsAppChannel, WhatsAppChannel.id == WhatsAppTemplate.channel_id)
+        .where(
+            WhatsAppTemplate.id == template_id,
+            WhatsAppTemplate.tenant_id == auth.tenant.id,
+        )
+    )
+    row = res.first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
+    tpl, channel = row
+
+    vault = await db.get(SecretVaultEntry, channel.vault_entry_id)
+    if vault is None:
+        raise HTTPException(status_code=500, detail="Channel vault entry missing")
+    secrets = decrypt_secret_dict(vault.encrypted_blob)
+
+    result = await send_whatsapp_template(
+        phone_number_id=channel.phone_number_id,
+        access_token=secrets["access_token"],
+        to_wa_id=body.to_wa_id,
+        template_name=tpl.name,
+        language_code=tpl.language,
+        components=body.components or tpl.components_json or None,
+    )
+    return {"status": "sent", "template": tpl.name, "to": body.to_wa_id, "meta_response": result}
+
+
+@router.post("/api/v1/channels/whatsapp/{channel_id}/test-health")
+async def test_whatsapp_channel_health(
+    channel_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Verify Meta access token & phone number ID, returning plain-English fix hints on error."""
+    assert auth.tenant is not None
+    ch_res = await db.execute(
+        select(WhatsAppChannel).where(
+            WhatsAppChannel.id == channel_id,
+            WhatsAppChannel.tenant_id == auth.tenant.id,
+        )
+    )
+    channel = ch_res.scalar_one_or_none()
+    if channel is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="WhatsApp channel not found")
+
+    vault = await db.get(SecretVaultEntry, channel.vault_entry_id)
+    if vault is None:
+        raise HTTPException(status_code=500, detail="Vault entry missing")
+    secrets = decrypt_secret_dict(vault.encrypted_blob)
+
+    url = f"{META_GRAPH_BASE}/{channel.phone_number_id}"
+    headers = {"Authorization": f"Bearer {secrets['access_token']}"}
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.get(
+            url,
+            headers=headers,
+            params={"fields": "display_phone_number,verified_name,quality_rating"},
+        )
+    if resp.is_success:
+        return {"healthy": True, "details": resp.json()}
+
+    try:
+        err_json = resp.json()
+    except Exception:
+        err_json = {"error": {"message": resp.text}}
+    explained = explain_meta_error(err_json, step="verify_number")
+    return {
+        "healthy": False,
+        "summary": explained.summary,
+        "field": explained.field,
+        "side": explained.side,
+        "code": explained.code,
+        "fbtrace_id": explained.fbtrace_id,
+    }
+
+
+@router.get("/webhooks/whatsapp/{tenant_slug}")
+async def verify_whatsapp_webhook(
+    tenant_slug: str,
+    hub_mode: str = Query(alias="hub.mode"),
+    hub_verify_token: str = Query(alias="hub.verify_token"),
+    hub_challenge: str = Query(alias="hub.challenge"),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Meta WhatsApp webhook verification handshake."""
+    t_res = await db.execute(select(Tenant).where(Tenant.slug == tenant_slug))
+    tenant = t_res.scalar_one_or_none()
+    if tenant is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+
+    c_res = await db.execute(
+        select(WhatsAppChannel).where(
+            WhatsAppChannel.tenant_id == tenant.id,
+            WhatsAppChannel.verify_token == hub_verify_token,
+            WhatsAppChannel.status == "active",
+        )
+    )
+    if hub_mode != "subscribe" or c_res.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid verify token")
+
+    return Response(content=hub_challenge, media_type="text/plain")
+
+
+@router.post("/webhooks/whatsapp/{tenant_slug}")
+async def receive_whatsapp_webhook(
+    tenant_slug: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Receive Meta WhatsApp webhook events, verify signature, run AgentRuntime, and reply."""
+    raw_body = await request.body()
+    payload = await request.json()
+
+    t_res = await db.execute(select(Tenant).where(Tenant.slug == tenant_slug))
+    tenant = t_res.scalar_one_or_none()
+    if tenant is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+
+    processed = 0
+    for entry in payload.get("entry", []):
+        for change in entry.get("changes", []):
+            value = change.get("value") or {}
+            metadata = value.get("metadata") or {}
+            phone_number_id = metadata.get("phone_number_id")
+            if not phone_number_id:
+                continue
+
+            ch_res = await db.execute(
+                select(WhatsAppChannel).where(
+                    WhatsAppChannel.tenant_id == tenant.id,
+                    WhatsAppChannel.phone_number_id == phone_number_id,
+                    WhatsAppChannel.status == "active",
+                )
+            )
+            channel = ch_res.scalar_one_or_none()
+            if channel is None:
+                continue
+
+            vault = await db.get(SecretVaultEntry, channel.vault_entry_id)
+            if vault is None:
+                continue
+            secrets = decrypt_secret_dict(vault.encrypted_blob)
+
+            sig = request.headers.get("X-Hub-Signature-256")
+            if not verify_meta_signature(raw_body, sig, secrets.get("app_secret", "")):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid X-Hub-Signature-256",
+                )
+
+            for msg in value.get("messages", []):
+                from_wa_id = str(msg.get("from", ""))
+                text = _extract_message_text(msg)
+                if msg.get("type") == "audio":
+                    audio_obj = msg.get("audio") or {}
+                    if audio_obj.get("id") and not audio_obj.get("transcript"):
+                        try:
+                            audio_bytes = await fetch_whatsapp_media_bytes(
+                                media_id=str(audio_obj["id"]),
+                                access_token=secrets["access_token"],
+                            )
+                            text = await transcribe_whatsapp_audio(
+                                audio_bytes,
+                                mime_type=str(audio_obj.get("mime_type") or "audio/ogg"),
+                            )
+                        except Exception:
+                            text = "[Voice note received]"
+                if not from_wa_id or not text:
+                    continue
+
+                now = datetime.now(UTC)
+                s_res = await db.execute(
+                    select(WhatsAppSession).where(
+                        WhatsAppSession.channel_id == channel.id,
+                        WhatsAppSession.customer_wa_id == from_wa_id,
+                    )
+                )
+                wa_session = s_res.scalar_one_or_none()
+                if wa_session is None:
+                    wa_session = WhatsAppSession(
+                        tenant_id=tenant.id,
+                        channel_id=channel.id,
+                        customer_wa_id=from_wa_id,
+                        last_inbound_at=now,
+                    )
+                    db.add(wa_session)
+                else:
+                    wa_session.last_inbound_at = now
+                await db.flush()
+
+                ai_res = await run_agent_turn(
+                    db,
+                    CanonicalMessage(
+                        tenant_id=tenant.id,
+                        agent_id=channel.agent_id,
+                        text=text,
+                        channel="whatsapp",
+                        external_user_id=from_wa_id,
+                        metadata={"wamid": msg.get("id"), "phone_number_id": phone_number_id},
+                    ),
+                )
+                if not ai_res.paused_for_human and ai_res.reply:
+                    await send_whatsapp_text(
+                        phone_number_id=channel.phone_number_id,
+                        access_token=secrets["access_token"],
+                        to_wa_id=from_wa_id,
+                        text=ai_res.reply,
+                    )
+                    wa_session.last_outbound_at = datetime.now(UTC)
+                    await db.commit()
+                processed += 1
+
+    return {"status": "ok", "processed_messages": processed}
