@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { API_BASE, apiRequest } from './api';
 
 interface ConvItem {
@@ -64,12 +64,18 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
     if (selectedConvId) void loadMessages(selectedConvId);
   }, [selectedConvId]);
 
+  const lastSeqRef = useRef(0);
+
   useEffect(() => {
-    const wsUrl = API_BASE.replace(/^http/, 'ws') + `/ws/inbox?token=${encodeURIComponent(token)}`;
+    const afterSeqParam = lastSeqRef.current > 0 ? `&after_seq=${lastSeqRef.current}` : '';
+    const wsUrl = API_BASE.replace(/^http/, 'ws') + `/ws/inbox?token=${encodeURIComponent(token)}${afterSeqParam}`;
     const ws = new WebSocket(wsUrl);
     ws.onmessage = (ev) => {
       try {
         const data = JSON.parse(ev.data);
+        if (typeof data.seq === 'number' && data.seq > lastSeqRef.current) {
+          lastSeqRef.current = data.seq;
+        }
         if (data.event === 'new_message') {
           void loadConversations();
           if (data.conversation_id === selectedConvId) {

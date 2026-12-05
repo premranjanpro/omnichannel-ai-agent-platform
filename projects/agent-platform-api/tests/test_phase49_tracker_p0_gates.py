@@ -185,3 +185,46 @@ async def test_tracker_2_5_durable_postgres_style_idempotency_and_conflict(db_se
     assert r3.status == "idempotency_conflict"
     assert r3.http_status == 409
     assert calls["n"] == 1
+
+    # Stale RUNNING record (>120s) transitions to UNKNOWN and returns 409 without blind re-execution
+    from datetime import datetime, timedelta, UTC
+    import hashlib
+    import json
+    from app.database.models import ToolIdempotencyRecord
+
+    stale_args = {"pickup": "Mall"}
+    stale_hash = hashlib.sha256(json.dumps(stale_args, sort_keys=True, default=str).encode()).hexdigest()
+    stale_key = f"{tenant.id}:{tool.id}:req-stale"
+    stale_rec = ToolIdempotencyRecord(
+        tenant_id=tenant.id,
+        tool_id=tool.id,
+        idempotency_key=stale_key,
+        request_hash=stale_hash,
+        status="RUNNING",
+        created_at=datetime.now(UTC) - timedelta(seconds=300),
+        updated_at=datetime.now(UTC) - timedelta(seconds=300),
+    )
+    db_session.add(stale_rec)
+    await db_session.commit()
+
+    r4 = await execute_api_tool(
+        db_session,
+        tenant_id=tenant.id,
+        tool=tool,
+        connection=conn,
+        arguments=stale_args,
+        idempotency_key="req-stale",
+        transport=transport,
+    )
+    assert r4.status == "unknown_timeout"
+    assert r4.http_status == 409
+    assert calls["n"] == 1
+
+
+@pytest.mark.asyncio
+async def test_health_ready_endpoint(client) -> None:
+    res = await client.get("/health/ready")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "ready"
+    assert body["database"] == "ok"

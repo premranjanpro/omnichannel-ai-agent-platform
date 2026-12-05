@@ -196,10 +196,10 @@ the shared worker pool.
 -   [x] Reject reuse of the same key with a different request hash.
 -   [x] Define states such as `PENDING`, `RUNNING`, `SUCCEEDED`,
     `FAILED`, and `UNKNOWN`.
--   [ ] Handle worker crashes and stale `RUNNING` records safely.
--   [ ] Do not blindly retry a mutation when the remote API may have
+-   [x] Handle worker crashes and stale `RUNNING` records safely.
+-   [x] Do not blindly retry a mutation when the remote API may have
     completed it but the response was lost.
--   [ ] Support remote idempotency headers when the external API
+-   [x] Support remote idempotency headers when the external API
     provides them.
 
 **Acceptance tests** - \[x\] Two simultaneous requests with the same key
@@ -574,7 +574,7 @@ tool/channel/provider events.
     breakers, and response-size limits.
 -   [ ] Remove broad silent exception handling; log structured errors
     and expose safe operational signals.
--   [ ] Add health endpoints for liveness, readiness, dependencies, and
+-   [-] Add health endpoints for liveness, readiness, dependencies, and
     worker status.
 -   [x] Ensure API process startup does not start duplicate schedulers
     in every replica.

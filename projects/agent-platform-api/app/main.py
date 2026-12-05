@@ -5,10 +5,11 @@ import json
 import time
 from uuid import UUID
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.admin.router import router as admin_router
 from app.agents.router import router as agents_router
@@ -305,6 +306,36 @@ def create_app() -> FastAPI:
             "service": "agent-platform-api",
             "env": settings.app_env,
         }
+
+    @app.get("/health/ready", tags=["system"])
+    async def health_ready(db: AsyncSession = Depends(get_db)) -> JSONResponse:
+        from app.core.redis_client import get_async_redis
+
+        db_ok = False
+        redis_status = "unconfigured"
+        try:
+            await db.execute(text("SELECT 1"))
+            db_ok = True
+        except Exception:
+            db_ok = False
+
+        ar = get_async_redis()
+        if ar is not None:
+            try:
+                await ar.ping()
+                redis_status = "ok"
+            except Exception:
+                redis_status = "error"
+
+        ready = db_ok and redis_status in {"ok", "unconfigured"}
+        return JSONResponse(
+            status_code=200 if ready else 503,
+            content={
+                "status": "ready" if ready else "degraded",
+                "database": "ok" if db_ok else "error",
+                "redis": redis_status,
+            },
+        )
 
     @app.get("/api/v1/info", tags=["system"])
     def platform_info() -> dict[str, str]:

@@ -363,6 +363,19 @@ async def execute_api_tool(
                         latency_ms=0,
                     )
                 if existing_idem.status == "RUNNING":
+                    ref_ts = existing_idem.updated_at or existing_idem.created_at
+                    if ref_ts is not None:
+                        if ref_ts.tzinfo is None:
+                            ref_ts = ref_ts.replace(tzinfo=UTC)
+                        if (datetime.now(UTC) - ref_ts).total_seconds() > 120:
+                            existing_idem.status = "UNKNOWN"
+                            await db.commit()
+                            return ToolRunResult(
+                                status="unknown_timeout",
+                                http_status=409,
+                                data={"error": "Previous execution timed out or crashed (status=UNKNOWN); verify external state or use a new Idempotency-Key"},
+                                latency_ms=0,
+                            )
                     return ToolRunResult(
                         status="in_progress",
                         http_status=409,
@@ -445,6 +458,9 @@ async def execute_api_tool(
             break
         except httpx.RequestError as exc:
             last_exc = exc
+            if is_mutating:
+                # Never blindly retry a mutating call when the response may have been lost after execution
+                break
             if attempt < max_attempts - 1:
                 await asyncio.sleep(0.2 * (attempt + 1))
                 continue

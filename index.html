@@ -124,7 +124,7 @@
           <span class="pill">Durable Checkpoints &amp; Run Replay</span>
           <span class="pill">WhatsApp · Voice · Web Chat</span>
           <span class="pill">Strict PostgreSQL RLS</span>
-          <span class="pill">70 Passed + Live RLS Verified</span>
+          <span class="pill">71 Passed + Live RLS Verified</span>
         </div>
       </section>
 
@@ -162,7 +162,7 @@
         <ul>
           <li><strong>WhatsApp Cloud API</strong>: <code>X-Hub-Signature-256</code> verification, Redis-backed <code>wamid</code> deduplication, audio voice-note STT, and Meta templates.</li>
           <li><strong>Voice / LiveKit</strong>: Fail-closed <code>X-Voice-Secret</code> auth, <code>X-Voice-Timestamp</code> (±300s) freshness, <code>X-Voice-Event-Id</code> replay deduplication, and dynamic per-tenant <code>stt_provider</code>, <code>tts_provider</code>, and <code>voice_id</code>.</li>
-          <li><strong>Realtime Inbox &amp; Scheduler</strong>: Monotonic <code>seq</code> ordering, Redis-backed tenant event history (<code>agentos:rt:hist:{tenant_id}</code>), <code>after_seq</code> missed-event recovery, and Redis scheduler leader lock (<code>agentos:scheduler:leader</code>).</li>
+          <li><strong>Realtime Inbox &amp; Health Probes</strong>: Monotonic <code>seq</code> ordering, Redis-backed tenant event history (<code>agentos:rt:hist:{tenant_id}</code>), <code>after_seq</code> missed-event reconnect in <code>LiveInbox.tsx</code>, Redis scheduler leader lock (<code>agentos:scheduler:leader</code>), and <code>/health/ready</code> DB + Redis readiness probe.</li>
           <li><strong>RAG &amp; Operations</strong>: PDF/DOCX/TXT/MD/CSV/JSON + SSRF-safe website URL ingestion, Incident Center deduplication, Cost Ledger, and GDPR tenant export/deletion.</li>
         </ul>
       </section>
@@ -211,7 +211,6 @@
         <ol>
           <li><strong>MCP STDIO Isolation</strong>: STDIO transport is disabled by default; per-request containerized STDIO sandboxing is still pending (use Streamable HTTP for production).</li>
           <li><strong>Planner vs Live Chat</strong>: <code>create_and_run_orchestration</code> runs via <code>/api/v1/orchestration/plan-and-run</code>; live chat (<code>run_agent_turn</code>) still uses the single-turn tool loop + specialist delegation.</li>
-          <li><strong>3 UI Controls Pending</strong>: <code>RagPanel.tsx</code> (URL ingest input), <code>SettingsPanel.tsx</code> (GDPR export/delete buttons), and <code>LiveInbox.tsx</code> (<code>after_seq</code> WS reconnect param).</li>
           <li><strong>App DB Role &amp; Deployment Gates</strong>: Local Docker uses default <code>postgres</code> role; production deployment requires a non-superuser app DB role, TLS reverse proxy, managed backups, and CI/CD release gates.</li>
           <li><strong>LiveKit Media Daemon</strong>: Always-on LiveKit audio streaming worker container is not yet in <code>docker-compose.yml</code>.</li>
         </ol>

@@ -94,7 +94,8 @@ A multi-tenant **Enterprise AI Agent Execution Platform** where businesses conne
 - **PostgreSQL Strict RLS**: Default-deny Row-Level Security policies (`0022_strict_postgres_rls.py`) with transaction-local `set_tenant_rls_context` across API, WhatsApp, Voice, Public Chat, and background scheduler paths.
 - **Production Config & Vault Key Rotation**: Startup validation (`validate_production_settings`) rejects missing/placeholder secrets or `dev_otp_bypass=True` in production; `SecretVaultEntry` uses `v1:` key versioning with `previous_encryption_key` rotation fallback.
 - **Fail-Closed Omnichannel Auth**: Voice webhooks enforce `X-Voice-Secret` (auto-generated per channel), `X-Voice-Timestamp` (±300s), and `X-Voice-Event-Id` replay deduplication; WhatsApp enforces `X-Hub-Signature-256` and `wamid` deduplication.
-- **Durable Tool Idempotency & Distributed Coordination**: PostgreSQL `ToolIdempotencyRecord` prevents duplicate mutations across restarts; Redis backs realtime event history (`agentos:rt:hist:{tenant_id}`) and scheduler leader election (`agentos:scheduler:leader`).
+- **Durable Tool Idempotency & Distributed Coordination**: PostgreSQL `ToolIdempotencyRecord` prevents duplicate mutations across restarts (with stale `RUNNING` timeout recovery to `UNKNOWN` and no blind retries on mutating transport errors); Redis backs realtime event history (`agentos:rt:hist:{tenant_id}`) and scheduler leader election (`agentos:scheduler:leader`).
+- **Health & Readiness Probes**: `GET /health` (liveness) and `GET /health/ready` (PostgreSQL + Redis readiness check).
 - **SSRF Protection**: Blocks private/loopback/link-local IPs, `localhost`, `.internal`, and `169.254.169.254` with DNS rebinding checks and `follow_redirects=False`.
 - **Deduplicated Incident Center & Cost Ledger**: LLM `429`/`401`/`403` errors, MCP circuit-breaker opens, agent/worker failures, and RAG errors are deduplicated on the Dashboard; Cost Ledger tracks Fast vs Deep model tier routing.
 - **GDPR Compliance**: `GET /api/v1/tenants/me/export` (no secrets exposed) and `DELETE /api/v1/tenants/me/data?confirm=DELETE`.
@@ -131,7 +132,7 @@ cd projects/agent-platform-api
 ..\..\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Latest verified test suite result: **`70 passed, 1 skipped`** (unit/API integration suite across Swagger/OpenAPI, MCP Hub, Orchestration Planner & Replay, Workflows, WhatsApp/Voice/Realtime, RAG, Incidents, Heartbeats, and P0 security gates), plus **`1 passed`** for live PostgreSQL RLS isolation (`tests/test_phase48_postgres_rls_live.py` with `POSTGRES_TEST_URL` inside Docker).
+Latest verified test suite result: **`71 passed, 1 skipped`** (unit/API integration suite across Swagger/OpenAPI, MCP Hub, Orchestration Planner & Replay, Workflows, WhatsApp/Voice/Realtime, RAG, Incidents, Heartbeats, P0 security gates, and readiness probe), plus **`1 passed`** for live PostgreSQL RLS isolation (`tests/test_phase48_postgres_rls_live.py` with `POSTGRES_TEST_URL` inside Docker).
 
 ---
 
