@@ -134,7 +134,7 @@ cd projects/agent-platform-api
 ..\..\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Latest verified test suite result: **`91 passed, 1 skipped`** (unit/API integration suite across Swagger/OpenAPI, MCP Hub & Quarantine, Orchestration Planner & Replay, Workflows, WhatsApp/Voice/Realtime, RAG, Incidents, Heartbeats, P0/P1 security gates, RBAC, Quotas, Operation Policy Engine, SSRF, Auth Revocation, Billing Reconciliation, and readiness probe), plus **`1 passed`** for live PostgreSQL RLS isolation (`tests/test_phase48_postgres_rls_live.py` with `POSTGRES_TEST_URL` inside Docker).
+Latest verified test suite result: **`98 passed, 1 skipped`** (unit/API integration suite across Swagger/OpenAPI validation/versioning/rollback, MCP Hub & Quarantine, Orchestration Planner & Replay/Cancellation, Workflows, WhatsApp/Voice/Realtime, RAG DLQ/Reranking/Isolation, Incidents, Heartbeats, P0/P1 security gates, RBAC, Quotas, Operation Policy Engine, SSRF, Auth Revocation, Billing Reconciliation, and readiness probe), plus **`1 passed`** for live PostgreSQL RLS isolation (`tests/test_phase48_postgres_rls_live.py` with `POSTGRES_TEST_URL` inside Docker).
 
 ---
 

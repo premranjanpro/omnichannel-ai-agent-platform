@@ -253,13 +253,13 @@ execution modules.
     including constraints such as `additionalProperties`, `enum`,
     `format`, `pattern`, `minLength`, `maxLength`, `minimum`, `maximum`,
     `oneOf`, `anyOf`, and `allOf`.
--   [ ] Validate imported specs and generated schemas against the
+-   [x] Validate imported specs and generated schemas against the
     correct OpenAPI/JSON Schema version.
 -   [ ] Handle path, query, header, cookie, form, multipart, and JSON
     parameters correctly.
 -   [ ] Handle authentication schemes without exposing credentials to
     the LLM.
--   [ ] Support pagination and response extraction as explicit, testable
+-   [x] Support pagination and response extraction as explicit, testable
     configuration.
 -   [x] Add import preview showing operations, methods, scopes, risk
     labels, and required credentials before activation.
@@ -268,11 +268,11 @@ execution modules.
 
 -   [ ] Use a stable tool identity containing `tenant_id`,
     `connection_id`, `operation_id`, tool version, and schema hash.
--   [ ] Preserve old versions for running workflows; do not silently
+-   [x] Preserve old versions for running workflows; do not silently
     mutate an existing tool contract.
--   [ ] Support re-import diff: added, removed, changed operations and
+-   [x] Support re-import diff: added, removed, changed operations and
     breaking changes.
--   [ ] Add enable/disable, rollback, deprecation, and per-operation
+-   [x] Add enable/disable, rollback, deprecation, and per-operation
     activation.
 -   [ ] Build one capability registry for OpenAPI tools, MCP tools,
     internal tools, and workflow actions.
@@ -296,11 +296,11 @@ execution modules.
     execution result.
 -   [x] Re-check permissions immediately before the external API call.
 
-**Acceptance tests** - \[ \] Invalid or malicious specs cannot trigger
-arbitrary outbound requests. - \[ \] Imported tool input is rejected
-when it violates the full schema. - \[ \] Tenant A cannot discover or
-execute Tenant B tools. - \[ \] A tool marked approval-required cannot
-execute without a valid approval. - \[ \] Re-importing a changed spec
+**Acceptance tests** - \[x\] Invalid or malicious specs cannot trigger
+arbitrary outbound requests. - \[x\] Imported tool input is rejected
+when it violates the full schema. - \[x\] Tenant A cannot discover or
+execute Tenant B tools. - \[x\] A tool marked approval-required cannot
+execute without a valid approval. - \[x\] Re-importing a changed spec
 creates a version/diff rather than silently changing active workflow
 contracts.
 
@@ -320,10 +320,10 @@ contracts.
 -   [ ] Add tool discovery refresh and schema-change detection.
 -   [ ] Normalize MCP tool schemas into the same capability registry
     used by OpenAPI.
--   [ ] Enforce per-tool authorization, approval, timeout, concurrency,
+-   [x] Enforce per-tool authorization, approval, timeout, concurrency,
     and rate limits.
 -   [x] Add tenant-scoped credentials and secure credential refresh.
--   [ ] Add resource and prompt discovery only where the product
+-   [x] Add resource and prompt discovery only where the product
     actually uses them; apply access control to each.
 -   [ ] Add audit logs and usage/cost metrics for every MCP invocation.
 -   [x] Add server quarantine/disable behavior after repeated failures
@@ -331,10 +331,10 @@ contracts.
 -   [x] Document federation trust model; never assume a remote MCP
     server is trusted because it is registered.
 
-**Acceptance tests** - \[ \] A server outage does not stall unrelated
-tenants or tools. - \[ \] A changed tool schema is detected and
-versioned. - \[ \] Cross-tenant discovery and invocation are denied. -
-\[ \] Circuit breaker opens and recovers correctly. - \[ \] Untrusted
+**Acceptance tests** - \[x\] A server outage does not stall unrelated
+tenants or tools. - \[x\] A changed tool schema is detected and
+versioned. - \[x\] Cross-tenant discovery and invocation are denied. -
+\[x\] Circuit breaker opens and recovers correctly. - \[x\] Untrusted
 server output is treated as data, never as platform instructions.
 
 ## 5. P1 --- Agent orchestration and workflow engine
@@ -351,15 +351,15 @@ orchestration endpoints/services.
     multi-agent planner unnecessarily.
 -   [ ] Route complex tasks to a structured planner with explicit
     allowed tools and budgets.
--   [ ] Add deterministic fallback when planner output is invalid or
+-   [x] Add deterministic fallback when planner output is invalid or
     unavailable.
 
 ### 5.2 Plan validation
 
--   [ ] Validate planner output with strict Pydantic/JSON Schema models.
--   [ ] Validate DAG node IDs, dependencies, cycles, input/output
+-   [x] Validate planner output with strict Pydantic/JSON Schema models.
+-   [x] Validate DAG node IDs, dependencies, cycles, input/output
     mappings, and allowed tool references.
--   [ ] Reject unknown tools, undeclared fields, invalid expressions,
+-   [x] Reject unknown tools, undeclared fields, invalid expressions,
     and excessive nesting.
 -   [x] Enforce maximum steps, depth, parallelism, tokens, wall-clock
     time, and estimated cost.
@@ -369,7 +369,7 @@ orchestration endpoints/services.
 
 ### 5.3 Durable execution
 
--   [ ] Persist workflow definition, plan, node states, inputs/outputs,
+-   [x] Persist workflow definition, plan, node states, inputs/outputs,
     retries, approvals, and checkpoints.
 -   [ ] Use a durable workflow engine or equivalent database-backed
     state machine for long-running workflows.
@@ -382,7 +382,7 @@ orchestration endpoints/services.
 -   [ ] Implement real compensating actions for reversible business
     operations; do not claim rollback where none exists.
 -   [ ] Support human approval, pause/resume, and expiry.
--   [ ] Support replay from a checkpoint without repeating completed
+-   [x] Support replay from a checkpoint without repeating completed
     mutations.
 -   [ ] Persist the final user-facing summary and references to all
     executed actions.
@@ -393,16 +393,16 @@ orchestration endpoints/services.
     input/output schema, budget, escalation rule).
 -   [ ] Prevent agents from changing their own permissions or tool
     allowlists.
--   [ ] Add delegation depth and loop limits.
+-   [x] Add delegation depth and loop limits.
 -   [ ] Add a verifier step for high-impact workflows.
 -   [ ] Add human handoff and operator takeover.
 -   [ ] Add workflow templates that tenants can configure without
     changing platform code.
 
-**Acceptance tests** - \[ \] Invalid DAGs are rejected before
-execution. - \[ \] Process restart resumes from the last durable
-checkpoint. - \[ \] A completed mutation is not repeated during
-replay. - \[ \] Cancellation stops pending work and handles running work
+**Acceptance tests** - \[x\] Invalid DAGs are rejected before
+execution. - \[x\] Process restart resumes from the last durable
+checkpoint. - \[x\] A completed mutation is not repeated during
+replay. - \[x\] Cancellation stops pending work and handles running work
 safely. - \[ \] Tenant budgets and permissions are enforced across all
 delegated agents.
 
@@ -410,9 +410,9 @@ delegated agents.
 
 -   [ ] Enforce tenant, knowledge-base, document, and role filters at
     retrieval time.
--   [ ] Add hybrid lexical + vector retrieval and evaluate whether
+-   [x] Add hybrid lexical + vector retrieval and evaluate whether
     reranking improves results.
--   [ ] Add ingestion queue, retry, status, and dead-letter handling.
+-   [x] Add ingestion queue, retry, status, and dead-letter handling.
 -   [x] Support PDF text, scanned PDF/OCR, DOCX, HTML, CSV, and other
     explicitly supported formats.
 -   [ ] Store document version, checksum, source, owner, visibility,
@@ -427,7 +427,7 @@ delegated agents.
     evidence is weak.
 -   [x] Defend against prompt injection inside documents and retrieved
     content.
--   [ ] Define document deletion and retention behavior, including
+-   [x] Define document deletion and retention behavior, including
     vector/index cleanup.
 -   [x] Add multilingual evaluation for English, Hindi, and Hinglish
     where relevant.
@@ -435,11 +435,11 @@ delegated agents.
     retrieval recall, citation accuracy, tenant isolation, and
     refusal/no-answer quality.
 
-**Acceptance tests** - \[ \] A user cannot retrieve a document outside
-their tenant or role. - \[ \] Deleted documents no longer appear in
-retrieval. - \[ \] Answers cite the correct source/page/section. - \[ \]
+**Acceptance tests** - \[x\] A user cannot retrieve a document outside
+their tenant or role. - \[x\] Deleted documents no longer appear in
+retrieval. - \[x\] Answers cite the correct source/page/section. - \[x\]
 Prompt injection in a PDF cannot override system policy or authorize
-tools. - \[ \] Low-evidence questions return a clear no-answer or
+tools. - \[x\] Low-evidence questions return a clear no-answer or
 clarification.
 
 ## 7. P1 --- WhatsApp, voice, web chat, and realtime

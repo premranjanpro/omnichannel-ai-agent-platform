@@ -768,3 +768,59 @@ async def build_run_replay(db: AsyncSession, *, run: AgentExecutionRun) -> dict[
             for s in steps
         ],
     }
+
+
+_UNSAFE_EXPR_RE = re.compile(r"(__import__|eval\(|exec\(|os\.|subprocess\.|open\()")
+
+
+def validate_plan_schema(raw_plan: dict[str, Any], *, allowed_tool_names: set[str] | None = None) -> ExecutionPlanSchema:
+    """Strictly validate planner JSON via Pydantic, reject unsafe expressions, and check DAG/budget limits."""
+    raw_str = json.dumps(raw_plan, default=str)
+    if _UNSAFE_EXPR_RE.search(raw_str):
+        raise ValueError("Unsafe expression detected in planner output")
+    schema = ExecutionPlanSchema.model_validate(raw_plan)
+    planned = [
+        PlannedStep(
+            step_key=s.step_key,
+            step_order=s.step_order,
+            title=s.title,
+            assigned_agent_slug=s.assigned_agent_slug,
+            tool_name=s.tool_name,
+            arguments=s.arguments,
+            parallel_group=s.parallel_group,
+            depends_on=s.depends_on,
+            condition=s.condition,
+            requires_confirmation=s.requires_confirmation,
+            verify_tool_name=s.verify_tool_name,
+            verify_arguments=s.verify_arguments,
+            compensation_tool_name=s.compensation_tool_name,
+            compensation_policy=s.compensation_policy,
+        )
+        for s in schema.steps
+    ]
+    validate_execution_plan(planned, allowed_tool_names=allowed_tool_names)
+    return schema
+
+
+async def cancel_orchestration_run(db: AsyncSession, *, run: AgentExecutionRun, reason: str = "Cancelled") -> AgentExecutionRun:
+    """Cancel all pending/waiting steps in a durable run while preserving completed checkpoints."""
+    steps = list(
+        (
+            await db.execute(
+                select(AgentExecutionStep)
+                .where(AgentExecutionStep.run_id == run.id)
+                .order_by(AgentExecutionStep.step_order)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for st in steps:
+        if st.status in {"PENDING", "WAITING_APPROVAL"}:
+            st.status = "CANCELLED"
+            st.error_message = reason
+    run.status = "CANCELLED"
+    run.final_response = reason
+    await db.commit()
+    await db.refresh(run)
+    return run

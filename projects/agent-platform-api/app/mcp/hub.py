@@ -196,8 +196,12 @@ async def invoke_mcp_with_governance(
     target_name: str,
     arguments: dict[str, Any] | None = None,
     confirmed: bool = False,
+    caller_role: str | None = None,
+    caller_tenant_id: Any = None,
 ) -> dict[str, Any]:
     """Execute an MCP tool, resource read, or prompt render with circuit breaker, policy gate, and observability."""
+    if caller_tenant_id is not None and conn.tenant_id is not None and str(caller_tenant_id) != str(conn.tenant_id):
+        return {"is_error": True, "error": "Cross-tenant MCP invocation denied."}
     if conn.status == "quarantined" or conn.health_status == "quarantined":
         return {
             "is_error": True,
@@ -216,6 +220,12 @@ async def invoke_mcp_with_governance(
     policy = (conn.tool_policies_json or {}).get(policy_key) or (conn.tool_policies_json or {}).get(target_name) or {}
     if policy.get("enabled") is False or policy.get("permission") == "restricted":
         return {"is_error": True, "error": f"MCP {kind} '{target_name}' is restricted by policy."}
+    allowed_roles = policy.get("allowed_roles")
+    if allowed_roles and caller_role and caller_role.lower() not in {str(r).lower() for r in allowed_roles}:
+        return {"is_error": True, "error": f"Role '{caller_role}' is not permitted to access MCP {kind} '{target_name}'."}
+    tool_rpm = int(policy.get("rate_limit_rpm") or 60)
+    if not _mcp_tenant_limiter.allow_with_limit(f"mcp_tool:{conn.id}:{policy_key}", tool_rpm):
+        return {"is_error": True, "error": f"MCP {kind} '{target_name}' rate limit exceeded ({tool_rpm}/min)."}
     if kind == "tool" and policy.get("requires_confirmation") and not confirmed:
         return {
             "confirmation_required": True,

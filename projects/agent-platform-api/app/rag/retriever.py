@@ -221,3 +221,18 @@ async def hybrid_search(
 
     candidates.sort(key=lambda c: c.hybrid_score, reverse=True)
     return candidates[:top_k]
+
+
+def rerank_chunks(query: str, chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:
+    """Deterministic lexical-phrase + hybrid-score reranker for retrieved RAG chunks."""
+    q_low = (query or "").strip().lower()
+    q_tokens = set(_tokenize(query))
+
+    def _score(ch: RetrievedChunk) -> tuple[float, float]:
+        c_low = (ch.content or "").lower()
+        phrase_boost = 0.25 if q_low and q_low in c_low else 0.0
+        c_tokens = set(_tokenize(ch.content))
+        overlap = len(q_tokens & c_tokens) / max(1, len(q_tokens))
+        return (round(ch.hybrid_score + phrase_boost + 0.15 * overlap, 6), ch.hybrid_score)
+
+    return sorted(chunks, key=_score, reverse=True)

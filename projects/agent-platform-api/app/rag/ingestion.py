@@ -96,3 +96,46 @@ async def run_ingestion_job(
 
     await db.refresh(job)
     return job
+
+
+async def run_ingestion_with_retry(
+    db: AsyncSession,
+    *,
+    job_id: UUID,
+    file_bytes: bytes,
+    max_retries: int = 3,
+) -> IngestionJob:
+    """Retry transient ingestion failures and transition to dead_letter when retries exhaust."""
+    import hashlib
+
+    checksum = hashlib.sha256(file_bytes).hexdigest()
+    last_job: IngestionJob | None = None
+    for attempt in range(1, max_retries + 1):
+        last_job = await run_ingestion_job(db, job_id=job_id, file_bytes=file_bytes)
+        if last_job.status == "completed":
+            return last_job
+        last_job.error_message = f"[attempt {attempt}/{max_retries} checksum={checksum[:12]}] {last_job.error_message}"
+        await db.commit()
+    assert last_job is not None
+    last_job.status = "dead_letter"
+    await db.commit()
+    return last_job
+
+
+async def delete_document_vectors(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    document_id: UUID,
+) -> int:
+    """Delete all DocumentChunk vectors/rows for a document within a tenant."""
+    from sqlalchemy import delete
+
+    res = await db.execute(
+        delete(DocumentChunk).where(
+            DocumentChunk.tenant_id == tenant_id,
+            DocumentChunk.document_id == document_id,
+        )
+    )
+    await db.commit()
+    return int(res.rowcount or 0)

@@ -555,3 +555,121 @@ def preview_openapi_import(spec: dict[str, Any]) -> dict[str, Any]:
             for t in parsed_tools
         ],
     }
+
+
+def validate_openapi_spec(spec: dict[str, Any]) -> str:
+    """Validate OpenAPI 3.0/3.1 or Swagger 2.0 header and required structure."""
+    if not isinstance(spec, dict):
+        raise ValueError("OpenAPI spec must be a JSON/YAML object")
+    openapi_ver = str(spec.get("openapi") or "").strip()
+    swagger_ver = str(spec.get("swagger") or "").strip()
+    if openapi_ver:
+        if not (openapi_ver.startswith("3.0") or openapi_ver.startswith("3.1")):
+            raise ValueError(f"Unsupported OpenAPI version '{openapi_ver}'; expected 3.0.x or 3.1.x")
+        detected = openapi_ver
+    elif swagger_ver:
+        if swagger_ver != "2.0":
+            raise ValueError(f"Unsupported Swagger version '{swagger_ver}'; expected 2.0")
+        detected = "2.0"
+    else:
+        raise ValueError("Spec must declare 'openapi' (3.0/3.1) or 'swagger' (2.0)")
+
+    paths = spec.get("paths")
+    if not isinstance(paths, dict) or not paths:
+        raise ValueError("OpenAPI spec must define a non-empty 'paths' object")
+    return detected
+
+
+def extract_paginated_response(data: Any, mapping: dict[str, Any] | None) -> dict[str, Any]:
+    """Extract paginated items and cursor metadata using explicit response_mapping_json config."""
+    if not mapping or not isinstance(data, dict):
+        return {"items": data if isinstance(data, list) else [data], "next_cursor": None}
+
+    def _walk(obj: Any, dotted: str | None) -> Any:
+        if not dotted:
+            return None
+        cur = obj
+        for part in dotted.split("."):
+            if isinstance(cur, dict) and part in cur:
+                cur = cur[part]
+            else:
+                return None
+        return cur
+
+    items = _walk(data, mapping.get("items_path"))
+    if items is None:
+        items = data.get("items") or data.get("results") or data.get("data") or []
+    next_cursor = _walk(data, mapping.get("next_cursor_path"))
+    return {"items": items, "next_cursor": next_cursor}
+
+
+async def deprecate_and_bump_tool_version(
+    db: Any,
+    *,
+    old_tool: Any,
+    new_parameters_schema: dict[str, Any],
+    new_description: str,
+) -> Any:
+    """Preserve old ApiTool version as deprecated and create an immutable bumped version."""
+    from app.database.models import ApiTool
+
+    base_name = old_tool.name.split("__v")[0]
+    old_ver = old_tool.version or 1
+    old_tool.status = "deprecated"
+    old_tool.name = f"{base_name}__v{old_ver}"
+    await db.flush()
+
+    bumped = ApiTool(
+        tenant_id=old_tool.tenant_id,
+        connection_id=old_tool.connection_id,
+        name=base_name,
+        description=new_description,
+        http_method=old_tool.http_method,
+        path=old_tool.path,
+        parameters_schema=new_parameters_schema,
+        risk_level=old_tool.risk_level,
+        requires_confirmation=old_tool.requires_confirmation,
+        version=old_ver + 1,
+        status="active",
+    )
+    db.add(bumped)
+    await db.commit()
+    await db.refresh(bumped)
+    return bumped
+
+
+async def rollback_tool_version(
+    db: Any,
+    *,
+    connection_id: Any,
+    tool_name: str,
+    target_version: int,
+) -> Any:
+    """Activate a previous immutable ApiTool version and deprecate other versions."""
+    from sqlalchemy import select
+    from app.database.models import ApiTool
+
+    base_name = tool_name.split("__v")[0]
+    rows = (
+        await db.execute(
+            select(ApiTool).where(
+                ApiTool.connection_id == connection_id,
+                ApiTool.name.in_([base_name]) | ApiTool.name.like(f"{base_name}__v%"),
+            )
+        )
+    ).scalars().all()
+    target = None
+    for r in rows:
+        if r.version != target_version:
+            r.status = "deprecated"
+            r.name = f"{base_name}__v{r.version}"
+        else:
+            target = r
+    await db.flush()
+    if target is None:
+        raise ValueError(f"Tool '{tool_name}' version {target_version} not found")
+    target.status = "active"
+    target.name = base_name
+    await db.commit()
+    await db.refresh(target)
+    return target
