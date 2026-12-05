@@ -784,6 +784,17 @@ async def ensure_5_industry_tenants(session: AsyncSession) -> None:
             ag_id = (
                 await session.execute(select(Agent.id).where(Agent.tenant_id == tenant.id).limit(1))
             ).scalar_one_or_none()
+            specialist_agents = (
+                await session.execute(
+                    select(Agent).where(
+                        Agent.tenant_id == tenant.id,
+                        Agent.slug.in_(["sales-qualifier", "followup-outreach", "support-booking"]),
+                        Agent.is_public == True,  # noqa: E712
+                    )
+                )
+            ).scalars().all()
+            for sp_ag in specialist_agents:
+                sp_ag.is_public = False
             await _ensure_tenant_staff_users(
                 session,
                 tenant_id=tenant.id,

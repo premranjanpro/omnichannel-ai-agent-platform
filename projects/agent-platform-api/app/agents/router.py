@@ -238,7 +238,7 @@ async def create_specialist_agents_pack(
             public_slug=pub_slug,
             industry="general",
             system_prompt=prompt,
-            is_public=True,
+            is_public=False,
             status="active",
         )
         db.add(ag)
