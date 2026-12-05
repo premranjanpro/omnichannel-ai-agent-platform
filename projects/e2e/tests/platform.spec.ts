@@ -49,8 +49,10 @@ test.describe('AgentOS Multi-Tenant E2E Suite', () => {
     await expect(page.getByText('Active Conversations')).toBeVisible();
 
     await page.locator('.top-nav').getByRole('button', { name: /Admin & Security/i }).click();
-    await page.locator('.nav-dropdown').getByRole('button', { name: 'Audit Trail' }).click();
-    await expect(page.getByText('Tenant Audit Trail')).toBeVisible();
+    await page.locator('.nav-dropdown').getByRole('button', { name: 'Reports & Logs' }).click();
+    await expect(page.getByText('Reports & Security Logs')).toBeVisible();
+    await page.getByRole('button', { name: 'Audit Trail' }).click();
+    await expect(page.getByText('Clear Filter')).toBeVisible();
 
     await page.locator('.top-nav').getByRole('button', { name: /AI Studio/i }).click();
     await page.locator('.nav-dropdown').getByRole('button', { name: 'Flow Builder' }).click();

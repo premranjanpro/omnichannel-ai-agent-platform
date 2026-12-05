@@ -16,6 +16,7 @@ from app.auth.schemas import (
     VerifyEmailRequest,
 )
 from app.channels.public.customer_auth import CustomerOtpStore
+from app.core.governance import enforce_tenant_governance, extract_client_ip
 from app.core.mailer import (
     build_password_reset_email,
     build_verification_email,
@@ -23,7 +24,7 @@ from app.core.mailer import (
 )
 from app.core.rate_limit import login_limiter
 from app.core.security import create_access_token, hash_password, verify_password
-from app.database.models import AuditLog, Tenant, TenantMembership, User
+from app.database.models import AuditLog, LoginLog, Tenant, TenantMembership, User
 from app.database.session import get_db
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -104,10 +105,33 @@ async def login(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
-    """Authenticate a user (or platform superuser) with per-IP/email rate limiting."""
+    """Authenticate a user (or platform superuser) with IP logging and governance checks."""
     email = body.email.strip().lower()
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = extract_client_ip(request)
+    user_agent = request.headers.get("user-agent", "")[:500]
+
+    async def _log_login(
+        *,
+        status_val: str,
+        reason: str = "",
+        tenant_id=None,
+        user_id=None,
+    ) -> None:
+        db.add(
+            LoginLog(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                email=email,
+                ip_address=client_ip,
+                user_agent=user_agent,
+                status=status_val,
+                failure_reason=reason[:255],
+            )
+        )
+        await db.commit()
+
     if not login_limiter.allow(f"login:{client_ip}:{email}"):
+        await _log_login(status_val="failed", reason="rate_limit_exceeded")
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many login attempts. Please wait a minute and try again.",
@@ -115,10 +139,12 @@ async def login(
     result = await db.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
     if user is None or not verify_password(body.password, user.password_hash):
+        await _log_login(status_val="failed", reason="invalid_credentials", user_id=user.id if user else None)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password"
         )
     if not user.is_active:
+        await _log_login(status_val="failed", reason="user_disabled", user_id=user.id)
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User is disabled")
 
     tenant: Tenant | None = None
@@ -128,6 +154,7 @@ async def login(
         t_res = await db.execute(select(Tenant).where(Tenant.slug == body.tenant_slug))
         tenant = t_res.scalar_one_or_none()
         if tenant is None:
+            await _log_login(status_val="failed", reason="tenant_not_found", user_id=user.id)
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
         if not user.is_superadmin:
             m_res = await db.execute(
@@ -138,12 +165,12 @@ async def login(
             )
             membership = m_res.scalar_one_or_none()
             if membership is None:
+                await _log_login(status_val="failed", reason="not_tenant_member", tenant_id=tenant.id, user_id=user.id)
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN, detail="Not a member of this tenant"
                 )
             role = membership.role
     elif not user.is_superadmin:
-        # Default to first active membership for normal users
         m_res = await db.execute(
             select(TenantMembership, Tenant)
             .join(Tenant, Tenant.id == TenantMembership.tenant_id)
@@ -155,11 +182,29 @@ async def login(
             membership, tenant = row
             role = membership.role
 
-    if tenant is not None and tenant.status != "active" and not user.is_superadmin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Tenant account is blocked/suspended",
-        )
+    if tenant is not None:
+        try:
+            enforce_tenant_governance(
+                tenant,
+                client_ip=client_ip,
+                method="GET",
+                is_superadmin=user.is_superadmin,
+                allow_read_only_auth=True,
+            )
+        except HTTPException as exc:
+            await _log_login(
+                status_val="failed",
+                reason=str(exc.detail),
+                tenant_id=tenant.id,
+                user_id=user.id,
+            )
+            raise
+
+    await _log_login(
+        status_val="success",
+        tenant_id=tenant.id if tenant else None,
+        user_id=user.id,
+    )
 
     token = create_access_token(
         user_id=user.id,
@@ -192,6 +237,7 @@ async def get_me(auth: AuthContext = Depends(get_current_auth)) -> MeResponse:
         active_tenant_slug=auth.tenant.slug if auth.tenant else None,
         role=auth.role,
         allowed_menus=auth.allowed_menus,
+        menu_permissions=auth.menu_permissions,
         impersonated_by=auth.impersonated_by,
     )
 
@@ -291,6 +337,7 @@ async def update_my_profile(
         active_tenant_slug=auth.tenant.slug if auth.tenant else None,
         role=auth.role,
         allowed_menus=auth.allowed_menus,
+        menu_permissions=auth.menu_permissions,
         impersonated_by=auth.impersonated_by,
     )
 

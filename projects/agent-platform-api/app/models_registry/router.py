@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import AuthContext, require_menu, require_superadmin, require_tenant
+from app.auth.deps import AuthContext, require_permission, require_superadmin, require_tenant
 from app.core.vault import encrypt_secret_dict
 from app.database.models import AIModelConfig, AuditLog, SecretVaultEntry
 from app.database.session import get_db
@@ -142,7 +142,7 @@ async def list_global_models(
 @router.post("/models", response_model=ModelConfigOut, status_code=status.HTTP_201_CREATED)
 async def create_tenant_model(
     body: CreateModelConfigRequest,
-    auth: AuthContext = Depends(require_menu("models")),
+    auth: AuthContext = Depends(require_permission("models", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> ModelConfigOut:
     """Tenant adds their own AI model (OpenAI, Gemini, Groq, OpenRouter, or Local Ollama/vLLM)."""
@@ -177,7 +177,7 @@ async def list_available_models(
 @router.post("/models/{model_config_id}/test")
 async def test_model_config(
     model_config_id: UUID,
-    auth: AuthContext = Depends(require_menu("models")),
+    auth: AuthContext = Depends(require_permission("models", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Smoke-test a configured Global or Tenant AI model."""

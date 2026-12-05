@@ -1,7 +1,11 @@
 from contextlib import asynccontextmanager
+import json
+import time
+from uuid import UUID
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 
 from app.admin.router import router as admin_router
 from app.agents.router import router as agents_router
@@ -14,9 +18,12 @@ from app.contacts.router import router as contacts_router
 from app.conversations.router import router as conversations_router
 from app.customers.router import router as customers_router
 from app.core.config import get_settings
+from app.core.governance import extract_client_ip, mask_sensitive_payload
 from app.core.industry_seed import ensure_5_industry_tenants
+from app.core.security import decode_access_token
 from app.core.seed import ensure_demo_agent, ensure_superadmin
-from app.database.session import AsyncSessionLocal
+from app.database.models import ApiRequestLog
+from app.database.session import AsyncSessionLocal, get_db
 from app.files.router import router as files_router
 from app.integrations.router import router as integrations_router
 from app.models_registry.router import router as models_router
@@ -63,6 +70,106 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def api_request_audit_middleware(request: Request, call_next):
+        path = request.url.path
+        if not path.startswith("/api/v1/") or path.startswith("/api/v1/realtime"):
+            return await call_next(request)
+
+        start = time.perf_counter()
+        raw_req = await request.body()
+        req_json = None
+        if raw_req:
+            try:
+                req_json = mask_sensitive_payload(json.loads(raw_req.decode("utf-8", errors="ignore")))
+            except Exception:
+                req_json = {"raw": raw_req.decode("utf-8", errors="ignore")[:300]}
+
+        response = await call_next(request)
+        duration_ms = int((time.perf_counter() - start) * 1000)
+
+        # Avoid self-flooding when fetching report logs
+        if request.method == "GET" and "/reports/" in path:
+            return response
+
+        resp_body_bytes = b""
+        if hasattr(response, "body_iterator") and response.body_iterator is not None:
+            chunks = []
+            async for chunk in response.body_iterator:
+                chunks.append(chunk)
+            resp_body_bytes = b"".join(chunks)
+            response = Response(
+                content=resp_body_bytes,
+                status_code=response.status_code,
+                headers=dict(response.headers),
+                media_type=response.media_type,
+            )
+
+        resp_json = None
+        if resp_body_bytes:
+            try:
+                resp_json = mask_sensitive_payload(json.loads(resp_body_bytes.decode("utf-8", errors="ignore")))
+            except Exception:
+                resp_json = {"raw": resp_body_bytes.decode("utf-8", errors="ignore")[:300]}
+
+        tenant_id = getattr(request.state, "audit_tenant_id", None)
+        user_id = getattr(request.state, "audit_user_id", None)
+        user_email = getattr(request.state, "audit_user_email", "")
+        if user_id is None:
+            auth_hdr = request.headers.get("authorization", "")
+            if auth_hdr.lower().startswith("bearer "):
+                try:
+                    claims = decode_access_token(auth_hdr.split(" ", 1)[1].strip())
+                    if claims.get("sub"):
+                        user_id = UUID(str(claims["sub"]))
+                    if claims.get("tenant_id"):
+                        tenant_id = UUID(str(claims["tenant_id"]))
+                    user_email = str(claims.get("email") or "")
+                except Exception:
+                    pass
+
+        try:
+            db_override = app.dependency_overrides.get(get_db)
+            if db_override is not None:
+                async for session in db_override():
+                    session.add(
+                        ApiRequestLog(
+                            tenant_id=tenant_id,
+                            actor_user_id=user_id,
+                            actor_email=user_email,
+                            method=request.method,
+                            path=path[:500],
+                            status_code=response.status_code,
+                            ip_address=extract_client_ip(request),
+                            duration_ms=duration_ms,
+                            request_body_json=req_json,
+                            response_body_json=resp_json,
+                        )
+                    )
+                    await session.commit()
+                    break
+            else:
+                async with AsyncSessionLocal() as session:
+                    session.add(
+                        ApiRequestLog(
+                            tenant_id=tenant_id,
+                            actor_user_id=user_id,
+                            actor_email=user_email,
+                            method=request.method,
+                            path=path[:500],
+                            status_code=response.status_code,
+                            ip_address=extract_client_ip(request),
+                            duration_ms=duration_ms,
+                            request_body_json=req_json,
+                            response_body_json=resp_json,
+                        )
+                    )
+                    await session.commit()
+        except Exception:
+            pass
+
+        return response
 
     @app.get("/health", tags=["system"])
     def health() -> dict[str, str]:

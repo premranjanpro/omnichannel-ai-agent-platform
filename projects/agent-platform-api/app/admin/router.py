@@ -14,7 +14,7 @@ from app.core.config import get_settings
 from app.core.redis_client import get_sync_redis
 from app.core.security import create_access_token
 from app.core.storage import S3StorageBackend, storage_backend
-from app.database.models import AuditLog, Message, Tenant
+from app.database.models import ApiRequestLog, AuditLog, LoginLog, Message, Tenant, User
 from app.database.session import get_db
 
 router = APIRouter(prefix="/api/v1/admin", tags=["superadmin"])
@@ -26,11 +26,23 @@ class AdminTenantOut(BaseModel):
     slug: str
     status: str
     plan: str
+    blocked_until: datetime | None = None
+    allowed_ips: list[str] = Field(default_factory=list)
+    blocked_ips: list[str] = Field(default_factory=list)
+    superadmin_allowed_ips: list[str] = Field(default_factory=list)
+    superadmin_blocked_ips: list[str] = Field(default_factory=list)
     created_at: datetime
 
 
 class UpdateTenantStatusRequest(BaseModel):
-    status: str = Field(pattern=r"^(active|suspended)$")
+    status: str = Field(pattern=r"^(active|read_only|suspended|blocked)$")
+
+
+class UpdateTenantGovernanceRequest(BaseModel):
+    status: str = Field(pattern=r"^(active|read_only|suspended|blocked)$")
+    blocked_until: datetime | None = None
+    superadmin_allowed_ips: list[str] = Field(default_factory=list)
+    superadmin_blocked_ips: list[str] = Field(default_factory=list)
 
 
 class GlobalMessageLogOut(BaseModel):
@@ -47,6 +59,22 @@ class GlobalMessageLogOut(BaseModel):
     created_at: datetime
 
 
+def _to_admin_tenant_out(t: Tenant) -> AdminTenantOut:
+    return AdminTenantOut(
+        id=t.id,
+        name=t.name,
+        slug=t.slug,
+        status=t.status,
+        plan=t.plan,
+        blocked_until=t.blocked_until,
+        allowed_ips=list(t.allowed_ips_json or []),
+        blocked_ips=list(t.blocked_ips_json or []),
+        superadmin_allowed_ips=list(t.superadmin_allowed_ips_json or []),
+        superadmin_blocked_ips=list(t.superadmin_blocked_ips_json or []),
+        created_at=t.created_at,
+    )
+
+
 @router.get("/tenants", response_model=list[AdminTenantOut])
 async def list_all_tenants(
     _auth: AuthContext = Depends(require_superadmin),
@@ -54,12 +82,7 @@ async def list_all_tenants(
 ) -> list[AdminTenantOut]:
     """Superuser view: list every registered tenant across the platform."""
     result = await db.execute(select(Tenant).order_by(desc(Tenant.created_at)))
-    return [
-        AdminTenantOut(
-            id=t.id, name=t.name, slug=t.slug, status=t.status, plan=t.plan, created_at=t.created_at
-        )
-        for t in result.scalars().all()
-    ]
+    return [_to_admin_tenant_out(t) for t in result.scalars().all()]
 
 
 @router.patch("/tenants/{tenant_id}/status", response_model=AdminTenantOut)
@@ -86,14 +109,42 @@ async def update_tenant_status(
     )
     await db.commit()
     await db.refresh(tenant)
-    return AdminTenantOut(
-        id=tenant.id,
-        name=tenant.name,
-        slug=tenant.slug,
-        status=tenant.status,
-        plan=tenant.plan,
-        created_at=tenant.created_at,
+    return _to_admin_tenant_out(tenant)
+
+
+@router.patch("/tenants/{tenant_id}/governance", response_model=AdminTenantOut)
+async def update_tenant_governance(
+    tenant_id: UUID,
+    body: UpdateTenantGovernanceRequest,
+    auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> AdminTenantOut:
+    """Superuser action: set tenant block/read-only/timed-block & superadmin IP allow/block rules."""
+    tenant = await db.get(Tenant, tenant_id)
+    if tenant is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+    tenant.status = body.status
+    tenant.blocked_until = body.blocked_until
+    tenant.superadmin_allowed_ips_json = [ip.strip() for ip in body.superadmin_allowed_ips if ip.strip()]
+    tenant.superadmin_blocked_ips_json = [ip.strip() for ip in body.superadmin_blocked_ips if ip.strip()]
+    db.add(
+        AuditLog(
+            tenant_id=tenant.id,
+            actor_user_id=auth.user.id,
+            action="superadmin.tenant_governance_updated",
+            target_type="tenant",
+            target_id=str(tenant.id),
+            details_json={
+                "status": body.status,
+                "blocked_until": body.blocked_until.isoformat() if body.blocked_until else None,
+                "superadmin_allowed_ips": tenant.superadmin_allowed_ips_json,
+                "superadmin_blocked_ips": tenant.superadmin_blocked_ips_json,
+            },
+        )
     )
+    await db.commit()
+    await db.refresh(tenant)
+    return _to_admin_tenant_out(tenant)
 
 
 @router.post("/tenants/{tenant_id}/impersonate", response_model=TokenResponse)
@@ -250,3 +301,156 @@ async def superadmin_system_health(
             "customer_profiles": profiles_count,
         },
     }
+
+
+@router.get("/reports/request-logs")
+async def superadmin_request_logs(
+    tenant_id: UUID | None = Query(default=None),
+    method: str = Query(default="", max_length=16),
+    status_code: int | None = Query(default=None),
+    ip: str = Query(default="", max_length=64),
+    q: str = Query(default="", max_length=120),
+    date_from: datetime | None = Query(default=None),
+    date_to: datetime | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Superadmin report: inspect masked API request/response logs across all tenants."""
+    stmt = (
+        select(ApiRequestLog, Tenant.slug)
+        .outerjoin(Tenant, Tenant.id == ApiRequestLog.tenant_id)
+        .order_by(desc(ApiRequestLog.created_at))
+        .limit(limit)
+    )
+    if tenant_id is not None:
+        stmt = stmt.where(ApiRequestLog.tenant_id == tenant_id)
+    if method.strip():
+        stmt = stmt.where(ApiRequestLog.method == method.strip().upper())
+    if status_code is not None:
+        stmt = stmt.where(ApiRequestLog.status_code == status_code)
+    if ip.strip():
+        stmt = stmt.where(ApiRequestLog.ip_address.contains(ip.strip()))
+    if date_from is not None:
+        stmt = stmt.where(ApiRequestLog.created_at >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(ApiRequestLog.created_at <= date_to)
+
+    rows = (await db.execute(stmt)).all()
+    term = q.strip().lower()
+    out: list[dict[str, Any]] = []
+    for log, t_slug in rows:
+        item = {
+            "id": str(log.id),
+            "tenant_id": str(log.tenant_id) if log.tenant_id else None,
+            "tenant_slug": t_slug or "platform",
+            "actor_email": log.actor_email,
+            "method": log.method,
+            "path": log.path,
+            "status_code": log.status_code,
+            "ip_address": log.ip_address,
+            "duration_ms": log.duration_ms,
+            "request_body": log.request_body_json,
+            "response_body": log.response_body_json,
+            "created_at": log.created_at.isoformat(),
+        }
+        if term:
+            hay = f"{item['tenant_slug']} {item['actor_email']} {item['method']} {item['path']} {item['ip_address']}".lower()
+            if term not in hay:
+                continue
+        out.append(item)
+    return out
+
+
+@router.get("/reports/login-logs")
+async def superadmin_login_logs(
+    tenant_id: UUID | None = Query(default=None),
+    status_filter: str = Query(default="", alias="status", max_length=32),
+    ip: str = Query(default="", max_length=64),
+    q: str = Query(default="", max_length=120),
+    date_from: datetime | None = Query(default=None),
+    date_to: datetime | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Superadmin report: inspect login history and client IP addresses across all tenants."""
+    stmt = (
+        select(LoginLog, Tenant.slug)
+        .outerjoin(Tenant, Tenant.id == LoginLog.tenant_id)
+        .order_by(desc(LoginLog.created_at))
+        .limit(limit)
+    )
+    if tenant_id is not None:
+        stmt = stmt.where(LoginLog.tenant_id == tenant_id)
+    if status_filter.strip():
+        stmt = stmt.where(LoginLog.status == status_filter.strip().lower())
+    if ip.strip():
+        stmt = stmt.where(LoginLog.ip_address.contains(ip.strip()))
+    if date_from is not None:
+        stmt = stmt.where(LoginLog.created_at >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(LoginLog.created_at <= date_to)
+
+    rows = (await db.execute(stmt)).all()
+    term = q.strip().lower()
+    out: list[dict[str, Any]] = []
+    for log, t_slug in rows:
+        item = {
+            "id": str(log.id),
+            "tenant_id": str(log.tenant_id) if log.tenant_id else None,
+            "tenant_slug": t_slug or "platform",
+            "email": log.email,
+            "ip_address": log.ip_address,
+            "user_agent": log.user_agent,
+            "status": log.status,
+            "failure_reason": log.failure_reason,
+            "created_at": log.created_at.isoformat(),
+        }
+        if term:
+            hay = f"{item['tenant_slug']} {item['email']} {item['ip_address']} {item['status']} {item['failure_reason']}".lower()
+            if term not in hay:
+                continue
+        out.append(item)
+    return out
+
+
+@router.get("/reports/audit-logs")
+async def superadmin_audit_logs(
+    tenant_id: UUID | None = Query(default=None),
+    q: str = Query(default="", max_length=120),
+    limit: int = Query(default=100, ge=1, le=500),
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Superadmin report: inspect audit trail across all tenants."""
+    stmt = (
+        select(AuditLog, User.email, User.full_name, Tenant.slug)
+        .outerjoin(User, User.id == AuditLog.actor_user_id)
+        .outerjoin(Tenant, Tenant.id == AuditLog.tenant_id)
+        .order_by(desc(AuditLog.created_at))
+        .limit(limit)
+    )
+    if tenant_id is not None:
+        stmt = stmt.where(AuditLog.tenant_id == tenant_id)
+    rows = (await db.execute(stmt)).all()
+    term = q.strip().lower()
+    out: list[dict[str, Any]] = []
+    for log, actor_email, actor_name, t_slug in rows:
+        item = {
+            "id": str(log.id),
+            "tenant_slug": t_slug or "platform",
+            "action": log.action,
+            "target_type": log.target_type,
+            "target_id": log.target_id,
+            "actor_email": actor_email or "system",
+            "actor_name": actor_name or "System",
+            "details": log.details_json or {},
+            "created_at": log.created_at.isoformat(),
+        }
+        if term:
+            hay = f"{item['tenant_slug']} {item['action']} {item['target_type']} {item['target_id']} {item['actor_email']} {item['details']}".lower()
+            if term not in hay:
+                continue
+        out.append(item)
+    return out

@@ -37,6 +37,7 @@ class MeResponse(BaseModel):
     active_tenant_slug: str | None = None
     role: str | None = None
     allowed_menus: list[str] = Field(default_factory=lambda: ["*"])
+    menu_permissions: dict[str, list[str]] = Field(default_factory=lambda: {"*": ["read", "add", "edit"]})
     impersonated_by: UUID | None = None
 
 
@@ -74,6 +75,7 @@ class InviteMemberRequest(BaseModel):
     password: str = Field(min_length=8, max_length=128)
     role: str = Field(default="operator", pattern=r"^(owner|admin|manager|operator|viewer)$")
     allowed_menus: list[str] | None = None
+    menu_permissions: dict[str, list[str]] | None = None
 
 
 class MemberResponse(BaseModel):
@@ -82,3 +84,4 @@ class MemberResponse(BaseModel):
     full_name: str
     role: str
     allowed_menus: list[str] = Field(default_factory=lambda: ["*"])
+    menu_permissions: dict[str, list[str]] = Field(default_factory=dict)

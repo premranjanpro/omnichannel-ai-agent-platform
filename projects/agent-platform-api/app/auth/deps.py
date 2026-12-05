@@ -2,11 +2,12 @@ from dataclasses import dataclass, field
 from uuid import UUID
 
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.governance import build_menu_permissions, enforce_tenant_governance, extract_client_ip
 from app.core.rate_limit import tenant_api_limiter
 from app.core.security import decode_access_token
 from app.database.models import Tenant, TenantMembership, TenantUsageQuota, User
@@ -22,9 +23,13 @@ class AuthContext:
     role: str | None
     impersonated_by: UUID | None = None
     allowed_menus: list[str] = field(default_factory=lambda: ["*"])
+    menu_permissions: dict[str, list[str]] = field(
+        default_factory=lambda: {"*": ["read", "add", "edit"]}
+    )
 
 
 async def get_current_auth(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> AuthContext:
@@ -58,12 +63,20 @@ async def get_current_auth(
     impersonated_by = UUID(impersonated_by_raw) if impersonated_by_raw else None
 
     allowed_menus: list[str] = ["*"]
+    menu_permissions: dict[str, list[str]] = {"*": ["read", "add", "edit"]}
+    client_ip = extract_client_ip(request)
     if tenant_id_raw:
         tenant = await db.get(Tenant, UUID(tenant_id_raw))
         if tenant is None:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant not found")
-        if tenant.status != "active" and not user.is_superadmin:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant is suspended")
+
+        enforce_tenant_governance(
+            tenant,
+            client_ip=client_ip,
+            method=request.method,
+            is_superadmin=user.is_superadmin,
+            allow_read_only_auth=(request.url.path.endswith("/auth/logout")),
+        )
 
         if impersonated_by is None and not user.is_superadmin:
             membership_res = await db.execute(
@@ -80,6 +93,15 @@ async def get_current_auth(
                 )
             role = membership.role
             allowed_menus = ["*"] if role == "owner" else list(membership.allowed_menus_json or ["*"])
+            menu_permissions = build_menu_permissions(
+                role=role,
+                allowed_menus=allowed_menus,
+                explicit_perms=membership.menu_permissions_json or None,
+            )
+
+    request.state.audit_tenant_id = tenant.id if tenant else None
+    request.state.audit_user_id = user.id
+    request.state.audit_user_email = user.email
 
     return AuthContext(
         user=user,
@@ -87,6 +109,7 @@ async def get_current_auth(
         role=role,
         impersonated_by=impersonated_by,
         allowed_menus=allowed_menus,
+        menu_permissions=menu_permissions,
     )
 
 
@@ -122,18 +145,31 @@ async def require_superadmin(auth: AuthContext = Depends(get_current_auth)) -> A
     return auth
 
 
-def require_menu(menu_key: str):
-    """Enforce that the authenticated tenant user has permission for `menu_key`."""
+def require_permission(menu_key: str, action: str = "read"):
+    """Enforce per-menu granular action permission (`read`, `add`, or `edit`)."""
 
     async def _dependency(auth: AuthContext = Depends(require_tenant)) -> AuthContext:
         if auth.user.is_superadmin or auth.role == "owner":
             return auth
-        allowed = auth.allowed_menus or []
-        if "*" in allowed or menu_key in allowed:
+        perms = auth.menu_permissions or {}
+        if "*" in perms:
+            actions = perms["*"]
+            if action in actions or "*" in actions:
+                return auth
+        if menu_key in perms and (action in perms[menu_key] or "*" in perms[menu_key]):
             return auth
+        # Backward compatibility if only allowed_menus was populated
+        if not perms and ("*" in (auth.allowed_menus or []) or menu_key in (auth.allowed_menus or [])):
+            if auth.role != "viewer" or action == "read":
+                return auth
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Missing menu permission: {menu_key}",
+            detail=f"Missing permission: {menu_key}:{action}",
         )
 
     return _dependency
+
+
+def require_menu(menu_key: str):
+    """Enforce that the authenticated tenant user has read access to `menu_key`."""
+    return require_permission(menu_key, "read")

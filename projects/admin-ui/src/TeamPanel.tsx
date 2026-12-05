@@ -8,6 +8,7 @@ export interface StaffMemberItem {
   full_name: string;
   role: string;
   allowed_menus: string[];
+  menu_permissions?: Record<string, string[]>;
 }
 
 export const ALL_MENU_OPTIONS: { key: string; label: string }[] = [
@@ -29,23 +30,35 @@ export const ALL_MENU_OPTIONS: { key: string; label: string }[] = [
   { key: 'campaigns', label: 'Campaigns & Brand' },
   { key: 'payments', label: 'Payments & Gateways' },
   { key: 'team', label: 'Team & Permissions' },
-  { key: 'audit', label: 'Audit Trail' },
+  { key: 'reports', label: 'Reports & Logs' },
 ];
 
 const ROLE_PRESETS: Record<string, string[]> = {
   owner: ['*'],
   admin: ALL_MENU_OPTIONS.map((m) => m.key).filter((k) => k !== 'payments'),
-  manager: ['dashboard', 'agents', 'flows', 'rag', 'roles', 'customers', 'inbox', 'approvals', 'campaigns', 'wa', 'templates', 'contacts'],
+  manager: ['dashboard', 'agents', 'flows', 'rag', 'roles', 'customers', 'inbox', 'approvals', 'campaigns', 'wa', 'templates', 'contacts', 'reports'],
   operator: ['inbox', 'customers', 'approvals', 'contacts', 'wa'],
-  viewer: ['dashboard', 'inbox', 'customers', 'evals'],
+  viewer: ['dashboard', 'inbox', 'customers', 'evals', 'reports'],
 };
+
+function buildDefaultPerms(role: string, menus: string[]): Record<string, string[]> {
+  if (role === 'owner' || menus.includes('*')) return { '*': ['read', 'add', 'edit'] };
+  const actions = role === 'viewer' ? ['read'] : ['read', 'add', 'edit'];
+  const map: Record<string, string[]> = {};
+  for (const m of menus) map[m] = [...actions];
+  return map;
+}
 
 export default function TeamPanel({
   token,
   hasTenantContext,
+  canAdd = true,
+  canEdit = true,
 }: {
   token: string;
   hasTenantContext: boolean;
+  canAdd?: boolean;
+  canEdit?: boolean;
 }) {
   const [members, setMembers] = useState<StaffMemberItem[]>([]);
   const [notice, setNotice] = useState('');
@@ -57,12 +70,21 @@ export default function TeamPanel({
   const [newFullName, setNewFullName] = useState('');
   const [newPassword, setNewPassword] = useState('12345678');
   const [newRole, setNewRole] = useState('manager');
-  const [newMenus, setNewMenus] = useState<string[]>(ROLE_PRESETS.manager);
+  const [newPerms, setNewPerms] = useState<Record<string, string[]>>(() =>
+    buildDefaultPerms('manager', ROLE_PRESETS.manager),
+  );
 
   // Edit Permissions Modal
   const [editingMember, setEditingMember] = useState<StaffMemberItem | null>(null);
   const [editRole, setEditRole] = useState('manager');
-  const [editMenus, setEditMenus] = useState<string[]>([]);
+  const [editPerms, setEditPerms] = useState<Record<string, string[]>>({});
+
+  // IP Policy Modal
+  const [showIpModal, setShowIpModal] = useState(false);
+  const [allowedIpsText, setAllowedIpsText] = useState('');
+  const [blockedIpsText, setBlockedIpsText] = useState('');
+  const [saAllowedIps, setSaAllowedIps] = useState<string[]>([]);
+  const [saBlockedIps, setSaBlockedIps] = useState<string[]>([]);
 
   const loadMembers = useCallback(async () => {
     if (!hasTenantContext) return;
@@ -81,22 +103,79 @@ export default function TeamPanel({
     void loadMembers();
   }, [loadMembers]);
 
-  function toggleMenu(list: string[], setList: (v: string[]) => void, key: string) {
-    if (key === '*') {
-      setList(list.includes('*') ? [] : ['*']);
-      return;
+  async function openIpPolicyModal() {
+    setShowIpModal(true);
+    try {
+      const pol = await apiRequest<{
+        allowed_ips: string[];
+        blocked_ips: string[];
+        superadmin_allowed_ips: string[];
+        superadmin_blocked_ips: string[];
+      }>('/api/v1/tenants/me/ip-policy', {}, token);
+      setAllowedIpsText((pol.allowed_ips || []).join('\n'));
+      setBlockedIpsText((pol.blocked_ips || []).join('\n'));
+      setSaAllowedIps(pol.superadmin_allowed_ips || []);
+      setSaBlockedIps(pol.superadmin_blocked_ips || []);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to load IP policy');
     }
-    const base = list.includes('*') ? ALL_MENU_OPTIONS.map((m) => m.key) : [...list];
-    if (base.includes(key)) {
-      setList(base.filter((k) => k !== key));
+  }
+
+  async function handleSaveIpPolicy(e: FormEvent) {
+    e.preventDefault();
+    try {
+      await apiRequest(
+        '/api/v1/tenants/me/ip-policy',
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            allowed_ips: allowedIpsText.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean),
+            blocked_ips: blockedIpsText.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean),
+          }),
+        },
+        token,
+      );
+      setShowIpModal(false);
+      setNotice('Tenant IP Allowlist / Blocklist updated.');
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to save IP policy');
+    }
+  }
+
+  function toggleAction(
+    perms: Record<string, string[]>,
+    setPerms: (v: Record<string, string[]>) => void,
+    menuKey: string,
+    action: 'read' | 'add' | 'edit',
+  ) {
+    const next = { ...perms };
+    delete next['*'];
+    const cur = new Set(next[menuKey] || []);
+    if (cur.has(action)) {
+      cur.delete(action);
+      if (action === 'read') {
+        cur.clear();
+      }
     } else {
-      setList([...base, key]);
+      cur.add(action);
+      cur.add('read'); // add/edit implies read
     }
+    if (cur.size === 0) {
+      delete next[menuKey];
+    } else {
+      next[menuKey] = Array.from(cur);
+    }
+    setPerms(next);
   }
 
   async function handleAddStaff(e: FormEvent) {
     e.preventDefault();
     setNotice('');
+    const allowedMenus = newPerms['*'] ? ['*'] : Object.keys(newPerms);
+    if (allowedMenus.length === 0) {
+      setNotice('Select at least one menu permission.');
+      return;
+    }
     try {
       await apiRequest<StaffMemberItem>(
         '/api/v1/tenants/me/members',
@@ -107,7 +186,8 @@ export default function TeamPanel({
             full_name: newFullName,
             password: newPassword,
             role: newRole,
-            allowed_menus: newMenus,
+            allowed_menus: allowedMenus,
+            menu_permissions: newPerms,
           }),
         },
         token,
@@ -117,8 +197,8 @@ export default function TeamPanel({
       setNewFullName('');
       setNewPassword('12345678');
       setNewRole('manager');
-      setNewMenus(ROLE_PRESETS.manager);
-      setNotice('Staff user added with custom menu permissions.');
+      setNewPerms(buildDefaultPerms('manager', ROLE_PRESETS.manager));
+      setNotice('Staff user added with read/add/edit permissions.');
       await loadMembers();
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Failed to add staff user');
@@ -128,13 +208,22 @@ export default function TeamPanel({
   function openEditModal(m: StaffMemberItem) {
     setEditingMember(m);
     setEditRole(m.role);
-    setEditMenus(m.allowed_menus && m.allowed_menus.length > 0 ? m.allowed_menus : ['*']);
+    setEditPerms(
+      m.menu_permissions && Object.keys(m.menu_permissions).length > 0
+        ? m.menu_permissions
+        : buildDefaultPerms(m.role, m.allowed_menus || ['*']),
+    );
   }
 
   async function handleSavePermissions(e: FormEvent) {
     e.preventDefault();
     if (!editingMember) return;
     setNotice('');
+    const allowedMenus = editPerms['*'] ? ['*'] : Object.keys(editPerms);
+    if (allowedMenus.length === 0) {
+      setNotice('Select at least one menu permission.');
+      return;
+    }
     try {
       await apiRequest<StaffMemberItem>(
         `/api/v1/tenants/me/members/${editingMember.user_id}/permissions`,
@@ -142,7 +231,8 @@ export default function TeamPanel({
           method: 'PATCH',
           body: JSON.stringify({
             role: editRole,
-            allowed_menus: editMenus,
+            allowed_menus: allowedMenus,
+            menu_permissions: editPerms,
           }),
         },
         token,
@@ -155,11 +245,69 @@ export default function TeamPanel({
     }
   }
 
+  function renderPermissionMatrix(
+    perms: Record<string, string[]>,
+    setPerms: (v: Record<string, string[]>) => void,
+  ) {
+    const isFull = Boolean(perms['*']);
+    return (
+      <div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
+          <input
+            type="checkbox"
+            checked={isFull}
+            onChange={() =>
+              setPerms(
+                isFull
+                  ? buildDefaultPerms('viewer', ['dashboard', 'inbox'])
+                  : { '*': ['read', 'add', 'edit'] },
+              )
+            }
+          />
+          Full Access (All Menus: Read, Add, Edit)
+        </label>
+        {!isFull && (
+          <div style={{ maxHeight: 250, overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: 8, padding: 8 }}>
+            <table style={{ width: '100%', fontSize: 12, borderCollapse: 'collapse' }}>
+              <thead>
+                <tr style={{ textAlign: 'left', borderBottom: '1px solid #e2e8f0' }}>
+                  <th style={{ padding: '4px 6px' }}>Menu</th>
+                  <th style={{ textAlign: 'center' }}>Read</th>
+                  <th style={{ textAlign: 'center' }}>Add</th>
+                  <th style={{ textAlign: 'center' }}>Edit</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ALL_MENU_OPTIONS.map((opt) => {
+                  const acts = perms[opt.key] || [];
+                  return (
+                    <tr key={opt.key} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <td style={{ padding: '4px 6px', fontWeight: 500 }}>{opt.label}</td>
+                      {(['read', 'add', 'edit'] as const).map((act) => (
+                        <td key={act} style={{ textAlign: 'center' }}>
+                          <input
+                            type="checkbox"
+                            checked={acts.includes(act)}
+                            onChange={() => toggleAction(perms, setPerms, opt.key, act)}
+                          />
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (!hasTenantContext) {
     return (
       <div className="card">
         <p style={{ margin: 0, color: '#64748b' }}>
-          Select or switch to a tenant first to manage staff users and menu permissions.
+          Select or switch to a tenant first to manage staff users, permissions, and IP policies.
         </p>
       </div>
     );
@@ -169,14 +317,23 @@ export default function TeamPanel({
     <div>
       <div className="page-header">
         <div>
-          <h2 className="page-title">Team &amp; Menu Permissions ({members.length})</h2>
+          <h2 className="page-title">Team &amp; Granular Permissions ({members.length})</h2>
           <p className="page-subtitle">
-            Manage internal staff users (Owner, Admin, Manager, Operator, Viewer) and control which top-menu tabs each user can access.
+            Assign per-menu Read / Add / Edit permissions to staff and manage tenant IP Allowlist / Blocklist.
           </p>
         </div>
-        <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
-          + Add Staff User
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {canEdit && (
+            <button className="btn" onClick={() => void openIpPolicyModal()}>
+              IP Allow / Block Policy
+            </button>
+          )}
+          {canAdd && (
+            <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
+              + Add Staff User
+            </button>
+          )}
+        </div>
       </div>
 
       {notice && (
@@ -192,43 +349,49 @@ export default function TeamPanel({
               <th>Full Name</th>
               <th>Email</th>
               <th>Role</th>
-              <th>Allowed Menus</th>
+              <th>Permissions (Read / Add / Edit)</th>
               <th style={{ textAlign: 'right' }}>Actions</th>
             </tr>
           </thead>
           <tbody>
-            {members.map((m) => (
-              <tr key={m.user_id}>
-                <td><strong>{m.full_name}</strong></td>
-                <td>{m.email}</td>
-                <td>
-                  <span className="badge" style={{ textTransform: 'capitalize' }}>
-                    {m.role}
-                  </span>
-                </td>
-                <td>
-                  {m.allowed_menus?.includes('*') ? (
-                    <span className="badge badge-success">All Menus (*)</span>
-                  ) : (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                      {(m.allowed_menus || []).map((menuKey) => {
-                        const label = ALL_MENU_OPTIONS.find((o) => o.key === menuKey)?.label || menuKey;
-                        return (
-                          <span key={menuKey} className="badge" style={{ fontSize: 11 }}>
-                            {label}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  )}
-                </td>
-                <td style={{ textAlign: 'right' }}>
-                  <button className="btn" onClick={() => openEditModal(m)}>
-                    Edit Permissions
-                  </button>
-                </td>
-              </tr>
-            ))}
+            {members.map((m) => {
+              const perms = m.menu_permissions || {};
+              return (
+                <tr key={m.user_id}>
+                  <td><strong>{m.full_name}</strong></td>
+                  <td>{m.email}</td>
+                  <td>
+                    <span className="badge" style={{ textTransform: 'capitalize' }}>
+                      {m.role}
+                    </span>
+                  </td>
+                  <td>
+                    {perms['*'] || m.allowed_menus?.includes('*') ? (
+                      <span className="badge badge-success">Full Access (*: R/A/E)</span>
+                    ) : (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        {Object.entries(perms).map(([menuKey, acts]) => {
+                          const label = ALL_MENU_OPTIONS.find((o) => o.key === menuKey)?.label || menuKey;
+                          const short = acts.map((a) => a[0].toUpperCase()).join('/');
+                          return (
+                            <span key={menuKey} className="badge" style={{ fontSize: 11 }}>
+                              {label} ({short})
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </td>
+                  <td style={{ textAlign: 'right' }}>
+                    {canEdit && (
+                      <button className="btn" onClick={() => openEditModal(m)}>
+                        Edit Permissions
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
             {members.length === 0 && !loading && (
               <tr>
                 <td colSpan={5} style={{ textAlign: 'center', color: '#64748b', padding: 24 }}>
@@ -242,67 +405,26 @@ export default function TeamPanel({
 
       <Modal title="Add Staff User" open={showAddModal} onClose={() => setShowAddModal(false)}>
         <form onSubmit={handleAddStaff} style={{ display: 'grid', gap: 10 }}>
-          <input
-            value={newFullName}
-            onChange={(e) => setNewFullName(e.target.value)}
-            placeholder="Full Name (e.g. Riya Sharma)"
-            required
-          />
-          <input
-            type="email"
-            value={newEmail}
-            onChange={(e) => setNewEmail(e.target.value)}
-            placeholder="Staff Email"
-            required
-          />
-          <input
-            type="password"
-            value={newPassword}
-            onChange={(e) => setNewPassword(e.target.value)}
-            placeholder="Initial Password (min 8 chars)"
-            minLength={8}
-            required
-          />
+          <input value={newFullName} onChange={(e) => setNewFullName(e.target.value)} placeholder="Full Name" required />
+          <input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="Staff Email" required />
+          <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="Initial Password (min 8 chars)" minLength={8} required />
           <label style={{ fontSize: 12, fontWeight: 600 }}>Staff Role</label>
           <select
             value={newRole}
             onChange={(e) => {
               const r = e.target.value;
               setNewRole(r);
-              setNewMenus(ROLE_PRESETS[r] || ['inbox']);
+              setNewPerms(buildDefaultPerms(r, ROLE_PRESETS[r] || ['inbox']));
             }}
           >
             <option value="owner">Owner (Full Access)</option>
             <option value="admin">Admin</option>
             <option value="manager">Manager</option>
             <option value="operator">Operator</option>
-            <option value="viewer">Viewer</option>
+            <option value="viewer">Viewer (Read-Only)</option>
           </select>
-
-          <label style={{ fontSize: 12, fontWeight: 600, marginTop: 4 }}>Allowed Menus</label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600 }}>
-            <input
-              type="checkbox"
-              checked={newMenus.includes('*')}
-              onChange={() => toggleMenu(newMenus, setNewMenus, '*')}
-            />
-            Full Access (All Menus *)
-          </label>
-          {!newMenus.includes('*') && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6, maxHeight: 220, overflowY: 'auto', padding: 8, border: '1px solid #e2e8f0', borderRadius: 8 }}>
-              {ALL_MENU_OPTIONS.map((opt) => (
-                <label key={opt.key} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-                  <input
-                    type="checkbox"
-                    checked={newMenus.includes(opt.key)}
-                    onChange={() => toggleMenu(newMenus, setNewMenus, opt.key)}
-                  />
-                  {opt.label}
-                </label>
-              ))}
-            </div>
-          )}
-
+          <label style={{ fontSize: 12, fontWeight: 600, marginTop: 4 }}>Menu Action Permissions</label>
+          {renderPermissionMatrix(newPerms, setNewPerms)}
           <button type="submit" className="btn btn-primary">Create Staff User</button>
         </form>
       </Modal>
@@ -319,34 +441,39 @@ export default function TeamPanel({
             <option value="admin">Admin</option>
             <option value="manager">Manager</option>
             <option value="operator">Operator</option>
-            <option value="viewer">Viewer</option>
+            <option value="viewer">Viewer (Read-Only)</option>
           </select>
+          <label style={{ fontSize: 12, fontWeight: 600, marginTop: 4 }}>Menu Action Permissions</label>
+          {renderPermissionMatrix(editPerms, setEditPerms)}
+          <button type="submit" className="btn btn-primary">Save Permissions</button>
+        </form>
+      </Modal>
 
-          <label style={{ fontSize: 12, fontWeight: 600, marginTop: 4 }}>Allowed Menus</label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600 }}>
-            <input
-              type="checkbox"
-              checked={editMenus.includes('*')}
-              onChange={() => toggleMenu(editMenus, setEditMenus, '*')}
-            />
-            Full Access (All Menus *)
+      <Modal title="Tenant IP Allowlist & Blocklist" open={showIpModal} onClose={() => setShowIpModal(false)}>
+        <form onSubmit={handleSaveIpPolicy} style={{ display: 'grid', gap: 10 }}>
+          <label style={{ fontSize: 12, fontWeight: 600 }}>
+            Allowed IPs / CIDRs (leave empty to allow all; one per line or comma-separated)
           </label>
-          {!editMenus.includes('*') && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6, maxHeight: 240, overflowY: 'auto', padding: 8, border: '1px solid #e2e8f0', borderRadius: 8 }}>
-              {ALL_MENU_OPTIONS.map((opt) => (
-                <label key={opt.key} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-                  <input
-                    type="checkbox"
-                    checked={editMenus.includes(opt.key)}
-                    onChange={() => toggleMenu(editMenus, setEditMenus, opt.key)}
-                  />
-                  {opt.label}
-                </label>
-              ))}
+          <textarea
+            rows={3}
+            value={allowedIpsText}
+            onChange={(e) => setAllowedIpsText(e.target.value)}
+            placeholder="e.g. 203.0.113.10&#10;10.0.0.0/8"
+          />
+          <label style={{ fontSize: 12, fontWeight: 600 }}>Blocked IPs / CIDRs</label>
+          <textarea
+            rows={3}
+            value={blockedIpsText}
+            onChange={(e) => setBlockedIpsText(e.target.value)}
+            placeholder="e.g. 198.51.100.42"
+          />
+          {(saAllowedIps.length > 0 || saBlockedIps.length > 0) && (
+            <div style={{ fontSize: 11, color: '#64748b', background: '#f8fafc', padding: 8, borderRadius: 6 }}>
+              <div><strong>Platform Superadmin Allowlist:</strong> {saAllowedIps.join(', ') || 'None'}</div>
+              <div><strong>Platform Superadmin Blocklist:</strong> {saBlockedIps.join(', ') || 'None'}</div>
             </div>
           )}
-
-          <button type="submit" className="btn btn-primary">Save Permissions</button>
+          <button type="submit" className="btn btn-primary">Save IP Policy</button>
         </form>
       </Modal>
     </div>

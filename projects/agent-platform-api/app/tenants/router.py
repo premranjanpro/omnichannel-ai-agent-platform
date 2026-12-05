@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -6,16 +7,19 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import AuthContext, require_menu, require_tenant
+from app.auth.deps import AuthContext, require_menu, require_permission, require_tenant
 from app.auth.schemas import InviteMemberRequest, MemberResponse
+from app.core.governance import build_menu_permissions
 from app.core.security import hash_password
 from app.database.models import (
     Agent,
+    ApiRequestLog,
     AuditLog,
     Conversation,
     CustomerProfile,
     Flow,
     KnowledgeBase,
+    LoginLog,
     Message,
     TenantMembership,
     TenantUsageQuota,
@@ -29,21 +33,27 @@ router = APIRouter(prefix="/api/v1/tenants", tags=["tenants"])
 
 DEFAULT_ROLE_MENUS: dict[str, list[str]] = {
     "owner": ["*"],
-    "admin": ["dashboard", "agents", "models", "flows", "rag", "plugins", "wa", "templates", "voice", "roles", "customers", "inbox", "approvals", "evals", "campaigns", "payments", "team", "audit"],
-    "manager": ["dashboard", "customers", "inbox", "approvals", "campaigns", "wa", "templates"],
+    "admin": ["dashboard", "agents", "models", "flows", "rag", "plugins", "wa", "templates", "voice", "roles", "customers", "inbox", "approvals", "evals", "campaigns", "payments", "team", "audit", "reports"],
+    "manager": ["dashboard", "customers", "inbox", "approvals", "campaigns", "wa", "templates", "reports"],
     "operator": ["inbox", "customers", "voice", "contacts"],
-    "viewer": ["dashboard", "evals", "payments", "customers"],
+    "viewer": ["dashboard", "evals", "payments", "customers", "reports"],
 }
 
 
 class UpdateMemberPermissionsRequest(BaseModel):
     role: str = Field(pattern=r"^(owner|admin|manager|operator|viewer)$")
     allowed_menus: list[str] = Field(min_length=1)
+    menu_permissions: dict[str, list[str]] | None = None
+
+
+class TenantIpPolicyRequest(BaseModel):
+    allowed_ips: list[str] = Field(default_factory=list)
+    blocked_ips: list[str] = Field(default_factory=list)
 
 
 @router.get("/me/members", response_model=list[MemberResponse])
 async def list_tenant_members(
-    auth: AuthContext = Depends(require_menu("team")),
+    auth: AuthContext = Depends(require_permission("team", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[MemberResponse]:
     """List all members belonging to the current tenant with menu permissions."""
@@ -53,22 +63,31 @@ async def list_tenant_members(
         .join(TenantMembership, TenantMembership.user_id == User.id)
         .where(TenantMembership.tenant_id == auth.tenant.id)
     )
-    return [
-        MemberResponse(
-            user_id=u.id,
-            email=u.email,
-            full_name=u.full_name,
+    out: list[MemberResponse] = []
+    for u, m in result.all():
+        menus = list(m.allowed_menus_json or DEFAULT_ROLE_MENUS.get(m.role, ["*"]))
+        perms = build_menu_permissions(
             role=m.role,
-            allowed_menus=list(m.allowed_menus_json or DEFAULT_ROLE_MENUS.get(m.role, ["*"])),
+            allowed_menus=menus,
+            explicit_perms=m.menu_permissions_json or None,
         )
-        for u, m in result.all()
-    ]
+        out.append(
+            MemberResponse(
+                user_id=u.id,
+                email=u.email,
+                full_name=u.full_name,
+                role=m.role,
+                allowed_menus=menus,
+                menu_permissions=perms,
+            )
+        )
+    return out
 
 
 @router.post("/me/members", response_model=MemberResponse, status_code=status.HTTP_201_CREATED)
 async def add_tenant_member(
     body: InviteMemberRequest,
-    auth: AuthContext = Depends(require_menu("team")),
+    auth: AuthContext = Depends(require_permission("team", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> MemberResponse:
     """Add a new member to the current tenant with granular menu permissions."""
@@ -103,12 +122,18 @@ async def add_tenant_member(
     if existing.scalar_one_or_none() is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User already in tenant")
 
-    menus = body.allowed_menus or DEFAULT_ROLE_MENUS.get(body.role, ["inbox", "customers"])
+    menus = body.allowed_menus or (list(body.menu_permissions.keys()) if body.menu_permissions else DEFAULT_ROLE_MENUS.get(body.role, ["inbox", "customers"]))
+    perms = build_menu_permissions(
+        role=body.role,
+        allowed_menus=menus,
+        explicit_perms=body.menu_permissions,
+    )
     membership = TenantMembership(
         tenant_id=auth.tenant.id,
         user_id=user.id,
         role=body.role,
         allowed_menus_json=menus,
+        menu_permissions_json=perms,
     )
     audit = AuditLog(
         tenant_id=auth.tenant.id,
@@ -116,7 +141,7 @@ async def add_tenant_member(
         action="tenant.member_added",
         target_type="user",
         target_id=str(user.id),
-        details_json={"email": email, "role": body.role, "allowed_menus": menus},
+        details_json={"email": email, "role": body.role, "allowed_menus": menus, "menu_permissions": perms},
     )
     db.add_all([membership, audit])
     await db.commit()
@@ -127,6 +152,7 @@ async def add_tenant_member(
         full_name=user.full_name,
         role=body.role,
         allowed_menus=menus,
+        menu_permissions=perms,
     )
 
 
@@ -134,7 +160,7 @@ async def add_tenant_member(
 async def update_member_permissions(
     user_id: UUID,
     body: UpdateMemberPermissionsRequest,
-    auth: AuthContext = Depends(require_menu("team")),
+    auth: AuthContext = Depends(require_permission("team", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> MemberResponse:
     """Update a staff user's role and allowed menu tabs."""
@@ -156,6 +182,12 @@ async def update_member_permissions(
     membership, user = row
     membership.role = body.role
     membership.allowed_menus_json = body.allowed_menus
+    perms = build_menu_permissions(
+        role=body.role,
+        allowed_menus=body.allowed_menus,
+        explicit_perms=body.menu_permissions,
+    )
+    membership.menu_permissions_json = perms
     db.add(
         AuditLog(
             tenant_id=auth.tenant.id,
@@ -163,7 +195,7 @@ async def update_member_permissions(
             action="tenant.member_permissions_updated",
             target_type="user",
             target_id=str(user.id),
-            details_json={"email": user.email, "role": body.role, "allowed_menus": body.allowed_menus},
+            details_json={"email": user.email, "role": body.role, "allowed_menus": body.allowed_menus, "menu_permissions": perms},
         )
     )
     await db.commit()
@@ -173,6 +205,7 @@ async def update_member_permissions(
         full_name=user.full_name,
         role=membership.role,
         allowed_menus=list(membership.allowed_menus_json),
+        menu_permissions=perms,
     )
 
 
@@ -310,11 +343,163 @@ async def get_tenant_analytics(
     }
 
 
+@router.get("/me/ip-policy")
+async def get_tenant_ip_policy(
+    auth: AuthContext = Depends(require_permission("team", "read")),
+) -> dict[str, Any]:
+    """Return tenant-configured IP allowlist and blocklist."""
+    assert auth.tenant is not None
+    return {
+        "allowed_ips": list(auth.tenant.allowed_ips_json or []),
+        "blocked_ips": list(auth.tenant.blocked_ips_json or []),
+        "superadmin_allowed_ips": list(auth.tenant.superadmin_allowed_ips_json or []),
+        "superadmin_blocked_ips": list(auth.tenant.superadmin_blocked_ips_json or []),
+    }
+
+
+@router.patch("/me/ip-policy")
+async def update_tenant_ip_policy(
+    body: TenantIpPolicyRequest,
+    auth: AuthContext = Depends(require_permission("team", "edit")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Update tenant-level IP allowlist and blocklist."""
+    assert auth.tenant is not None
+    auth.tenant.allowed_ips_json = [ip.strip() for ip in body.allowed_ips if ip.strip()]
+    auth.tenant.blocked_ips_json = [ip.strip() for ip in body.blocked_ips if ip.strip()]
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="tenant.ip_policy_updated",
+            target_type="tenant",
+            target_id=str(auth.tenant.id),
+            details_json={
+                "allowed_ips": auth.tenant.allowed_ips_json,
+                "blocked_ips": auth.tenant.blocked_ips_json,
+            },
+        )
+    )
+    await db.commit()
+    return {
+        "allowed_ips": auth.tenant.allowed_ips_json,
+        "blocked_ips": auth.tenant.blocked_ips_json,
+    }
+
+
+@router.get("/me/reports/request-logs")
+async def tenant_request_logs(
+    method: str = Query(default="", max_length=16),
+    status_code: int | None = Query(default=None),
+    ip: str = Query(default="", max_length=64),
+    q: str = Query(default="", max_length=120),
+    date_from: datetime | None = Query(default=None),
+    date_to: datetime | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    auth: AuthContext = Depends(require_permission("reports", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Tenant report: inspect masked API request/response logs for this tenant."""
+    assert auth.tenant is not None
+    stmt = (
+        select(ApiRequestLog)
+        .where(ApiRequestLog.tenant_id == auth.tenant.id)
+        .order_by(desc(ApiRequestLog.created_at))
+        .limit(limit)
+    )
+    if method.strip():
+        stmt = stmt.where(ApiRequestLog.method == method.strip().upper())
+    if status_code is not None:
+        stmt = stmt.where(ApiRequestLog.status_code == status_code)
+    if ip.strip():
+        stmt = stmt.where(ApiRequestLog.ip_address.contains(ip.strip()))
+    if date_from is not None:
+        stmt = stmt.where(ApiRequestLog.created_at >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(ApiRequestLog.created_at <= date_to)
+
+    rows = (await db.execute(stmt)).scalars().all()
+    term = q.strip().lower()
+    out: list[dict[str, Any]] = []
+    for log in rows:
+        item = {
+            "id": str(log.id),
+            "tenant_id": str(log.tenant_id),
+            "tenant_slug": auth.tenant.slug,
+            "actor_email": log.actor_email,
+            "method": log.method,
+            "path": log.path,
+            "status_code": log.status_code,
+            "ip_address": log.ip_address,
+            "duration_ms": log.duration_ms,
+            "request_body": log.request_body_json,
+            "response_body": log.response_body_json,
+            "created_at": log.created_at.isoformat(),
+        }
+        if term:
+            hay = f"{item['actor_email']} {item['method']} {item['path']} {item['ip_address']}".lower()
+            if term not in hay:
+                continue
+        out.append(item)
+    return out
+
+
+@router.get("/me/reports/login-logs")
+async def tenant_login_logs(
+    status_filter: str = Query(default="", alias="status", max_length=32),
+    ip: str = Query(default="", max_length=64),
+    q: str = Query(default="", max_length=120),
+    date_from: datetime | None = Query(default=None),
+    date_to: datetime | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    auth: AuthContext = Depends(require_permission("reports", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Tenant report: inspect login history and client IP addresses for this tenant."""
+    assert auth.tenant is not None
+    stmt = (
+        select(LoginLog)
+        .where(LoginLog.tenant_id == auth.tenant.id)
+        .order_by(desc(LoginLog.created_at))
+        .limit(limit)
+    )
+    if status_filter.strip():
+        stmt = stmt.where(LoginLog.status == status_filter.strip().lower())
+    if ip.strip():
+        stmt = stmt.where(LoginLog.ip_address.contains(ip.strip()))
+    if date_from is not None:
+        stmt = stmt.where(LoginLog.created_at >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(LoginLog.created_at <= date_to)
+
+    rows = (await db.execute(stmt)).scalars().all()
+    term = q.strip().lower()
+    out: list[dict[str, Any]] = []
+    for log in rows:
+        item = {
+            "id": str(log.id),
+            "tenant_id": str(log.tenant_id),
+            "tenant_slug": auth.tenant.slug,
+            "email": log.email,
+            "ip_address": log.ip_address,
+            "user_agent": log.user_agent,
+            "status": log.status,
+            "failure_reason": log.failure_reason,
+            "created_at": log.created_at.isoformat(),
+        }
+        if term:
+            hay = f"{item['email']} {item['ip_address']} {item['status']} {item['failure_reason']}".lower()
+            if term not in hay:
+                continue
+        out.append(item)
+    return out
+
+
 @router.get("/me/audit-logs")
 async def list_tenant_audit_logs(
     q: str = Query(default="", max_length=120),
     limit: int = Query(default=100, ge=1, le=300),
-    auth: AuthContext = Depends(require_menu("audit")),
+    auth: AuthContext = Depends(require_permission("reports", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """Return searchable tenant audit trail (flows, permissions, model keys, wallet adjustments)."""
@@ -484,11 +669,163 @@ async def get_tenant_analytics(
     }
 
 
+@router.get("/me/ip-policy")
+async def get_tenant_ip_policy(
+    auth: AuthContext = Depends(require_permission("team", "read")),
+) -> dict[str, Any]:
+    """Return tenant-configured IP allowlist and blocklist."""
+    assert auth.tenant is not None
+    return {
+        "allowed_ips": list(auth.tenant.allowed_ips_json or []),
+        "blocked_ips": list(auth.tenant.blocked_ips_json or []),
+        "superadmin_allowed_ips": list(auth.tenant.superadmin_allowed_ips_json or []),
+        "superadmin_blocked_ips": list(auth.tenant.superadmin_blocked_ips_json or []),
+    }
+
+
+@router.patch("/me/ip-policy")
+async def update_tenant_ip_policy(
+    body: TenantIpPolicyRequest,
+    auth: AuthContext = Depends(require_permission("team", "edit")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Update tenant-level IP allowlist and blocklist."""
+    assert auth.tenant is not None
+    auth.tenant.allowed_ips_json = [ip.strip() for ip in body.allowed_ips if ip.strip()]
+    auth.tenant.blocked_ips_json = [ip.strip() for ip in body.blocked_ips if ip.strip()]
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="tenant.ip_policy_updated",
+            target_type="tenant",
+            target_id=str(auth.tenant.id),
+            details_json={
+                "allowed_ips": auth.tenant.allowed_ips_json,
+                "blocked_ips": auth.tenant.blocked_ips_json,
+            },
+        )
+    )
+    await db.commit()
+    return {
+        "allowed_ips": auth.tenant.allowed_ips_json,
+        "blocked_ips": auth.tenant.blocked_ips_json,
+    }
+
+
+@router.get("/me/reports/request-logs")
+async def tenant_request_logs(
+    method: str = Query(default="", max_length=16),
+    status_code: int | None = Query(default=None),
+    ip: str = Query(default="", max_length=64),
+    q: str = Query(default="", max_length=120),
+    date_from: datetime | None = Query(default=None),
+    date_to: datetime | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    auth: AuthContext = Depends(require_permission("reports", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Tenant report: inspect masked API request/response logs for this tenant."""
+    assert auth.tenant is not None
+    stmt = (
+        select(ApiRequestLog)
+        .where(ApiRequestLog.tenant_id == auth.tenant.id)
+        .order_by(desc(ApiRequestLog.created_at))
+        .limit(limit)
+    )
+    if method.strip():
+        stmt = stmt.where(ApiRequestLog.method == method.strip().upper())
+    if status_code is not None:
+        stmt = stmt.where(ApiRequestLog.status_code == status_code)
+    if ip.strip():
+        stmt = stmt.where(ApiRequestLog.ip_address.contains(ip.strip()))
+    if date_from is not None:
+        stmt = stmt.where(ApiRequestLog.created_at >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(ApiRequestLog.created_at <= date_to)
+
+    rows = (await db.execute(stmt)).scalars().all()
+    term = q.strip().lower()
+    out: list[dict[str, Any]] = []
+    for log in rows:
+        item = {
+            "id": str(log.id),
+            "tenant_id": str(log.tenant_id),
+            "tenant_slug": auth.tenant.slug,
+            "actor_email": log.actor_email,
+            "method": log.method,
+            "path": log.path,
+            "status_code": log.status_code,
+            "ip_address": log.ip_address,
+            "duration_ms": log.duration_ms,
+            "request_body": log.request_body_json,
+            "response_body": log.response_body_json,
+            "created_at": log.created_at.isoformat(),
+        }
+        if term:
+            hay = f"{item['actor_email']} {item['method']} {item['path']} {item['ip_address']}".lower()
+            if term not in hay:
+                continue
+        out.append(item)
+    return out
+
+
+@router.get("/me/reports/login-logs")
+async def tenant_login_logs(
+    status_filter: str = Query(default="", alias="status", max_length=32),
+    ip: str = Query(default="", max_length=64),
+    q: str = Query(default="", max_length=120),
+    date_from: datetime | None = Query(default=None),
+    date_to: datetime | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    auth: AuthContext = Depends(require_permission("reports", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Tenant report: inspect login history and client IP addresses for this tenant."""
+    assert auth.tenant is not None
+    stmt = (
+        select(LoginLog)
+        .where(LoginLog.tenant_id == auth.tenant.id)
+        .order_by(desc(LoginLog.created_at))
+        .limit(limit)
+    )
+    if status_filter.strip():
+        stmt = stmt.where(LoginLog.status == status_filter.strip().lower())
+    if ip.strip():
+        stmt = stmt.where(LoginLog.ip_address.contains(ip.strip()))
+    if date_from is not None:
+        stmt = stmt.where(LoginLog.created_at >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(LoginLog.created_at <= date_to)
+
+    rows = (await db.execute(stmt)).scalars().all()
+    term = q.strip().lower()
+    out: list[dict[str, Any]] = []
+    for log in rows:
+        item = {
+            "id": str(log.id),
+            "tenant_id": str(log.tenant_id),
+            "tenant_slug": auth.tenant.slug,
+            "email": log.email,
+            "ip_address": log.ip_address,
+            "user_agent": log.user_agent,
+            "status": log.status,
+            "failure_reason": log.failure_reason,
+            "created_at": log.created_at.isoformat(),
+        }
+        if term:
+            hay = f"{item['email']} {item['ip_address']} {item['status']} {item['failure_reason']}".lower()
+            if term not in hay:
+                continue
+        out.append(item)
+    return out
+
+
 @router.get("/me/audit-logs")
 async def list_tenant_audit_logs(
     q: str = Query(default="", max_length=120),
     limit: int = Query(default=100, ge=1, le=300),
-    auth: AuthContext = Depends(require_menu("audit")),
+    auth: AuthContext = Depends(require_permission("reports", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """Return searchable tenant audit trail (flows, permissions, model keys, wallet adjustments)."""

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import AuthContext, require_menu
+from app.auth.deps import AuthContext, require_permission
 from app.core.mailer import send_email
 from app.core.security import hash_password
 from app.database.models import AuditLog, CustomerProfile, WalletAccount, WalletLedger
@@ -85,7 +85,7 @@ def _serialize_profile(p: CustomerProfile, wallet: WalletAccount | None = None) 
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def create_customer_profile(
     body: CreateCustomerRequest,
-    auth: AuthContext = Depends(require_menu("customers")),
+    auth: AuthContext = Depends(require_permission("customers", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Admin manually creates a customer profile (with optional password)."""
@@ -120,7 +120,7 @@ async def create_customer_profile(
 
 @router.get("")
 async def list_customer_profiles(
-    auth: AuthContext = Depends(require_menu("customers")),
+    auth: AuthContext = Depends(require_permission("customers", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """List all tenant customer profiles with Short-Term, Long-Term memory & Wallet balance."""
@@ -148,7 +148,7 @@ async def list_customer_profiles(
 @router.get("/{profile_id}")
 async def get_customer_profile(
     profile_id: UUID,
-    auth: AuthContext = Depends(require_menu("customers")),
+    auth: AuthContext = Depends(require_permission("customers", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -168,7 +168,7 @@ async def get_customer_profile(
 async def update_customer_profile(
     profile_id: UUID,
     body: UpdateCustomerProfileRequest,
-    auth: AuthContext = Depends(require_menu("customers")),
+    auth: AuthContext = Depends(require_permission("customers", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Update customer profile attributes, Long-Term memory, or reset Short-Term memory."""
@@ -209,7 +209,7 @@ async def update_customer_profile(
 async def set_customer_password(
     profile_id: UUID,
     body: SetCustomerPasswordRequest,
-    auth: AuthContext = Depends(require_menu("customers")),
+    auth: AuthContext = Depends(require_permission("customers", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Admin sets or resets a customer's password."""
@@ -247,7 +247,7 @@ async def set_customer_password(
 async def adjust_customer_wallet(
     profile_id: UUID,
     body: AdjustWalletRequest,
-    auth: AuthContext = Depends(require_menu("customers")),
+    auth: AuthContext = Depends(require_permission("customers", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Admin adds (credit) or deducts (debit) funds from a customer's wallet."""
@@ -317,7 +317,7 @@ async def adjust_customer_wallet(
 @router.get("/{profile_id}/wallet/ledger")
 async def get_customer_wallet_ledger(
     profile_id: UUID,
-    auth: AuthContext = Depends(require_menu("customers")),
+    auth: AuthContext = Depends(require_permission("customers", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None

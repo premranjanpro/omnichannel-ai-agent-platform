@@ -44,6 +44,11 @@ class Tenant(Base):
     brand_color: Mapped[str] = mapped_column(String(32), default="#4f46e5", nullable=False)
     brand_logo_url: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     custom_domain: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    allowed_ips_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    blocked_ips_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    superadmin_allowed_ips_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    superadmin_blocked_ips_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -67,6 +72,9 @@ class TenantMembership(Base):
     role: Mapped[str] = mapped_column(String(32), default="owner", nullable=False)
     allowed_menus_json: Mapped[list[str]] = mapped_column(
         JSON, default=lambda: ["*"], nullable=False
+    )
+    menu_permissions_json: Mapped[dict[str, list[str]]] = mapped_column(
+        JSON, default=dict, nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -889,3 +897,46 @@ class TenantRole(Base):
     industry: Mapped[str] = mapped_column(String(64), default="general", nullable=False)
     description: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class LoginLog(Base):
+    """Authentication audit log capturing client IP, user-agent, and status."""
+
+    __tablename__ = "login_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    ip_address: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)
+    user_agent: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="success", nullable=False, index=True)
+    failure_reason: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+
+
+class ApiRequestLog(Base):
+    """Full API request/response audit log (secrets masked) for Superadmin & Tenant reports."""
+
+    __tablename__ = "api_request_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    actor_email: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    method: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    path: Mapped[str] = mapped_column(String(500), nullable=False, index=True)
+    status_code: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    ip_address: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    request_body_json: Mapped[dict[str, Any] | list[Any] | str | None] = mapped_column(JSON, nullable=True)
+    response_body_json: Mapped[dict[str, Any] | list[Any] | str | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)

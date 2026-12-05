@@ -26,9 +26,10 @@ from app.database.models import (
 )
 from app.llm.base import ChatMessage
 from app.llm.factory import resolve_llm_from_config
-from app.rag.retriever import hybrid_search
+from app.rag.pipeline import run_rag_pipeline
 from app.realtime.ws_manager import realtime_hub
 from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
+from app.workflows.conversational_flow import advance_conversation_flow
 
 
 @dataclass
@@ -59,6 +60,9 @@ class CanonicalResponse:
     paused_for_human: bool = False
     cache_hit: bool = False
     blocked_by_guardrail: bool = False
+    rag_confidence: float = 0.0
+    rag_low_confidence: bool = False
+    flow_state: dict[str, Any] = field(default_factory=dict)
 
 
 class QuotaExceededError(ValueError):
@@ -256,29 +260,28 @@ async def run_agent_turn(
     if mem_prompt:
         llm_messages.append(ChatMessage(role="system", content=mem_prompt))
 
-    # Inject active role-scoped Conversation Flows so the AI follows configured steps
-    flow_res = await db.execute(
-        select(Flow).where(
-            Flow.agent_id == agent.id,
-            Flow.tenant_id == msg.tenant_id,
-            Flow.is_active.is_(True),
-            Flow.audience_role.in_(["all", user_role]),
-        )
+    # Advance stateful role-scoped Conversation Flow (persists FlowRun node & state)
+    flow_ctx = await advance_conversation_flow(
+        db,
+        tenant_id=msg.tenant_id,
+        agent_id=agent.id,
+        conversation_id=conversation.id,
+        user_role=user_role,
+        user_message=msg.text,
     )
-    active_flows = flow_res.scalars().all()
-    if active_flows:
-        flow_lines = [f"Active Conversation Flows (user role: {user_role}):"]
-        for fl in active_flows:
-            nodes_desc = " -> ".join(
-                f"[{n.get('id', '?')}: {n.get('label') or n.get('type', 'step')}]"
-                for n in (fl.nodes_json or [])
-            )
-            edges_desc = ", ".join(
-                f"{e.get('source')}->{e.get('target')}" + (f"({e.get('label')})" if e.get('label') else "")
-                for e in (fl.edges_json or [])
-            )
-            flow_lines.append(f"- Flow '{fl.name}': {nodes_desc}" + (f" | Transitions: {edges_desc}" if edges_desc else ""))
-        llm_messages.append(ChatMessage(role="system", content="\n".join(flow_lines)))
+    flow_meta: dict[str, Any] = {}
+    if flow_ctx is not None:
+        llm_messages.append(ChatMessage(role="system", content=flow_ctx.prompt_instruction))
+        flow_meta = {
+            "flow_id": str(flow_ctx.flow_id),
+            "flow_run_id": str(flow_ctx.flow_run_id),
+            "flow_name": flow_ctx.flow_name,
+            "current_node_id": flow_ctx.current_node_id,
+            "current_node_label": flow_ctx.current_node_label,
+            "status": flow_ctx.status,
+        }
+        if flow_ctx.handoff_triggered:
+            conversation.status = "human_handoff"
 
     kb_res = await db.execute(
         select(AgentKnowledgeBase.knowledge_base_id)
@@ -290,32 +293,17 @@ async def run_agent_turn(
         )
     )
     kb_ids = list(kb_res.scalars().all())
-    citations: list[dict[str, Any]] = []
-    if kb_ids:
-        hits = await hybrid_search(
-            db,
-            tenant_id=msg.tenant_id,
-            knowledge_base_ids=kb_ids,
-            query=msg.text,
-            top_k=4,
-        )
-        if hits:
-            excerpts = [f"[Source: {h.filename}, Page {h.page_number}] {h.content}" for h in hits]
-            llm_messages.append(
-                ChatMessage(
-                    role="system",
-                    content="Use these verified excerpts:\n\n" + "\n\n".join(excerpts),
-                )
-            )
-            citations = [
-                {
-                    "filename": h.filename,
-                    "page_number": h.page_number,
-                    "score": h.hybrid_score,
-                    "excerpt": h.content[:220],
-                }
-                for h in hits
-            ]
+    history_user_texts = [h.content for h in history if h.role == "user"]
+    rag_res = await run_rag_pipeline(
+        db,
+        tenant_id=msg.tenant_id,
+        knowledge_base_ids=kb_ids,
+        query=msg.text,
+        history_user_texts=history_user_texts,
+    )
+    citations = rag_res.citations
+    if rag_res.system_instruction:
+        llm_messages.append(ChatMessage(role="system", content=rag_res.system_instruction))
 
     for h_msg in history[-12:]:
         llm_messages.append(ChatMessage(role=h_msg.role, content=h_msg.content))
@@ -410,6 +398,9 @@ async def run_agent_turn(
             "reason_summary": reason_summary,
             "citations": citations,
             "actions_performed": actions_performed,
+            "rag_confidence": rag_res.confidence,
+            "rag_low_confidence": rag_res.low_confidence,
+            "flow_state": flow_meta,
         },
     )
     db.add(assistant_msg)
@@ -452,4 +443,7 @@ async def run_agent_turn(
         latency_ms=latency_ms,
         citations=citations,
         actions_performed=actions_performed,
+        rag_confidence=rag_res.confidence,
+        rag_low_confidence=rag_res.low_confidence,
+        flow_state=flow_meta,
     )

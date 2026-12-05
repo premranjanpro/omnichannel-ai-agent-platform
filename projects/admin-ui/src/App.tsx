@@ -1,12 +1,12 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { apiRequest } from './api';
-import AuditTrailPanel from './AuditTrailPanel';
 import CustomersPanel, { CustomerProfileItem } from './CustomersPanel';
 import DashboardPanel from './DashboardPanel';
 import FlowBuilder from './FlowBuilder';
 import LiveInbox from './LiveInbox';
 import Modal from './Modal';
 import PaymentsPanel from './PaymentsPanel';
+import ReportsPanel from './ReportsPanel';
 import TeamPanel from './TeamPanel';
 import TemplatesPanel from './TemplatesPanel';
 import VoicePanel from './VoicePanel';
@@ -65,6 +65,7 @@ interface MeInfo {
   active_tenant_slug: string | null;
   role?: string | null;
   allowed_menus?: string[];
+  menu_permissions?: Record<string, string[]>;
   impersonated_by?: string | null;
 }
 
@@ -82,6 +83,9 @@ interface TenantItem {
   slug: string;
   status: string;
   plan: string;
+  blocked_until?: string | null;
+  superadmin_allowed_ips?: string[];
+  superadmin_blocked_ips?: string[];
 }
 
 interface ConvItem {
@@ -176,7 +180,7 @@ type TabKey =
   | 'campaigns'
   | 'payments'
   | 'team'
-  | 'audit'
+  | 'reports'
   | 'superadmin';
 
 export default function App() {
@@ -208,6 +212,11 @@ export default function App() {
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
   const [openNavGroup, setOpenNavGroup] = useState<string | null>(null);
+  const [govTenant, setGovTenant] = useState<TenantItem | null>(null);
+  const [govStatus, setGovStatus] = useState('active');
+  const [govBlockedUntil, setGovBlockedUntil] = useState('');
+  const [govAllowIps, setGovAllowIps] = useState('');
+  const [govBlockIps, setGovBlockIps] = useState('');
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [showAddAgentModal, setShowAddAgentModal] = useState(false);
@@ -1012,10 +1021,26 @@ export default function App() {
   }
 
   const pendingApprovalsCount = approvals.filter((a) => a.status === 'pending').length;
-  const canSeeTab = (key: TabKey) =>
-    me.is_superadmin ||
-    (me.allowed_menus || ['*']).includes('*') ||
-    (me.allowed_menus || []).includes(key);
+  const canDo = (key: TabKey, action: 'read' | 'add' | 'edit') => {
+    if (me.is_superadmin || me.role === 'owner') return true;
+    const perms = me.menu_permissions;
+    if (perms && Object.keys(perms).length > 0) {
+      if (perms['*'] && (perms['*'].includes(action) || perms['*'].includes('*'))) return true;
+      if (perms[key] && (perms[key].includes(action) || perms[key].includes('*'))) return true;
+      return false;
+    }
+    if (!canSeeTab(key)) return false;
+    return me.role !== 'viewer' || action === 'read';
+  };
+
+  const canSeeTab = (key: TabKey) => {
+    if (me.is_superadmin || me.role === 'owner') return true;
+    const perms = me.menu_permissions;
+    if (perms && Object.keys(perms).length > 0) {
+      return Boolean(perms['*'] || (perms[key] && perms[key].length > 0));
+    }
+    return (me.allowed_menus || ['*']).includes('*') || (me.allowed_menus || []).includes(key);
+  };
 
   const navGroups: {
     id: string;
@@ -1067,7 +1092,7 @@ export default function App() {
       label: 'Admin & Security',
       items: ([
         { key: 'team' as TabKey, label: 'Team & Permissions' },
-        { key: 'audit' as TabKey, label: 'Audit Trail' },
+        { key: 'reports' as TabKey, label: 'Reports & Logs' },
       ]).filter((item) => canSeeTab(item.key)),
     },
   ].filter((g) => g.items.length > 0);
@@ -1310,8 +1335,17 @@ export default function App() {
                     <td style={{ display: 'flex', gap: 6 }}>
                       <button className="btn" onClick={() => impersonateTenant(t.id)}>Silent Login</button>
                       <button className="btn btn-primary" onClick={() => updateQuota(t.id)}>Apply Quota</button>
-                      <button className="btn" onClick={() => toggleBlockTenant(t)}>
-                        {t.status === 'active' ? 'Block' : 'Unblock'}
+                      <button
+                        className="btn"
+                        onClick={() => {
+                          setGovTenant(t);
+                          setGovStatus(t.status);
+                          setGovBlockedUntil(t.blocked_until ? t.blocked_until.slice(0, 16) : '');
+                          setGovAllowIps((t.superadmin_allowed_ips || []).join('\n'));
+                          setGovBlockIps((t.superadmin_blocked_ips || []).join('\n'));
+                        }}
+                      >
+                        Governance &amp; IP
                       </button>
                     </td>
                   </tr>
@@ -1668,7 +1702,7 @@ export default function App() {
         <DashboardPanel
           token={token}
           hasTenantContext={Boolean(me.active_tenant_id)}
-          onNavigate={(nextTab) => setTab(nextTab)}
+          onNavigate={(nextTab) => setTab(nextTab === 'audit' ? 'reports' : nextTab)}
         />
       )}
 
@@ -1676,13 +1710,17 @@ export default function App() {
         <TeamPanel
           token={token}
           hasTenantContext={Boolean(me.active_tenant_id)}
+          canAdd={canDo('team', 'add')}
+          canEdit={canDo('team', 'edit')}
         />
       )}
 
-      {tab === 'audit' && (
-        <AuditTrailPanel
+      {tab === 'reports' && (
+        <ReportsPanel
           token={token}
+          isSuperadmin={me.is_superadmin}
           hasTenantContext={Boolean(me.active_tenant_id)}
+          tenants={tenants}
         />
       )}
 
@@ -1783,6 +1821,67 @@ export default function App() {
         </div>
       )}
       </main>
+
+      <Modal
+        title={govTenant ? `Tenant Governance & IP — ${govTenant.name}` : 'Tenant Governance'}
+        open={Boolean(govTenant)}
+        onClose={() => setGovTenant(null)}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!govTenant) return;
+            try {
+              await apiRequest(
+                `/api/v1/admin/tenants/${govTenant.id}/governance`,
+                {
+                  method: 'PATCH',
+                  body: JSON.stringify({
+                    status: govStatus,
+                    blocked_until: govBlockedUntil ? new Date(govBlockedUntil).toISOString() : null,
+                    superadmin_allowed_ips: govAllowIps.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean),
+                    superadmin_blocked_ips: govBlockIps.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean),
+                  }),
+                },
+                token,
+              );
+              setGovTenant(null);
+              setNotice(`Updated governance & IP rules for ${govTenant.name}`);
+              if (me) await refreshTenantData(token, me);
+            } catch (err) {
+              setNotice(err instanceof Error ? err.message : 'Failed to update governance');
+            }
+          }}
+          style={{ display: 'grid', gap: 10 }}
+        >
+          <label style={{ fontSize: 12, fontWeight: 600 }}>Tenant Access Mode</label>
+          <select value={govStatus} onChange={(e) => setGovStatus(e.target.value)}>
+            <option value="active">Active (Full Access)</option>
+            <option value="read_only">Read-Only (View Only, No Edits)</option>
+            <option value="blocked">Blocked (Login &amp; API Disabled)</option>
+            <option value="suspended">Suspended</option>
+          </select>
+
+          <label style={{ fontSize: 12, fontWeight: 600 }}>Timed Block Until (optional)</label>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input
+              type="datetime-local"
+              value={govBlockedUntil}
+              onChange={(e) => setGovBlockedUntil(e.target.value)}
+              style={{ flex: 1 }}
+            />
+            <button type="button" className="btn" onClick={() => setGovBlockedUntil('')}>Clear</button>
+          </div>
+
+          <label style={{ fontSize: 12, fontWeight: 600 }}>Superadmin IP Allowlist (empty = allow all)</label>
+          <textarea rows={2} value={govAllowIps} onChange={(e) => setGovAllowIps(e.target.value)} placeholder="One IP/CIDR per line" />
+
+          <label style={{ fontSize: 12, fontWeight: 600 }}>Superadmin IP Blocklist</label>
+          <textarea rows={2} value={govBlockIps} onChange={(e) => setGovBlockIps(e.target.value)} placeholder="One IP/CIDR per line" />
+
+          <button type="submit" className="btn btn-primary">Save Governance &amp; IP Rules</button>
+        </form>
+      </Modal>
 
       <Modal title="Update My Profile" open={showProfileModal} onClose={() => setShowProfileModal(false)}>
         <form onSubmit={handleUpdateProfile} style={{ display: 'grid', gap: 10 }}>

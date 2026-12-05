@@ -7,7 +7,7 @@ from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import AuthContext, require_menu, require_tenant
+from app.auth.deps import AuthContext, require_permission, require_tenant
 from app.database.models import Agent, ApprovalRequest, AuditLog, EmailDraft, Flow
 from app.database.session import get_db
 from app.email.service import create_email_draft_with_approval, execute_approved_email
@@ -55,7 +55,7 @@ class ApprovalDecideRequest(BaseModel):
 @router.post("/flows", response_model=FlowOut, status_code=status.HTTP_201_CREATED)
 async def create_flow(
     body: CreateFlowRequest,
-    auth: AuthContext = Depends(require_menu("flows")),
+    auth: AuthContext = Depends(require_permission("flows", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> FlowOut:
     assert auth.tenant is not None
@@ -100,7 +100,7 @@ async def create_flow(
 
 @router.get("/flows", response_model=list[FlowOut])
 async def list_flows(
-    auth: AuthContext = Depends(require_menu("flows")),
+    auth: AuthContext = Depends(require_permission("flows", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[FlowOut]:
     assert auth.tenant is not None
@@ -126,7 +126,7 @@ async def list_flows(
 async def run_flow(
     flow_id: UUID,
     body: RunFlowRequest,
-    auth: AuthContext = Depends(require_menu("flows")),
+    auth: AuthContext = Depends(require_permission("flows", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
