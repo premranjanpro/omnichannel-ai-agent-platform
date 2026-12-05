@@ -1,6 +1,8 @@
 # Omnichannel Enterprise AI Agent Platform
 
-A multi-tenant **Enterprise AI Agent Execution Platform** where businesses connect their own **Swagger / OpenAPI APIs**, **MCP Servers**, **RAG Knowledge Bases**, and **Omnichannel Channels** (WhatsApp, Voice/LiveKit, Web Chat) so AI agents can **plan, delegate, execute, verify, and recover** real business workflows.
+A multi-tenant **Enterprise AI Agent Execution Platform** where businesses connect their own **Swagger / OpenAPI APIs**, **MCP Servers**, **RAG Knowledge Bases**, and **Omnichannel Channels** (WhatsApp, Voice/LiveKit, Web Chat) so AI agents can **plan, delegate, execute, verify, and recover** real business workflows across any industry (Cab, Hospital, Travel, School, Real Estate, E-commerce) without changing backend code.
+
+![Admin Dashboard & Incident Center](docs/screenshots/admin-dashboard.png)
 
 ---
 
@@ -33,17 +35,66 @@ A multi-tenant **Enterprise AI Agent Execution Platform** where businesses conne
 
 ---
 
-## Implemented Platform Capabilities
+## Platform Tour & Screenshots
 
-| Layer | What Is Implemented Today |
-| :--- | :--- |
-| **Dynamic Swagger-to-Tool Engine** | OpenAPI 3.0/3.1 & Swagger 2.0 (JSON/YAML URL & file upload), `$ref`/`allOf` resolution, encrypted per-tenant credentials (`Bearer`, `API Key`, `Basic`, `OAuth2`), JSON Schema pre-validation, `Idempotency-Key` + retries, AI response field filtering, SSRF egress blocking, version diffing, and Top-K tool discovery (`100+` tools). |
-| **Enterprise MCP Hub** | Multi-transport client (`streamable_http`, `sse`, `stdio`), separate **Tools**, **Resources**, and **Prompts** discovery/invocation, federated multi-server catalog, 3-failure circuit breaker + incident reporting, per-tool permissions & confirmation gate, schema diffing, and redacted execution logs. |
-| **Agent Orchestration (Option C)** | Dynamic planner (`ExecutionPlan`), tool-enabled specialist delegation (`delegate_task_to_specialist`), parallel (`asyncio.gather`) & conditional steps, durable PostgreSQL checkpoints (`PENDING → RUNNING → WAITING_APPROVAL → COMPLETED / FAILED / COMPENSATED`), post-mutation verifier, compensation policy, and **Agent Run Replay**. |
-| **Heartbeat Timers & Routines** | Paperclip-style optional heartbeat intervals (`5m`/`15m`/`30m`/`60m`), recurring `AgentRoutine`s, strict wakeup rules (`@mention` alone never wakes), and HMAC-signed external webhook runners (OpenClaw). |
-| **Omnichannel & Realtime** | WhatsApp Cloud API (`X-Hub-Signature-256` + `wamid` deduplication + voice-note STT), Voice/LiveKit (`X-Voice-Secret` / `X-Voice-Signature` + dynamic STT/TTS per tenant), Public Web Chat, and Realtime WebSocket Inbox with monotonic `seq` + missed-event recovery. |
-| **RAG & Evaluation** | PDF, DOCX, TXT, MD, CSV, JSON, and SSRF-validated website URL ingestion (`POST /api/v1/knowledge-bases/{id}/ingest-url`), role-scoped hybrid retrieval, conversational query rewriting, confidence gate, and inline citations. |
-| **Operations & Security** | Unified Deduplicated Incident Center on Dashboard, RBAC & menu permissions, Superadmin tenant quota/silent-login console, Cost Ledger (Fast vs Deep model routing), GDPR tenant data export/deletion, and Mailpit local email testing. |
+### 1. Multi-Tenant Auth, RBAC & Superadmin Console
+- Tenant workspaces are strictly isolated by `tenant_id` across every database table, encrypted vault entry, tool, and conversation.
+- **Superadmin Console**: Inspect Postgres, Redis, and SMTP/Mailpit health, apply token/RPM quotas, and perform audited silent logins into any tenant.
+- **Team & RBAC**: Granular role and per-menu permissions (`owner`, `admin`, `manager`, `operator`, `viewer`).
+
+| Workspace Sign In & Create Tenant | Superadmin Health & Quotas | Team & RBAC Permissions |
+| :---: | :---: | :---: |
+| ![Workspace Sign In](docs/screenshots/01-auth-workspace.jpg) | ![Superadmin Console](docs/screenshots/02-superadmin-console.jpg) | ![Team RBAC](docs/screenshots/team-rbac.png) |
+
+---
+
+### 2. Dynamic Swagger-to-Tool Engine & Enterprise MCP Hub
+- **6-Step Business API Setup (`BusinessApisPage.tsx`)**:
+  1. **Connect API**: Paste a Swagger/OpenAPI URL or upload a `.json` / `.yaml` / `.yml` spec (OpenAPI 3.0/3.1 & Swagger 2.0 supported with `$ref` / `allOf` resolution).
+  2. **Import & Parse**: Auto-detects endpoints, parameters, request/response schemas, security schemes, and risk level (`read`, `write_confirm`, `sensitive`, `restricted`).
+  3. **Configure Credentials**: Stores `Bearer`, `API Key` (header/query), `Basic`, or `OAuth2` secrets encrypted via Fernet in `SecretVaultEntry`.
+  4. **Review, Edit & Test**: Edit AI descriptions, set `requires_confirmation`, and run sandbox **Test API** calls with pre-execution `jsonschema` validation.
+  5. **Version Diff**: Run **Check API Updates** (`diff-openapi`) to catch added, removed, or breaking parameter changes before updating production tools.
+  6. **Top-K Tool Discovery**: When 100–500+ tools exist, `discover_relevant_tools` selects only the most relevant tools for each user query (plus `search_available_tools`).
+- **Enterprise MCP Hub (`McpHubCard.tsx`)**:
+  - Supports **Streamable HTTP**, legacy **SSE**, and **STDIO** transports.
+  - Maintains **Tools**, **Resources**, and **Prompts** as separate MCP protocol primitives.
+  - Federates tools across multiple MCP servers (e.g. Booking MCP + Payment MCP + Driver MCP), enforces per-tool policies, opens a **3-failure circuit breaker** with deduplicated Incident Center alerts, and logs redacted call summaries.
+
+![Plugins & Role-Scoped Business APIs](docs/screenshots/05-plugins-business-apis.jpg)
+
+---
+
+### 3. Option C Agent Orchestration, Visual Flows & Run Replay
+- **Dynamic Planner (`app/orchestration/planner.py`)**: Breaks complex requests into dependency DAGs (`ExecutionPlan`) with `parallel_group`s (executed concurrently via `asyncio.gather`), confirmation gates, post-mutation verification tools, and compensation policies (e.g. `booking_kept_pending_payment` instead of blindly deleting bookings).
+- **Tool-Enabled Specialist Delegation (`app/delegation/broker.py`)**: Specialist agents execute delegated sub-tasks using their own role-scoped tools and action budgets.
+- **Durable Checkpoints & Agent Run Replay (`RunReplayPanel.tsx`)**: Every step is persisted in PostgreSQL (`PENDING → RUNNING → WAITING_APPROVAL → COMPLETED / FAILED / COMPENSATED`) with a chronological Run Replay timeline (sensitive keys redacted) and **Approve & Resume** / **Resume from Checkpoint** controls.
+- **Visual Flow Builder (`FlowBuilder.tsx`)**: `@xyflow/react` canvas with `{{variable}}` / `{{last_tool_result.field}}` interpolation, per-step `Idempotency-Key`, and `POST /api/v1/workflows/runs/{run_id}/resume`.
+- **Heartbeats & Routines**: Paperclip-style heartbeat timers (`5m`–`60m`), recurring `AgentRoutine`s, strict wakeup rules (`@mention` alone never wakes), and HMAC-signed OpenClaw external runners.
+
+| Visual Flow Builder | API Traffic & Run Replay | Admin AI Copilot |
+| :---: | :---: | :---: |
+| ![Visual Flow Builder](docs/screenshots/04-flow-builder.jpg) | ![Reports & Traffic](docs/screenshots/06-reports-traffic.jpg) | ![Admin Copilot](docs/screenshots/admin-copilot.png) |
+
+---
+
+### 4. Role-Scoped RAG Knowledge Base & Omnichannel Inbox
+- **Role-Scoped RAG (`RagPanel.tsx`)**: Ingest PDF, DOCX, TXT, MD, CSV, JSON, and SSRF-validated website URLs (`POST /api/v1/knowledge-bases/{id}/ingest-url`). Access is scoped by `audience_role` (`all`, `customer`, `associate`, `driver`, etc.), with conversational query rewriting, confidence gating, and inline citations.
+- **WhatsApp Cloud API**: `X-Hub-Signature-256` verification, Redis `wamid` deduplication (prevents duplicate bookings from duplicate Meta webhooks), voice-note STT, and template messaging.
+- **Voice / LiveKit**: `X-Voice-Secret` / `X-Voice-Signature` HMAC webhook auth and dynamic per-tenant `stt_provider`, `tts_provider`, and `voice_id`.
+- **Realtime Inbox**: WebSocket stream with monotonic `seq`, `delivery_status`, and `after_seq` missed-event recovery (`WS /ws/inbox?after_seq=N` + `GET /api/v1/realtime/events`).
+
+| Role-Scoped RAG Knowledge | Public Web Chat | Rich UI Chat Blocks |
+| :---: | :---: | :---: |
+| ![RAG Knowledge](docs/screenshots/03-rag-knowledge.jpg) | ![Public Web Chat](docs/screenshots/public-chat-puruva.png) | ![Rich UI Blocks](docs/screenshots/public-chat-rich-ui.png) |
+
+---
+
+## Security & Operations Highlights
+- **SSRF Protection**: Blocks private/loopback/link-local IPs, `localhost`, `.internal`, and `169.254.169.254` with DNS rebinding checks and `follow_redirects=False`.
+- **Deduplicated Incident Center**: LLM `429`/`401`/`403` errors, MCP circuit-breaker opens, agent/worker failures, and RAG errors are deduplicated on the Dashboard and auto-clear when resolved.
+- **Cost Ledger**: Tracks Fast vs Deep model tier routing and per-tenant savings.
+- **GDPR Compliance**: `GET /api/v1/tenants/me/export` (no secrets exposed) and `DELETE /api/v1/tenants/me/data?confirm=DELETE`.
 
 ---
 
@@ -64,7 +115,7 @@ docker compose up -d --build
 | **Backend API & Swagger** | http://localhost:8000/docs | FastAPI OpenAPI documentation & REST/WebSocket endpoints |
 | **Sample Business API** | http://localhost:8001/docs | Reference business backend for testing Swagger imports |
 | **Mailpit (Local Email)** | http://localhost:8025 | Captures transactional & approval-gated emails locally |
-| **PostgreSQL / Redis** | `localhost:5432` / `localhost:6379` | Durable state, pgvector/JSON, ARQ queues, Pub/Sub |
+| **PostgreSQL / Redis** | `localhost:5432` / `localhost:6379` | Durable state, checkpoints, ARQ queues, Pub/Sub |
 
 ---
 
@@ -75,7 +126,7 @@ cd projects/agent-platform-api
 ..\..\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Latest verified test suite result: **`54 passed`** across Swagger/OpenAPI, MCP Hub, Orchestration Planner & Replay, Workflows, WhatsApp/Voice/Realtime, RAG, Incidents, and Heartbeats.
+Latest verified test suite result: **`54 passed`** across Swagger/OpenAPI (Cab, Hospital, Travel), MCP Hub, Orchestration Planner & Replay, Workflows, WhatsApp/Voice/Realtime, RAG, Incidents, and Heartbeats.
 
 ---
 
