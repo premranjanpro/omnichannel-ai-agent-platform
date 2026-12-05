@@ -81,5 +81,18 @@ Latest verified test suite result: **`54 passed`** across Swagger/OpenAPI, MCP H
 
 ## Documentation
 
+- **[Master HTML Portal](index.html)** — Interactive searchable portal with features, screenshots, known issues, and developer links.
 - **[Complete Platform Index & Visual Walkthrough](docs/INDEX.md)** — Detailed module-by-module guide with architecture, endpoints, security controls, and live screenshots.
 - **[Future Features & Known Issues](docs/FUTURE_FEATURES.md)** — Honest audit of current gaps and the upcoming enterprise roadmap.
+
+### Developer & Design Guides (`docs/dev/`)
+1. [01. Architecture & System Design](docs/dev/01_ARCHITECTURE_AND_SYSTEM_DESIGN.md)
+2. [02. Database Schema & Models](docs/dev/02_DATABASE_SCHEMA_AND_MODELS.md)
+3. [03. API Reference & Endpoints](docs/dev/03_API_REFERENCE_AND_ENDPOINTS.md)
+4. [04. Security & Tenant Isolation](docs/dev/04_SECURITY_AND_TENANT_ISOLATION.md)
+5. [05. MCP & Dynamic Swagger Integration](docs/dev/05_MCP_AND_SWAGGER_INTEGRATION_GUIDE.md)
+6. [06. Orchestration & Workflow Guide (Option C)](docs/dev/06_ORCHESTRATION_AND_WORKFLOW_GUIDE.md)
+7. [07. Frontend Design System & UI Guide](docs/dev/07_FRONTEND_DESIGN_SYSTEM_AND_UI_GUIDE.md)
+8. [08. Omnichannel Webhooks & Realtime](docs/dev/08_OMNICHANNEL_WEBHOOKS_AND_REALTIME.md)
+9. [09. Local Dev, Docker & Testing](docs/dev/09_LOCAL_DEV_DOCKER_AND_TESTING.md)
+10. [10. Contributing & Code Standards](docs/dev/10_CONTRIBUTING_AND_CODE_STANDARDS.md)

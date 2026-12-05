@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#4f46e5" />
-  <meta name="description" content="Offline-capable 100x FDE Master Index & Architecture Blueprint for Universal AI Agent Platform." />
+  <meta name="description" content="Enterprise AI Agent Execution Platform — Master Index, Architecture, Developer Guides & Future Roadmap." />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <title>Universal AI Agent Platform — Master Plan (Offline PWA)</title>
+  <title>Universal AI Agent Platform — Master Index</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -24,7 +24,7 @@
       --code-bg: #090d16;
     }
     [data-theme="light"] {
-      --bg: #ffffff;
+      --bg: #f8fafc;
       --bg-elev: #ffffff;
       --bg-card: #ffffff;
       --text: #0f172a;
@@ -36,220 +36,48 @@
     }
     * { box-sizing: border-box; }
     html { scroll-behavior: smooth; }
-    body {
-      margin: 0;
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.65;
-    }
-    /* Header */
-    .topbar {
-      position: sticky;
-      top: 0;
-      z-index: 40;
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 10px 18px;
-      background: var(--bg-elev);
-      border-bottom: 1px solid var(--border);
-    }
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-weight: 700;
-      font-size: 1rem;
-      white-space: nowrap;
-    }
+    body { margin: 0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.65; }
+    .topbar { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; gap: 12px; padding: 10px 18px; background: var(--bg-elev); border-bottom: 1px solid var(--border); }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1rem; white-space: nowrap; }
     .brand img { width: 28px; height: 28px; border-radius: 6px; }
-    .search-wrap {
-      flex: 1;
-      max-width: 420px;
-      margin-left: auto;
-    }
-    .search-wrap input {
-      width: 100%;
-      padding: 7px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      color: var(--text);
-      font-size: 0.9rem;
-      outline: none;
-    }
+    .search-wrap { flex: 1; max-width: 420px; margin-left: auto; }
+    .search-wrap input { width: 100%; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.9rem; outline: none; }
     .search-wrap input:focus { border-color: var(--accent); }
-    .btn {
-      padding: 6px 12px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--bg-card);
-      color: var(--text);
-      cursor: pointer;
-      font-size: 0.84rem;
-      font-weight: 600;
-      white-space: nowrap;
-    }
+    .btn { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); cursor: pointer; font-size: 0.84rem; font-weight: 600; white-space: nowrap; text-decoration: none; }
     .btn:hover { border-color: var(--accent); }
-    .btn-primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #fff;
-      display: none;
-    }
-    .badge {
-      font-size: 0.75rem;
-      padding: 3px 9px;
-      border-radius: 999px;
-      font-weight: 600;
-      border: 1px solid var(--border);
-      white-space: nowrap;
-    }
-    .badge.online { color: var(--green); border-color: rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.1); }
-    .badge.offline { color: var(--amber); border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.1); }
+    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; display: none; }
+    .badge { padding: 3px 9px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; border: 1px solid var(--border); }
+    .badge.online { color: var(--green); border-color: rgba(34,197,94,0.4); }
+    .badge.offline { color: var(--amber); border-color: rgba(245,158,11,0.4); }
     .menu-btn { display: none; }
-
-    /* Layout */
-    .layout {
-      display: grid;
-      grid-template-columns: 270px 1fr;
-      max-width: 1400px;
-      margin: 0 auto;
-    }
-    .sidebar {
-      position: sticky;
-      top: 53px;
-      height: calc(100vh - 53px);
-      overflow-y: auto;
-      padding: 18px 14px;
-      border-right: 1px solid var(--border);
-      background: var(--bg-elev);
-    }
-    .sidebar h4 {
-      margin: 0 0 10px 8px;
-      font-size: 0.75rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--text-muted);
-    }
-    .nav-link {
-      display: block;
-      padding: 7px 10px;
-      margin-bottom: 3px;
-      border-radius: 7px;
-      color: var(--text-muted);
-      text-decoration: none;
-      font-size: 0.87rem;
-      font-weight: 500;
-    }
-    .nav-link:hover, .nav-link.active {
-      background: var(--accent-soft);
-      color: var(--text);
-    }
-    .content {
-      padding: 28px 36px 80px;
-      min-width: 0;
-    }
-    .hero {
-      padding: 22px 24px;
-      border-radius: 14px;
-      background: linear-gradient(135deg, rgba(79,70,229,0.18), rgba(6,182,212,0.10));
-      border: 1px solid var(--border);
-      margin-bottom: 28px;
-    }
-    .hero h1 { margin: 0 0 8px; font-size: 1.75rem; line-height: 1.25; }
-    .hero p { margin: 0; color: var(--text-muted); }
-
-    section.card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 22px 24px;
-      margin-bottom: 22px;
-      scroll-margin-top: 72px;
-    }
-    section.card.hidden { display: none; }
-    h2 {
-      margin: 0 0 14px;
-      font-size: 1.32rem;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 8px;
-    }
-    h3 { margin: 18px 0 8px; font-size: 1.05rem; color: var(--accent); }
-    ul, ol { padding-left: 20px; margin: 8px 0; }
-    li { margin-bottom: 6px; }
-    code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.85em;
-      background: var(--code-bg);
-      padding: 2px 6px;
-      border-radius: 5px;
-      border: 1px solid var(--border);
-    }
-    pre {
-      background: var(--code-bg);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 14px;
-      overflow-x: auto;
-      font-size: 0.83rem;
-      line-height: 1.5;
-    }
+    .layout { display: grid; grid-template-columns: 270px 1fr; min-height: calc(100vh - 53px); }
+    .sidebar { border-right: 1px solid var(--border); padding: 16px 12px; position: sticky; top: 53px; height: calc(100vh - 53px); overflow-y: auto; background: var(--bg-elev); }
+    .sidebar h4 { margin: 14px 10px 6px; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); }
+    .nav-link { display: block; padding: 7px 10px; border-radius: 7px; color: var(--text-muted); text-decoration: none; font-size: 0.86rem; margin-bottom: 2px; }
+    .nav-link:hover { background: var(--accent-soft); color: var(--text); }
+    .content { padding: 26px 32px 80px; max-width: 1080px; }
+    .card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 20px 22px; margin-bottom: 20px; }
+    .card.hidden { display: none; }
+    h1, h2, h3 { margin-top: 0; line-height: 1.3; }
+    h1 { font-size: 1.75rem; margin-bottom: 8px; }
+    h2 { font-size: 1.25rem; margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85em; background: var(--code-bg); padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border); }
+    pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px; overflow-x: auto; font-size: 0.83rem; line-height: 1.5; }
     .table-wrap { overflow-x: auto; margin: 12px 0; }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.88rem;
-    }
-    th, td {
-      text-align: left;
-      padding: 9px 11px;
-      border-bottom: 1px solid var(--border);
-      vertical-align: top;
-    }
-    th {
-      background: var(--bg-elev);
-      font-weight: 700;
-      color: var(--text);
-    }
-    .callout {
-      padding: 12px 15px;
-      border-left: 4px solid var(--accent);
-      background: var(--accent-soft);
-      border-radius: 0 8px 8px 0;
-      margin: 12px 0;
-      font-size: 0.92rem;
-    }
-    .pill {
-      display: inline-block;
-      padding: 2px 8px;
-      border-radius: 999px;
-      font-size: 0.75rem;
-      font-weight: 600;
-      background: var(--accent-soft);
-      color: var(--accent);
-      border: 1px solid rgba(99,102,241,0.3);
-      margin: 2px 4px 2px 0;
-    }
-    .empty-search {
-      display: none;
-      text-align: center;
-      padding: 40px 20px;
-      color: var(--text-muted);
-    }
-
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 9px 11px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: var(--bg-elev); font-weight: 700; }
+    .callout { padding: 12px 15px; border-left: 4px solid var(--accent); background: var(--accent-soft); border-radius: 0 8px 8px 0; margin: 12px 0; font-size: 0.92rem; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(99,102,241,0.3); margin: 2px 4px 2px 0; }
+    .shot-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 12px; }
+    .shot { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg-elev); }
+    .shot img { width: 100%; display: block; border-bottom: 1px solid var(--border); }
+    .shot div { padding: 8px 10px; font-size: 0.82rem; font-weight: 600; }
+    .empty-search { display: none; text-align: center; padding: 40px 20px; color: var(--text-muted); }
     @media (max-width: 900px) {
       .menu-btn { display: inline-block; }
       .layout { grid-template-columns: 1fr; }
-      .sidebar {
-        position: fixed;
-        left: -290px;
-        top: 53px;
-        width: 270px;
-        z-index: 50;
-        transition: left 0.2s ease;
-      }
+      .sidebar { position: fixed; left: -290px; top: 53px; width: 270px; z-index: 50; transition: left 0.2s ease; }
       .sidebar.open { left: 0; }
       .content { padding: 18px 16px 60px; }
     }
@@ -260,10 +88,10 @@
     <button class="btn menu-btn" id="menuBtn" aria-label="Toggle Menu">☰</button>
     <div class="brand">
       <img src="./icon.svg" alt="AgentOS" />
-      <span>AgentOS Master Plan</span>
+      <span>Enterprise AI Agent Platform</span>
     </div>
     <div class="search-wrap">
-      <input type="search" id="searchInput" placeholder="Search sections, plugins, keys, LiveKit, WhatsApp..." />
+      <input type="search" id="searchInput" placeholder="Search features, MCP, Swagger, Orchestration, WhatsApp, docs..." />
     </div>
     <span class="badge online" id="netBadge">Online</span>
     <button class="btn btn-primary" id="installBtn">Install App</button>
@@ -272,431 +100,140 @@
 
   <div class="layout">
     <aside class="sidebar" id="sidebar">
-      <h4>Master Index</h4>
-      <a class="nav-link" href="#sec-impl">0A. Implemented vs Future</a>
-      <a class="nav-link" href="#sec-auth">0B. Register, Verify &amp; Reset Mail</a>
-      <a class="nav-link" href="#sec-superadmin">0C. Superadmin Setup Checklist</a>
-      <a class="nav-link" href="#sec-tenant-setup">0D. Tenant Setup Checklist</a>
-      <a class="nav-link" href="#sec-docker-prod">0E. Docker Guide &amp; Live Testing</a>
-      <a class="nav-link" href="#sec-1">1. System Requirements</a>
-      <a class="nav-link" href="#sec-projects">2. Total Projects (6 Apps)</a>
-      <a class="nav-link" href="#sec-2">3. AI Agent &amp; API Keys</a>
-      <a class="nav-link" href="#sec-3">3. Agent Task Catalogue</a>
-      <a class="nav-link" href="#sec-4">4. Tools &amp; 50+ Plugins</a>
-      <a class="nav-link" href="#sec-5">5. Add Any Plugin Tomorrow</a>
-      <a class="nav-link" href="#sec-6">6. WhatsApp + LiveKit Connect</a>
-      <a class="nav-link" href="#sec-7">7. Full Logging &amp; Audit</a>
-      <a class="nav-link" href="#sec-8">8. Tenant Use-Cases (12+)</a>
-      <a class="nav-link" href="#sec-9">9. Real SaaS Product Needs</a>
-      <a class="nav-link" href="#sec-10">10. Gaps, Risks &amp; Fixes</a>
-      <a class="nav-link" href="#sec-11">11. Pros, Cons &amp; Best Choice</a>
+      <h4>Platform Overview</h4>
+      <a class="nav-link" href="#sec-overview">1. Implemented Features</a>
+      <a class="nav-link" href="#sec-swagger-mcp">2. Swagger Engine &amp; MCP Hub</a>
+      <a class="nav-link" href="#sec-orchestration">3. Option C Orchestration &amp; Replay</a>
+      <a class="nav-link" href="#sec-channels">4. Omnichannel &amp; RAG</a>
+      <a class="nav-link" href="#sec-screenshots">5. UI Screenshots</a>
+      <h4>Engineering &amp; Design</h4>
+      <a class="nav-link" href="#sec-devdocs">6. 10 Developer &amp; Design Docs</a>
+      <a class="nav-link" href="#sec-issues">7. Known Issues (Honest Audit)</a>
+      <a class="nav-link" href="#sec-future">8. Future Features Roadmap</a>
+      <a class="nav-link" href="#sec-quickstart">9. Docker &amp; Testing</a>
     </aside>
 
-    <main class="content" id="mainContent">
-      <div class="hero">
-        <h1>Universal AI Agent Platform — 100x FDE Master Index</h1>
-        <p>
-          Offline-capable PWA blueprint covering System Requirements, AI Agent Engine, Required API Keys,
-          Complete Agent Tasks, 50+ Plugins, Meta WhatsApp + LiveKit Voice Connect, Full Audit Logs,
-          Gaps, and Architecture Trade-Offs.
-        </p>
-      </div>
+    <main class="content">
+      <section class="card" id="sec-overview">
+        <h1>Omnichannel Enterprise AI Agent Platform</h1>
+        <p>Multi-tenant AI Agent Execution Platform combining a <strong>Dynamic Swagger-to-Tool Engine</strong>, an <strong>Enterprise MCP Hub</strong>, and an <strong>Option C Orchestration Engine</strong> (Dynamic Planning + Specialist Delegation + Durable PostgreSQL Checkpoints + Run Replay).</p>
+        <div>
+          <span class="pill">OpenAPI 2.0 / 3.0 / 3.1</span>
+          <span class="pill">MCP Tools / Resources / Prompts</span>
+          <span class="pill">Durable Checkpoints &amp; Run Replay</span>
+          <span class="pill">WhatsApp · Voice · Web Chat</span>
+          <span class="pill">54/54 Backend Tests Passing</span>
+        </div>
+      </section>
 
-      <div class="empty-search" id="emptySearch">
-        No matching sections found. Clear the search box to view all sections.
-      </div>
-
-      <!-- SECTION 0A: IMPLEMENTED VS FUTURE -->
-      <section class="card" id="sec-impl">
-        <h2>0A. Kya-Kya Implemented Hai (Phases 1–24) vs Future Roadmap</h2>
+      <section class="card" id="sec-swagger-mcp">
+        <h2>2. Dynamic Swagger Engine &amp; Enterprise MCP Hub</h2>
         <div class="table-wrap">
           <table>
-            <thead>
-              <tr><th>Module / Feature</th><th>Status</th><th>Exact Files / Endpoints / Details</th></tr>
-            </thead>
+            <thead><tr><th>Engine</th><th>Implemented Capabilities</th></tr></thead>
             <tbody>
-              <tr><td><strong>Multi-Tenant Auth, Verification &amp; Reset</strong></td><td><span class="badge online">Implemented</span></td><td><code>POST /api/v1/auth/register-tenant</code>, <code>/login</code>, <code>/me</code>, <code>/verify-email</code>, <code>/resend-verification</code>, <code>/forgot-password</code>, <code>/reset-password</code> (<code>app/auth/router.py</code>, <code>app/core/mailer.py</code>).</td></tr>
-              <tr><td><strong>Database &amp; Migrations (0001 → 0014)</strong></td><td><span class="badge online">Implemented</span></td><td>Live PostgreSQL 16 + <code>pgvector</code> HNSW + RLS (<code>alembic/versions/0001..0014</code>).</td></tr>
-              <tr><td><strong>Hybrid RAG (BM25 + pgvector HNSW + RRF)</strong></td><td><span class="badge online">Implemented</span></td><td><code>app/rag/ingestion.py</code> syncs <code>embedding_vec</code>; <code>app/rag/retriever.py</code> runs native <code>&lt;=&gt;</code> SQL on Postgres with Python fallback on SQLite.</td></tr>
-              <tr><td><strong>Multi-Model AI Studio (Global + Tenant)</strong></td><td><span class="badge online">Implemented</span></td><td><code>/api/v1/models</code> supports OpenAI, Groq, Google Gemini, Anthropic, Ollama/vLLM local endpoints + <code>model_used</code> &amp; <code>reason_log</code>.</td></tr>
-              <tr><td><strong>Meta WhatsApp Cloud API + STT + Campaigns</strong></td><td><span class="badge online">Implemented</span></td><td>Webhook HMAC verify, 24h window check, Voice-note <code>.ogg</code> auto-STT (<code>app/channels/whatsapp/stt.py</code>), Templates &amp; Broadcasts (<code>/api/v1/campaigns/whatsapp</code>), conditional Contacts tab.</td></tr>
-              <tr><td><strong>LiveKit Voice + Outbound + Warm Transfer + Public Call AI</strong></td><td><span class="badge online">Implemented</span></td><td><code>/api/v1/channels/voice/connect</code>, <code>/outbound</code>, <code>/calls/{id}/warm-transfer</code>, plus Public Chat <strong>Call AI</strong> modal (<code>public-chat-web/src/CallModal.tsx</code>).</td></tr>
-              <tr><td><strong>S3/R2 Storage + CSV &amp; PDF Reports</strong></td><td><span class="badge online">Implemented</span></td><td><code>app/core/storage.py</code> (<code>S3StorageBackend</code> + <code>LocalStorageBackend</code>), <code>/api/v1/files/generate-csv</code>, <code>/generate-pdf</code>, JWT-signed <code>/download/{token}</code>.</td></tr>
-              <tr><td><strong>Redis-Backed Multi-Worker State</strong></td><td><span class="badge online">Implemented</span></td><td><code>app/core/redis_client.py</code> backs <code>public_chat_limiter</code>, <code>faq_cache</code>, <code>customer_otp_store</code>, and <code>realtime_hub</code> Pub/Sub.</td></tr>
-              <tr><td><strong>Admin Studio &amp; Public Chat UIs</strong></td><td><span class="badge online">Implemented</span></td><td>SaaS Sidebar UI with Signup/Forgot/Reset/Verify, Approvals, Evals &amp; Shadow Replay, Campaigns &amp; White-Label Branding, Superuser Quotas &amp; Global Logs.</td></tr>
-              <tr><td><strong>12 Learning Labs (<code>experiments/</code>)</strong></td><td><span class="badge online">Implemented</span></td><td><code>experiments/lab_01_...py</code> through <code>lab_12_...py</code> covering isolation, RAG benchmarks, SSRF, vault, HMAC, LiveKit, PDF/CSV.</td></tr>
-              <tr><td><strong>Future Roadmap (Next)</strong></td><td><span class="badge offline">Planned</span></td><td>Stripe/Razorpay self-serve checkout UI, scheduled recurring campaign cron jobs, enterprise SAML/SSO, native iOS/Android SDKs, multi-region active-active failover.</td></tr>
+              <tr>
+                <td><strong>Dynamic Swagger-to-Tool</strong><br/><code>app/tools/</code></td>
+                <td>OpenAPI 3.0/3.1 &amp; Swagger 2.0 (JSON/YAML URL &amp; file upload), <code>$ref</code>/<code>allOf</code> resolution, encrypted vault credentials (<code>Bearer</code>, <code>API Key</code>, <code>Basic</code>, <code>OAuth2</code>), JSON Schema pre-validation, <code>Idempotency-Key</code> + retries, response field filtering, SSRF protection, version diffing, and Top-K tool discovery for 100+ tools.</td>
+              </tr>
+              <tr>
+                <td><strong>Enterprise MCP Hub</strong><br/><code>app/mcp/</code></td>
+                <td><code>streamable_http</code>, <code>sse</code>, and <code>stdio</code> transports; separate <strong>Tools</strong>, <strong>Resources</strong>, and <strong>Prompts</strong> primitives; multi-server tool federation; 3-failure circuit breaker + incident reporting; per-tool policies &amp; confirmation gates; schema diffing; redacted <code>McpExecutionLog</code>.</td>
+              </tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <!-- SECTION 0B: REGISTER, VERIFY & PASSWORD RESET -->
-      <section class="card" id="sec-auth">
-        <h2>0B. Register Par Tenant Verify Kaise Hoga, Mail Kya Jayega &amp; Password Reset Flow</h2>
-        <h3>1. Tenant Signup &amp; Email Verification Flow</h3>
-        <ol>
-          <li>User <strong>Create Tenant</strong> tab par <code>Business Name</code>, <code>Workspace Slug</code>, <code>Full Name</code>, <code>Email</code>, aur <code>Password</code> submit karta hai (<code>POST /api/v1/auth/register-tenant</code>).</li>
-          <li>Backend <code>User</code> (<code>email_verified=false</code>), <code>Tenant</code> (<code>status="active", plan="free"</code>), aur <code>TenantMembership(role="owner")</code> create karta hai aur 15-minute TTL wala <strong>6-digit OTP</strong> issue karta hai.</li>
-          <li><strong>Verification Mail Content:</strong>
-            <pre>Subject: Verify your AgentOS workspace: &lt;Business Name&gt;
-Body:
-Hi &lt;Full Name&gt;,
-Welcome to AgentOS! Your workspace '&lt;Business Name&gt;' is created.
-Enter this 6-digit verification code (valid for 15 minutes): &lt;123456&gt;</pre>
-          </li>
-          <li><strong>Verify Karna:</strong> Admin UI top banner me user 6-digit OTP daal kar <code>Verify</code> click karta hai (<code>POST /api/v1/auth/verify-email</code>) → <code>email_verified = true</code>. Code expire hone par <code>Resend Code</code> (<code>POST /api/v1/auth/resend-verification</code>) use kar sakta hai.</li>
-          <li><strong>Note on Mail Delivery:</strong> Agar <code>SMTP_HOST</code> set hai to real email SMTP/STARTTLS se jata hai; dev/test me mail <code>app/core/mailer.py</code> ke local outbox me log hota hai.</li>
-        </ol>
-        <h3>2. Forgot Password &amp; Password Reset Flow</h3>
-        <ol>
-          <li>Login screen par <strong>Forgot Password?</strong> click karke email submit karein (<code>POST /api/v1/auth/forgot-password</code>). Security ke liye API hamesha <code>200 OK</code> return karti hai (email enumeration block).</li>
-          <li>Account exist hone par 15-min TTL wala <strong>6-digit Reset Code</strong> mail hota hai:
-            <pre>Subject: AgentOS Password Reset Code
-Body: Your AgentOS password reset code (valid for 15 min): &lt;654321&gt;</pre>
-          </li>
-          <li>User <code>6-digit Reset Code</code> aur <code>New Password</code> (min 8 chars) submit karta hai (<code>POST /api/v1/auth/reset-password</code>) → bcrypt/argon2 hash update ho jata hai.</li>
-        </ol>
+      <section class="card" id="sec-orchestration">
+        <h2>3. Option C Orchestration, Workflows &amp; Run Replay</h2>
+        <ul>
+          <li><strong>Dynamic Planner (<code>app/orchestration/planner.py</code>)</strong>: Generates dependency DAGs with <code>parallel_group</code>s, confirmation gates, post-mutation verification tools, and compensation policies.</li>
+          <li><strong>Tool-Enabled Specialists (<code>app/delegation/broker.py</code>)</strong>: Specialist agents execute with their own role-scoped tools, <code>allowed_tool_names_json</code>, and depth guards.</li>
+          <li><strong>Durable Checkpoints &amp; Run Replay</strong>: <code>PENDING → RUNNING → WAITING_APPROVAL → COMPLETED / FAILED / COMPENSATED</code> stored in PostgreSQL with chronological replay (sensitive fields redacted) and <strong>Approve &amp; Resume</strong> UI.</li>
+          <li><strong>Resumable Visual Flows &amp; Heartbeats</strong>: <code>@xyflow/react</code> workflows with <code>{{variable}}</code> interpolation + Paperclip-style heartbeat timers, recurring <code>AgentRoutine</code>s, and OpenClaw external webhook runners.</li>
+        </ul>
       </section>
 
-      <!-- SECTION 0C: SUPERADMIN CONFIGURATION -->
-      <section class="card" id="sec-superadmin">
-        <h2>0C. Superadmin Ko Kya-Kya Configure Karna Padega (<code>premranjan.pro@gmail.com</code>)</h2>
+      <section class="card" id="sec-channels">
+        <h2>4. Omnichannel, RAG &amp; Operations</h2>
+        <ul>
+          <li><strong>WhatsApp Cloud API</strong>: <code>X-Hub-Signature-256</code> verification, Redis-backed <code>wamid</code> deduplication, audio voice-note STT, and Meta templates.</li>
+          <li><strong>Voice / LiveKit</strong>: <code>X-Voice-Secret</code> / <code>X-Voice-Signature</code> HMAC auth and dynamic per-tenant <code>stt_provider</code>, <code>tts_provider</code>, and <code>voice_id</code>.</li>
+          <li><strong>Realtime Inbox</strong>: Monotonic <code>seq</code> ordering, <code>delivery_status</code>, and <code>after_seq</code> missed-event recovery.</li>
+          <li><strong>RAG &amp; Operations</strong>: PDF/DOCX/TXT/MD/CSV/JSON + SSRF-safe website URL ingestion, Incident Center deduplication, Cost Ledger, and GDPR tenant export/deletion.</li>
+        </ul>
+      </section>
+
+      <section class="card" id="sec-screenshots">
+        <h2>5. Live Platform Screenshots</h2>
+        <div class="shot-grid">
+          <div class="shot"><img src="./docs/screenshots/01-auth-workspace.jpg" alt="Auth Workspace" /><div>1. Sign In &amp; Create Workspace</div></div>
+          <div class="shot"><img src="./docs/screenshots/02-superadmin-console.jpg" alt="Superadmin" /><div>2. Superadmin Health &amp; Quotas</div></div>
+          <div class="shot"><img src="./docs/screenshots/admin-dashboard.png" alt="Dashboard" /><div>3. Dashboard &amp; Incident Center</div></div>
+          <div class="shot"><img src="./docs/screenshots/05-plugins-business-apis.jpg" alt="Business APIs" /><div>4. Business APIs &amp; Plugins</div></div>
+          <div class="shot"><img src="./docs/screenshots/04-flow-builder.jpg" alt="Flow Builder" /><div>5. Visual Flow Builder</div></div>
+          <div class="shot"><img src="./docs/screenshots/03-rag-knowledge.jpg" alt="RAG Knowledge" /><div>6. Role-Scoped RAG Knowledge</div></div>
+          <div class="shot"><img src="./docs/screenshots/06-reports-traffic.jpg" alt="Reports" /><div>7. API Traffic &amp; Run Replay</div></div>
+          <div class="shot"><img src="./docs/screenshots/public-chat-rich-ui.png" alt="Public Chat" /><div>8. Public Web Chat Rich UI</div></div>
+        </div>
+      </section>
+
+      <section class="card" id="sec-devdocs">
+        <h2>6. 10 Developer &amp; Design Guide Files</h2>
         <div class="table-wrap">
           <table>
-            <thead>
-              <tr><th>Area</th><th>Exact Keys / Settings</th><th>Purpose</th></tr>
-            </thead>
+            <thead><tr><th>#</th><th>File</th><th>What It Covers</th></tr></thead>
             <tbody>
-              <tr><td><strong>Core Security (<code>.env</code>)</strong></td><td><code>JWT_SECRET_KEY</code> (32+ chars), <code>ENCRYPTION_KEY</code> (Fernet 32 bytes), <code>SUPERADMIN_EMAIL</code>, <code>SUPERADMIN_PASSWORD</code></td><td>JWT signing aur Tenant API keys/tokens vault encryption ke liye.</td></tr>
-              <tr><td><strong>Database &amp; Redis</strong></td><td><code>DATABASE_URL</code> (PostgreSQL 16 + pgvector), <code>REDIS_URL</code> (<code>redis://localhost:6379/0</code>)</td><td>RLS multi-tenant DB, HNSW vector search, rate limiting, FAQ cache, OTP &amp; WebSocket Pub/Sub.</td></tr>
-              <tr><td><strong>SMTP Transactional Mail</strong></td><td><code>SMTP_HOST</code>, <code>SMTP_PORT</code> (587), <code>SMTP_USER</code>, <code>SMTP_PASSWORD</code>, <code>SMTP_FROM</code></td><td>Tenant signup verification &amp; password reset emails bhejne ke liye.</td></tr>
-              <tr><td><strong>S3 / Cloudflare R2</strong></td><td><code>S3_BUCKET</code>, <code>S3_ENDPOINT_URL</code>, <code>S3_REGION</code>, <code>S3_ACCESS_KEY_ID</code>, <code>S3_SECRET_ACCESS_KEY</code></td><td>Production PDF/CSV reports &amp; uploaded KB docs ke presigned URLs ke liye (unset par local disk use hota hai).</td></tr>
-              <tr><td><strong>Global AI Models</strong></td><td>Admin UI → <strong>AI Models</strong> → Check <em>Global Platform Model</em>: Provider (<code>openai</code>, <code>groq</code>, <code>google</code>, <code>anthropic</code>, <code>ollama</code>), Model ID, Base URL, API Key</td><td>Saare tenants ke liye default fallback models (e.g. Groq Llama-3.3-70B, Gemini 2.5, ya local Ollama).</td></tr>
-              <tr><td><strong>Tenant Quotas &amp; Ops</strong></td><td>Admin UI → <strong>Superuser Console</strong>: Plan (<code>free</code>/<code>pro</code>/<code>enterprise</code>), <code>monthly_token_limit</code>, <code>voice_minutes_limit</code>, <strong>Block/Unblock</strong>, <strong>Silent Login</strong>, <strong>Global Q&amp;A Logs</strong></td><td>Har tenant ki usage limits, billing tier, debugging aur cross-tenant audit logs control karne ke liye.</td></tr>
+              <tr><td>01</td><td><a href="./docs/dev/01_ARCHITECTURE_AND_SYSTEM_DESIGN.md">01_ARCHITECTURE_AND_SYSTEM_DESIGN.md</a></td><td>System topology, 3 core engines, Postgres/Redis/ARQ worker flow</td></tr>
+              <tr><td>02</td><td><a href="./docs/dev/02_DATABASE_SCHEMA_AND_MODELS.md">02_DATABASE_SCHEMA_AND_MODELS.md</a></td><td>All SQLAlchemy models, checkpoints, MCP, RAG, and incident tables</td></tr>
+              <tr><td>03</td><td><a href="./docs/dev/03_API_REFERENCE_AND_ENDPOINTS.md">03_API_REFERENCE_AND_ENDPOINTS.md</a></td><td>REST &amp; WebSocket endpoint map across all domains</td></tr>
+              <tr><td>04</td><td><a href="./docs/dev/04_SECURITY_AND_TENANT_ISOLATION.md">04_SECURITY_AND_TENANT_ISOLATION.md</a></td><td>Tenant isolation, Fernet vault, SSRF guard, HMAC signatures, redaction</td></tr>
+              <tr><td>05</td><td><a href="./docs/dev/05_MCP_AND_SWAGGER_INTEGRATION_GUIDE.md">05_MCP_AND_SWAGGER_INTEGRATION_GUIDE.md</a></td><td>OpenAPI 2.0/3.x parser, tool discovery, MCP Hub &amp; circuit breakers</td></tr>
+              <tr><td>06</td><td><a href="./docs/dev/06_ORCHESTRATION_AND_WORKFLOW_GUIDE.md">06_ORCHESTRATION_AND_WORKFLOW_GUIDE.md</a></td><td>Option C Planner, specialist delegation, durable runs, Run Replay</td></tr>
+              <tr><td>07</td><td><a href="./docs/dev/07_FRONTEND_DESIGN_SYSTEM_AND_UI_GUIDE.md">07_FRONTEND_DESIGN_SYSTEM_AND_UI_GUIDE.md</a></td><td>React/Vite pages, modals, CSS design tokens, build checks</td></tr>
+              <tr><td>08</td><td><a href="./docs/dev/08_OMNICHANNEL_WEBHOOKS_AND_REALTIME.md">08_OMNICHANNEL_WEBHOOKS_AND_REALTIME.md</a></td><td>WhatsApp dedup, Voice/LiveKit auth + STT/TTS, WebSocket seq replay</td></tr>
+              <tr><td>09</td><td><a href="./docs/dev/09_LOCAL_DEV_DOCKER_AND_TESTING.md">09_LOCAL_DEV_DOCKER_AND_TESTING.md</a></td><td>Docker Compose services, ports, pytest, Mailpit, sample data</td></tr>
+              <tr><td>10</td><td><a href="./docs/dev/10_CONTRIBUTING_AND_CODE_STANDARDS.md">10_CONTRIBUTING_AND_CODE_STANDARDS.md</a></td><td>Module boundaries, coding standards, adding new endpoints/UI panels</td></tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <!-- SECTION 0D: PER-TENANT CONFIGURATION -->
-      <section class="card" id="sec-tenant-setup">
-        <h2>0D. Har Tenant Ko Kya-Kya Configure Karna Padega (Step-by-Step Onboarding)</h2>
+      <section class="card" id="sec-issues">
+        <h2>7. Known Issues (Honest Audit)</h2>
         <ol>
-          <li><strong>Workspace Branding (<code>Campaigns &amp; Brand</code> tab):</strong> Apna <code>brand_color</code>, <code>brand_logo_url</code>, aur optional <code>custom_domain</code> save karein — public chat widget turant brand theme me update ho jata hai.</li>
-          <li><strong>Agent &amp; Industry Blueprint (<code>Agents &amp; Blueprints</code> tab):</strong> Ya to 1-Click Pack (<code>SCHOOL</code>, <code>HOSPITAL</code>, <code>CAB</code>, <code>ECOMMERCE</code>, <code>HR</code>) install karein ya custom agent banayein aur <code>is_public=true</code> rakhein.</li>
-          <li><strong>Tenant AI Model Override (<code>AI Models</code> tab):</strong> Agar tenant apni khud ki API key ya local Ollama/vLLM use karna chahta hai to apna model add karke Agent par assign kar sakta hai (<code>model_config_id</code>).</li>
-          <li><strong>Knowledge Base / RAG (<code>RAG Knowledge</code> tab):</strong> KB create karein aur PDF/DOCX/TXT upload karein — chunks + embeddings auto-ingest ho kar agent se link ho jate hain.</li>
-          <li><strong>Meta WhatsApp Cloud API (<code>WhatsApp &amp; LiveKit</code> tab):</strong> <code>WABA ID</code>, <code>Phone Number ID</code>, <code>Permanent Access Token</code>, <code>App Secret</code>, aur <code>Verify Token</code> save karein + <code>Test Health</code> run karein. Connect hote hi <strong>WhatsApp Contacts</strong> &amp; <strong>Broadcast Campaigns</strong> unlock ho jate hain.</li>
-          <li><strong>LiveKit Voice / SIP + Public Call Test:</strong> <code>LiveKit URL</code> (<code>wss://...</code>), <code>API Key</code>, <code>API Secret</code>, aur optional <code>SIP DID</code> save karein. Bina LiveKit ke bhi aap <code>public-chat-web</code> ke top header me <strong>Call AI</strong> button se Browser Voice call test kar sakte hain!</li>
-          <li><strong>Plugins &amp; Approvals:</strong> Google Calendar/Gmail ya custom OpenAPI spec import karein aur <code>Approvals</code> tab me sensitive tool actions approve/reject karein.</li>
+          <li><strong>Dev Secret Fallbacks</strong>: Override <code>jwt_secret_key</code> and <code>encryption_key</code> in <code>.env</code> before production.</li>
+          <li><strong>Planner vs Live Chat</strong>: <code>create_and_run_orchestration</code> runs via <code>/api/v1/orchestration/plan-and-run</code>; live chat (<code>run_agent_turn</code>) still uses the single-turn tool loop + specialist delegation.</li>
+          <li><strong>3 UI Controls Pending</strong>: <code>RagPanel.tsx</code> (URL ingest input), <code>SettingsPanel.tsx</code> (GDPR export/delete buttons), and <code>LiveInbox.tsx</code> (<code>after_seq</code> WS reconnect param).</li>
+          <li><strong>In-Process Caches</strong>: <code>_IDEMPOTENCY_CACHE</code> and <code>RealtimeHub._tenant_history</code> should move to Redis for multi-worker replicas.</li>
+          <li><strong>Startup ALTER TABLE</strong>: Consolidate recent column additions from <code>app/main.py</code> into formal Alembic revisions.</li>
+          <li><strong>LiveKit Media Daemon</strong>: Always-on LiveKit audio streaming worker container is not yet in <code>docker-compose.yml</code>.</li>
         </ol>
       </section>
 
-      <!-- SECTION 0E: DOCKER DESKTOP GUIDE, LIVE TESTING & PRODUCTION READINESS -->
-      <section class="card" id="sec-docker-prod">
-        <h2>0E. Docker Desktop Guide, Live Testing &amp; Production Readiness</h2>
-        <p>Aapke Docker Desktop me abhi <strong>universal-ai-agent-platform-starter</strong> stack ke andar <code>ai-agent-postgres</code> (Port <code>5432</code>) aur <code>ai-agent-redis</code> (Port <code>6379</code>) chal rahe hain.</p>
-        <img src="./docker-desktop-guide.jpg" alt="Docker Desktop Overview" style="width:100%;max-width:960px;border-radius:10px;border:1px solid var(--border);margin:10px 0 16px;" />
-
-        <h3>1. Docker Desktop Ke Har Tab Ka Matlab</h3>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Docker Tab</th><th>Kya Hota Hai (Simple Explanation)</th><th>Aapke Project Me Use</th></tr>
-            </thead>
-            <tbody>
-              <tr><td><strong>Gordon</strong></td><td>Docker ka built-in AI assistant jo Dockerfile/Compose errors aur commands suggest karta hai.</td><td>Optional helper.</td></tr>
-              <tr><td><strong>Containers</strong></td><td>Running ya stopped app instances. Expand (<code>&gt;</code>) karne par <code>ai-agent-postgres</code> aur <code>ai-agent-redis</code> dikhenge.</td><td>DB &amp; Redis start/stop/restart yahin se hota hai.</td></tr>
-              <tr><td><strong>Images</strong></td><td>Downloaded templates (<code>pgvector/pgvector:pg16</code>, <code>redis:7-alpine</code>) jinse containers bante hain.</td><td>Disk space clean karne ya version dekhne ke liye.</td></tr>
-              <tr><td><strong>Logs</strong></td><td>Container ke andar ke live stdout/error logs.</td><td>Postgres/Redis crash ya SQL error debug karne ke liye.</td></tr>
-              <tr><td><strong>Volumes</strong></td><td>Persistent hard-disk folders (<code>postgres_data</code>, <code>redis_data</code>) taaki container restart hone par DB data delete na ho.</td><td>Data safety (isko delete mat karein jab tak fresh DB na chahiye).</td></tr>
-              <tr><td><strong>Kubernetes</strong></td><td>Multi-server cloud cluster orchestration (local dev me OFF rakh sakte hain, RAM bachane ke liye).</td><td>Production scale (100k+ users) ke liye cloud (EKS/GKE) me use hota hai.</td></tr>
-              <tr><td><strong>Builds</strong></td><td>Jab aap apna Dockerfile build karte hain (<code>docker compose build</code>) uski history aur cache.</td><td>Custom backend/frontend Docker images banane ke liye.</td></tr>
-              <tr><td><strong>Models</strong></td><td>Docker Desktop ka local LLM runner (Docker Model Runner) — local AI models pull/run karne ke liye.</td><td>Local model add karke Admin UI → AI Models me base URL de sakte hain.</td></tr>
-              <tr><td><strong>MCP Toolkit (BETA)</strong></td><td>Docker ke andar pre-packaged MCP servers chalane ka catalog.</td><td>Aapka custom multi-tenant MCP server <code>projects/mcp-servers/app/server.py</code> me already ready hai.</td></tr>
-              <tr><td><strong>Docker Hub</strong></td><td>Public/Private cloud registry jahan se images pull/push hoti hain.</td><td>CI/CD me apni images push karne ke liye.</td></tr>
-              <tr><td><strong>Extensions</strong></td><td>Docker Desktop ke third-party add-ons (logs viewer, disk cleaner, etc.).</td><td>Optional developer utilities.</td></tr>
-            </tbody>
-          </table>
-        </div>
-
-        <h3>2. Abhi Kya Run Kar Raha Hai &amp; Live Browser Me Test Kaise Karein?</h3>
-        <ol>
-          <li><strong>Already Running (Docker):</strong> PostgreSQL (<code>localhost:5432</code>) &amp; Redis (<code>localhost:6379</code>).</li>
-          <li><strong>Start Backend API (Terminal 1):</strong><br/><code>cd projects/agent-platform-api &amp;&amp; ..\..\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000</code><br/>Swagger Docs test URL: <code>http://localhost:8000/docs</code></li>
-          <li><strong>Start Admin Studio UI (Terminal 2):</strong><br/><code>cd projects/admin-ui &amp;&amp; npm.cmd run dev</code> → Open <code>http://localhost:5173</code> (Login: <code>premranjan.pro@gmail.com</code> / <code>ChangeMeSuperAdmin!2026</code>)</li>
-          <li><strong>Start Public Chat + Call AI UI (Terminal 3):</strong><br/><code>cd projects/public-chat-web &amp;&amp; npm.cmd run dev</code> → Open <code>http://localhost:5174/?agent=&lt;public_slug&gt;</code></li>
-          <li><strong>Start Background ARQ Worker (Terminal 4, optional for async jobs):</strong><br/><code>cd projects/agent-workers &amp;&amp; ..\..\.venv\Scripts\arq.exe worker.WorkerSettings</code></li>
-        </ol>
-
-        <h3>3. Kya Ye Project Production-Level Hai Ya Aur Kaam Baaki Hai?</h3>
+      <section class="card" id="sec-future">
+        <h2>8. Future Features Roadmap</h2>
+        <div class="callout">See <a href="./docs/FUTURE_FEATURES.md">docs/FUTURE_FEATURES.md</a> for the full roadmap:</div>
         <ul>
-          <li><strong>Already Production-Grade Architecture:</strong> Multi-tenant RLS PostgreSQL + <code>pgvector</code> HNSW, Redis rate-limits (login + per-tenant RPM + public chat), Redis Pub/Sub WebSockets, Fernet encrypted Credential Vault, Customer Short+Long memory, Meta WhatsApp HMAC + STT + Campaigns, LiveKit Voice + Warm Transfer, Audit Logs, aur 27 automated tests.</li>
-          <li><strong>Live Production Deploy Se Pehle Ye Zaroori Steps Baaki Hain:</strong>
-            <ol>
-              <li>Real <code>.env</code> secrets set karna (strong <code>JWT_SECRET_KEY</code>, <code>ENCRYPTION_KEY</code>, <code>SUPERADMIN_PASSWORD</code>, real OpenAI/Groq/Gemini keys, SMTP credentials, S3/R2 bucket).</li>
-              <li>HTTPS reverse proxy (Nginx / Caddy / Cloudflare) + Dockerfiles for <code>agent-platform-api</code>, <code>agent-workers</code>, <code>admin-ui</code>, <code>public-chat-web</code> behind 1 domain.</li>
-              <li>Monitoring &amp; Alerts (Sentry error tracking, Prometheus/Grafana metrics, automated PostgreSQL daily backups).</li>
-              <li>Billing Checkout UI (Stripe/Razorpay payment gateway UI — webhook backend already ready hai).</li>
-            </ol>
-          </li>
+          <li><strong>Near-Term</strong>: Wire remaining 3 UI controls, move idempotency &amp; replay buffers to Redis, auto-route complex chat intents to Option C Planner.</li>
+          <li><strong>Mid-Term</strong>: Hindi/English/Hinglish RAG &amp; Tool-Selection Eval Suite, Agent Performance Dashboard, live embedding upgrades.</li>
+          <li><strong>Long-Term</strong>: Temporal durable worker adapter, OpenTelemetry distributed tracing, multi-agent visual canvas, metered subscription billing.</li>
         </ul>
       </section>
 
-      <!-- SECTION 1 -->
-      <section class="card" id="sec-1">
-        <h2>1. System Requirements (Dev, Staging &amp; Production)</h2>
-        <h3>1.1 Software &amp; Runtime Stack</h3>
-        <ul>
-          <li><strong>Backend API &amp; Agent Runtime:</strong> Python <code>3.11+</code> (3.12), FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2.0 (async) + Alembic.</li>
-          <li><strong>Database &amp; Vector Store:</strong> PostgreSQL <code>16+</code> with <code>pgvector</code> and <code>pgcrypto</code> extensions.</li>
-          <li><strong>Queue, Cache &amp; Rate Limiter:</strong> Redis <code>7+</code> (ARQ/Celery workers for PDF ingestion, embeddings, outbound calls/WhatsApp).</li>
-          <li><strong>Orchestration:</strong> Custom Python Agent Loop (fast chat/voice) + <strong>LangGraph</strong> (durable multi-step workflows, approvals).</li>
-          <li><strong>Voice Runtime:</strong> <strong>LiveKit Agents SDK</strong> (Python worker) + LiveKit Server + SIP Bridge.</li>
-          <li><strong>Frontend:</strong> Node.js <code>20+</code>, React <code>18+</code>, TypeScript, Vite.</li>
-        </ul>
-
-        <h3>1.2 Hardware / Server Sizing</h3>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Environment</th><th>Compute (CPU / RAM)</th><th>Storage</th><th>Purpose</th></tr>
-            </thead>
-            <tbody>
-              <tr><td><strong>Local Dev</strong></td><td>4 vCPU, 8–16 GB RAM</td><td>20 GB SSD</td><td>Docker (Postgres+pgvector, Redis, Mailpit) + FastAPI + React</td></tr>
-              <tr><td><strong>Small Prod (10–50 Tenants)</strong></td><td>4–8 vCPU, 16 GB RAM + Managed Postgres (4 vCPU, 8 GB) + Redis (2 GB)</td><td>100 GB SSD + S3/R2</td><td>Web/API, WhatsApp, RAG, 10–20 concurrent voice calls</td></tr>
-              <tr><td><strong>Scale Prod (500+ Tenants)</strong></td><td>Auto-scaling API pods + Dedicated Voice Worker nodes + Read-Replica Postgres</td><td>500 GB+ SSD + S3/R2</td><td>High-concurrency LiveKit voice + millions of vector chunks</td></tr>
-            </tbody>
-          </table>
-        </div>
-
-        <h3>1.3 Network &amp; Ports</h3>
-        <p>
-          <span class="pill">8000: agent-platform-api</span>
-          <span class="pill">8001: business-api</span>
-          <span class="pill">5432: PostgreSQL+pgvector</span>
-          <span class="pill">6379: Redis</span>
-          <span class="pill">1025/8025: Mailpit SMTP</span>
-          <span class="pill">7880/7881/5060: LiveKit &amp; SIP</span>
-        </p>
+      <section class="card" id="sec-quickstart">
+        <h2>9. Quick Start &amp; Service Ports</h2>
+        <pre>docker compose up -d --build
+# Admin UI: http://localhost:5173 | Public Chat: http://localhost:5174
+# API Docs: http://localhost:8000/docs | Mailpit: http://localhost:8025</pre>
       </section>
 
-      <!-- SECTION PROJECTS -->
-      <section class="card" id="sec-projects">
-        <h2>2. Total Deployable Projects Breakdown (6 Projects)</h2>
-        <p>Har module ko independent aur scalable rakhne ke liye total <strong>6 deployable projects</strong> banenge (plus <code>experiments/</code> lab folder):</p>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>#</th><th>Project</th><th>Port</th><th>Responsibility</th></tr>
-            </thead>
-            <tbody>
-              <tr><td><strong>1</strong></td><td><code>projects/agent-platform-api</code></td><td><code>8000</code></td><td><strong>Tenant Registration &amp; Core SaaS API:</strong> Tenant signup, Auth/RBAC, Agent Builder, RAG API, Plugin/OpenAPI Registry, Meta WhatsApp Webhooks, Audit Logs, Billing.</td></tr>
-              <tr><td><strong>2</strong></td><td><code>projects/agent-workers</code></td><td>Worker</td><td><strong>Async + Voice Workers:</strong> Redis/ARQ worker (PDF ingestion, embeddings, outbound jobs) + LiveKit Voice/SIP worker (STT &rarr; LLM &rarr; TTS).</td></tr>
-              <tr><td><strong>3</strong></td><td><code>projects/admin-ui</code></td><td><code>5173</code></td><td><strong>Admin &amp; Tenant Studio UI (React+TS):</strong> Tenant dashboard, Agent config, RAG upload, Plugin Marketplace, WhatsApp/LiveKit connect, Live Human Inbox, Logs.</td></tr>
-              <tr><td><strong>4</strong></td><td><code>projects/public-chat-web</code></td><td><code>5174</code></td><td><strong>Public Agent Link URL (<code>/chat/{slug}</code>) &amp; Embed Widget:</strong> End-user interface jahan har type ka user sawaal-jawaab karega aur agent apni tenant config ke hisaab se react karega.</td></tr>
-              <tr><td><strong>5</strong></td><td><code>projects/business-api</code></td><td><code>8001</code></td><td><strong>Independent Business API:</strong> School, Cab, Hospital OpenAPI endpoints for testing tool calling &amp; Swagger import.</td></tr>
-              <tr><td><strong>6</strong></td><td><code>projects/mcp-servers</code></td><td><code>8002+</code></td><td><strong>Independent MCP Tool Servers:</strong> Official Python MCP SDK servers for external tool discovery.</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- SECTION 2 -->
-      <section class="card" id="sec-2">
-        <h2>2. AI Agent Stack &amp; Exact API Keys Required</h2>
-        <h3>2.1 Kaunsa AI Agent Use Hoga? (3-Layer Agent Engine)</h3>
-        <ol>
-          <li><strong>Fast Conversational Agent Loop (Python):</strong> Low-latency loop for Web Chat, REST API, and Meta WhatsApp (tool calling, RAG citations, streaming SSE).</li>
-          <li><strong>Durable Workflow Agent (LangGraph):</strong> Stateful graph for multi-step jobs (e.g., Fetch API &rarr; Analyze &rarr; Generate PDF &rarr; Pause for Human Approval &rarr; Send Email/WhatsApp).</li>
-          <li><strong>Real-Time Voice Agent (LiveKit Agents Worker):</strong> Ultra-low-latency streaming loop (<strong>VAD &rarr; STT &rarr; Streaming LLM &rarr; Chunked TTS</strong>) with barge-in and SIP warm-transfer.</li>
-        </ol>
-
-        <h3>2.2 Kiska-Kiska API Key Chahiye? (Platform Default vs Tenant BYOK)</h3>
-        <div class="callout">
-          <strong>Best Practice:</strong> Platform default keys provide instant onboarding (billed via credits/plan), while enterprise tenants can attach their own <strong>BYOK (Bring Your Own Key)</strong> encrypted in the Credential Vault.
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Component</th><th>Providers</th><th>API Key / Credentials Needed</th><th>Who Provides It?</th></tr>
-            </thead>
-            <tbody>
-              <tr><td><strong>Chat LLM</strong></td><td>OpenAI, Gemini, Claude, Groq, OpenRouter, Ollama</td><td><code>LLM_API_KEY</code>, <code>LLM_MODEL</code>, <code>LLM_BASE_URL</code></td><td>Platform Default or Tenant BYOK</td></tr>
-              <tr><td><strong>Embeddings</strong></td><td>OpenAI, Gemini, Cohere, Local <code>bge-m3</code></td><td><code>EMBEDDING_API_KEY</code>, <code>EMBEDDING_MODEL</code></td><td>Platform Default (locked per KB)</td></tr>
-              <tr><td><strong>Voice STT</strong></td><td>Deepgram, Whisper, Sarvam AI</td><td><code>DEEPGRAM_API_KEY</code> / <code>STT_API_KEY</code></td><td>Platform Default or Tenant BYOK</td></tr>
-              <tr><td><strong>Voice TTS</strong></td><td>ElevenLabs, Cartesia, OpenAI TTS, Sarvam AI</td><td><code>ELEVENLABS_API_KEY</code> / <code>TTS_API_KEY</code></td><td>Platform Default or Tenant BYOK</td></tr>
-              <tr><td><strong>LiveKit Voice</strong></td><td>LiveKit Cloud or Self-Hosted</td><td><code>LIVEKIT_URL</code>, <code>LIVEKIT_API_KEY</code>, <code>LIVEKIT_API_SECRET</code></td><td>Platform or Tenant's LiveKit</td></tr>
-              <tr><td><strong>SIP / Calling</strong></td><td>Twilio, Telnyx, Exotel, Plivo, Asterisk</td><td><code>SIP_TRUNK_URI</code>, <code>SIP_USER</code>, <code>SIP_PASS</code>, DID</td><td>Tenant's Calling Provider</td></tr>
-              <tr><td><strong>Meta WhatsApp</strong></td><td>Meta Business Cloud API</td><td><code>WABA_ID</code>, <code>PHONE_NUMBER_ID</code>, <code>ACCESS_TOKEN</code>, <code>APP_SECRET</code></td><td><strong>Tenant's Meta Account</strong></td></tr>
-              <tr><td><strong>Email</strong></td><td>SMTP, Gmail OAuth, Outlook, Resend</td><td><code>SMTP_HOST/USER/PASS</code> or OAuth Tokens</td><td>Tenant's Email Account</td></tr>
-              <tr><td><strong>Plugins / APIs</strong></td><td>Razorpay, Stripe, HubSpot, Shopify, MCP</td><td>Bearer / API Key / OAuth2 (Encrypted)</td><td>Tenant's Service Accounts</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- SECTION 3 -->
-      <section class="card" id="sec-3">
-        <h2>3. What Work the Agent Can Do (Complete Task Catalogue)</h2>
-        <ul>
-          <li><strong>Knowledge &amp; Document Q&amp;A (RAG):</strong> PDFs, DOCX, CSVs, websites se exact + paraphrased jawab with file name &amp; page citations, plus document comparison &amp; summarization.</li>
-          <li><strong>Live Business Data Lookup:</strong> Order status, school fee/course lookup, doctor slot availability, cab fare estimate, property search, CRM profile lookup.</li>
-          <li><strong>Bookings &amp; Appointments:</strong> Details collect karna &rarr; price/slot confirm karna &rarr; booking create karna &rarr; confirmation ID dena.</li>
-          <li><strong>Payments &amp; Invoicing:</strong> Payment link generate karna (Razorpay/Stripe), status verify karna, invoice PDF banana, approval-gated refunds.</li>
-          <li><strong>Email &amp; Report Workflows:</strong> Email draft &rarr; Human approval &rarr; Send; API data fetch karke downloadable CSV/PDF report banana.</li>
-          <li><strong>CRM &amp; Ticketing:</strong> Chat/Call se lead extract karke HubSpot/Zoho/Salesforce me push karna ya Jira/Zendesk ticket create karna.</li>
-          <li><strong>Voice Call Handling:</strong> Inbound support/booking calls, DTMF keypad input, <strong>warm transfer to live human agent</strong>, aur outbound reminder calls.</li>
-          <li><strong>WhatsApp Rich Media:</strong> Text, PDFs/images bhejna, voice-notes sun kar reply karna, interactive buttons/lists.</li>
-          <li><strong>Proactive Event Triggers:</strong> Webhook aane par (<em>new lead, payment failed, appointment tomorrow</em>) auto WhatsApp ya Voice call initiate karna.</li>
-          <li><strong>Human Handoff:</strong> Low confidence, angry sentiment, ya sensitive request par Live Inbox me escalate karna.</li>
-          <li><strong>Visual No-Code Flow Builder:</strong> Tenant bina code likhe 6 simple drag-and-drop blocks (<em>Trigger, AI/RAG Reply, Ask Input, Condition, Call API/Plugin, Action/Handoff</em>) se flowchart bana sake jo Web, WhatsApp &amp; Voice sab par chale.</li>
-        </ul>
-      </section>
-
-      <!-- SECTION 4 -->
-      <section class="card" id="sec-4">
-        <h2>4. Tools &amp; Complete Plugin Ecosystem (50+ Plugins)</h2>
-        <h3>4.1 Built-in Core Tools</h3>
-        <p>
-          <code>rag_search</code> &middot; <code>http_api_tool</code> (SSRF-safe) &middot; <code>mcp_tool_proxy</code> &middot;
-          <code>email_draft</code> / <code>email_send</code> &middot; <code>file_generate</code> &middot;
-          <code>request_human_handoff</code> &middot; <code>schedule_followup</code>
-        </p>
-
-        <h3>4.2 Marketplace Plugins</h3>
-        <ul>
-          <li><strong>Channels &amp; Calling:</strong> Meta WhatsApp Cloud API, LiveKit WebRTC/SIP, Twilio, Exotel, Telnyx, Instagram DM, Messenger, Telegram, Slack, MS Teams, Gmail/Outlook/Resend.</li>
-          <li><strong>CRM &amp; Support:</strong> HubSpot, Salesforce, Zoho CRM, Bigin, Pipedrive, Zendesk, Freshdesk, Intercom, Chatwoot.</li>
-          <li><strong>Payments &amp; Accounting:</strong> Razorpay, Stripe, Cashfree, PayU, PayPal, Zoho Books, QuickBooks.</li>
-          <li><strong>Calendar &amp; Productivity:</strong> Google Calendar, Calendly, Cal.com, Google Drive/Docs/Sheets, Notion, Airtable.</li>
-          <li><strong>E-Commerce &amp; Logistics:</strong> Shopify, WooCommerce, Shiprocket, Delhivery.</li>
-          <li><strong>Dev &amp; Data:</strong> Jira, Linear, GitHub, Read-only SQL Connector (parameterized only), Generic Webhook Action, Generic MCP Client.</li>
-          <li><strong>AI &amp; Media:</strong> OCR/Vision Parser, Sarvam/Deepgram STT, ElevenLabs/Cartesia TTS.</li>
-        </ul>
-      </section>
-
-      <!-- SECTION 5 -->
-      <section class="card" id="sec-5">
-        <h2>5. Zero-Friction Plugin Extensibility ("Add Any Plugin Tomorrow")</h2>
-        <ul>
-          <li><strong>Tier 1 — Platform-Built Plugins (Aap Add Karein):</strong> Har plugin <code>plugins/&lt;name&gt;/manifest.json</code> + <code>adapter.py</code> (implements <code>BasePlugin</code>) hota hai. Auto-discovery registry startup par scan karta hai &rarr; sabhi tenants ke Marketplace UI me 1-click install ready.</li>
-          <li><strong>Tier 2 — Tenant-Built / BYO Plugins (User Khud Add Kare):</strong>
-            <ol>
-              <li><strong>OpenAPI / Swagger Import:</strong> URL/JSON upload &rarr; sandbox test &rarr; admin approval.</li>
-              <li><strong>Remote MCP Server URL:</strong> External tools &amp; resources auto-discover.</li>
-              <li><strong>No-Code HTTP Action Builder:</strong> UI me Method + URL + Headers + JSON Schema define karo.</li>
-              <li><strong>Signed Webhook Trigger:</strong> External business events se agent proactively trigger ho.</li>
-            </ol>
-          </li>
-        </ul>
-      </section>
-
-      <!-- SECTION 6 -->
-      <section class="card" id="sec-6">
-        <h2>6. Tenant Channel Connect: Meta WhatsApp + LiveKit + Any Calling App</h2>
-        <h3>6.1 Meta WhatsApp Cloud API</h3>
-        <ol>
-          <li>Tenant Dashboard &rarr; <strong>Channels &rarr; Connect WhatsApp</strong>.</li>
-          <li>Apna <code>WABA ID</code>, <code>Phone Number ID</code>, <code>Permanent Access Token</code>, aur <code>App Secret</code> enter karta hai (encrypted in Credential Vault).</li>
-          <li>Platform unique webhook URL (<code>/webhooks/whatsapp/{tenant_slug}</code>) + Verify Token deta hai.</li>
-          <li>Customer WhatsApp par message ya voice-note bhejta hai &rarr; same <code>AgentRuntime</code> (RAG + APIs + Plugins) reply bhejta hai!</li>
-        </ol>
-
-        <h3>6.2 LiveKit &amp; Any Calling App (SIP)</h3>
-        <ol>
-          <li>Tenant Dashboard &rarr; <strong>Channels &rarr; Connect Voice / Calling</strong>.</li>
-          <li><strong>LiveKit WebRTC/App:</strong> Tenant apna <code>LIVEKIT_URL</code>, <code>API_KEY</code>, <code>API_SECRET</code> attach karta hai (ya platform managed LiveKit use karta hai).</li>
-          <li><strong>Any Phone / SIP Provider (Twilio, Exotel, Telnyx, Plivo, Asterisk):</strong> SIP Trunk URI / Phone DID attach karta hai &rarr; call LiveKit Room me bridge hoti hai.</li>
-          <li>Caller bolta hai &rarr; STT &rarr; same <code>AgentRuntime</code> &rarr; TTS &rarr; caller ko real-time natural voice reply (with barge-in &amp; human warm-transfer).</li>
-        </ol>
-      </section>
-
-      <!-- SECTION 7 -->
-      <section class="card" id="sec-7">
-        <h2>7. Centralized Logging &amp; Observability ("Kya Poocha, Kya Reply Mila")</h2>
-        <p>Platform Owner (aap) aur Tenant Admin dono ke paas har channel ka 100% unified audit trail hoga:</p>
-        <ul>
-          <li><strong>User Input:</strong> Exact text, WhatsApp media/voice-note transcript, ya LiveKit call audio recording + diarized transcript.</li>
-          <li><strong>AI Reasoning &amp; Evidence:</strong> Retrieved RAG chunks (file, page, score), kaunsa tool/plugin call hua, redacted input/output payload, aur execution duration.</li>
-          <li><strong>AI Output &amp; FinOps:</strong> Final reply, token count, LLM/STT/TTS cost, latency, sentiment, aur approval/human-handoff history.</li>
-          <li><strong>Automatic Secret Redaction:</strong> API keys, passwords, OTPs, aur sensitive PII logs me save hone se pehle mask hote hain.</li>
-        </ul>
-      </section>
-
-      <!-- SECTION 8 -->
-      <section class="card" id="sec-8">
-        <h2>8. All Tenant Use-Cases (12+ Industries &amp; Internal Ops)</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Industry</th><th>Agent Workflows</th><th>Primary Channels</th></tr>
-            </thead>
-            <tbody>
-              <tr><td><strong>Schools / EdTech</strong></td><td>Prospectus RAG, live fee/seat API, campus visit booking, fee reminder calls</td><td>Web, WhatsApp, Voice</td></tr>
-              <tr><td><strong>Clinics / Hospitals</strong></td><td>Doctor timings, appointment booking, lab report status, 24h reminders (no diagnosis)</td><td>WhatsApp, Voice, Web</td></tr>
-              <tr><td><strong>Cab / Fleet</strong></td><td>Fare estimate, vehicle availability, ride booking, trip status, voice booking</td><td>Voice (SIP), WhatsApp</td></tr>
-              <tr><td><strong>E-Commerce</strong></td><td>Product Q&amp;A, order tracking, approval-gated refunds, cart recovery</td><td>WhatsApp, Web Widget</td></tr>
-              <tr><td><strong>Real Estate</strong></td><td>Property search, floor-plan RAG, site-visit booking, CRM lead sync</td><td>WhatsApp, Voice, Web</td></tr>
-              <tr><td><strong>HR / Recruiting</strong></td><td>Job search, screening, interview scheduling, internal policy Slack bot</td><td>Web, Slack, Email</td></tr>
-              <tr><td><strong>Hotels / Salons / Legal / FinTech / B2B Support / Internal Ops</strong></td><td>Room/table booking, loan/policy status (OTP), ticket creation, scheduled founder reports</td><td>Omnichannel</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- SECTION 9 -->
-      <section class="card" id="sec-9">
-        <h2>9. What Else Is Needed to Make It a Real SaaS Product</h2>
-        <ul>
-          <li><strong>Tenant Billing &amp; Usage Metering:</strong> Free/Pro/Enterprise plans, Stripe &amp; Razorpay webhooks, token/voice-minute/WhatsApp metering + spend caps.</li>
-          <li><strong>5-Minute Onboarding Wizard:</strong> Pick Industry &rarr; Upload 1st PDF &rarr; Test Playground &rarr; Connect WhatsApp/Widget &rarr; Go Live.</li>
-          <li><strong>White-Labeling &amp; Custom Domains:</strong> Custom logo/colors on <code>/chat/{slug}</code> + CNAME + auto SSL.</li>
-          <li><strong>Live Operator Inbox:</strong> Real-time WebSocket dashboard for human agents to watch and take over active chats/calls.</li>
-          <li><strong>Shadow Mode, Replay &amp; Golden Eval Gates:</strong> Automated regression &amp; safety checks before publishing a new agent version.</li>
-          <li><strong>Compliance, Backups &amp; Super-Admin Panel:</strong> Daily Postgres+S3 backups, GDPR/DPDP export/delete APIs, and global platform revenue-vs-cost dashboard.</li>
-        </ul>
-      </section>
-
-      <!-- SECTION 10 -->
-      <section class="card" id="sec-10">
-        <h2>10. Deep-Dive: All Gaps, Risks &amp; Failure Modes</h2>
-        <ul>
-          <li><strong>Cross-Tenant Data Leak:</strong> Mandatory <code>tenant_id</code> scoping + PostgreSQL RLS + tenant-prefixed Redis keys + automated negative tests.</li>
-          <li><strong>SSRF via OpenAPI/Webhook:</strong> Dedicated SSRF-hardened egress proxy blocking private/metadata IPs (<code>169.254.169.254</code>, <code>10.0.0.0/8</code>, <code>127.0.0.1</code>).</li>
-          <li><strong>Indirect Prompt Injection:</strong> Separate system instructions from untrusted RAG/API data + output guardrails + approval gates on write tools.</li>
-          <li><strong>Voice Latency (&gt;1.5s):</strong> Streaming STT &rarr; streaming LLM &rarr; sentence-chunked TTS + VAD barge-in + filler masking.</li>
-          <li><strong>WhatsApp 24h Window Rejections:</strong> Track last customer message timestamp and auto-switch to approved Meta Templates.</li>
-          <li><strong>Duplicate Side-Effects:</strong> Mandatory idempotency keys on all write/payment/email tools.</li>
-          <li><strong>Embedding Model Drift:</strong> Lock <code>embedding_model</code> + <code>dimensions</code> per Knowledge Base.</li>
-        </ul>
-      </section>
-
-      <!-- SECTION 11 -->
-      <section class="card" id="sec-11">
-        <h2>11. Architecture Trade-Offs: Pros, Cons &amp; Best Choice</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Decision Area</th><th>Best Choice</th><th>Why (Pros vs Cons)</th></tr>
-            </thead>
-            <tbody>
-              <tr><td><strong>Backend Topology</strong></td><td>Modular Monolith + Redis/ARQ + LiveKit Worker + Separate <code>business-api</code></td><td>Fast dev &amp; shared types without K8s microservice tax; heavy RAG/Voice jobs scale independently.</td></tr>
-              <tr><td><strong>Multi-Tenancy DB</strong></td><td>Shared PostgreSQL + <code>tenant_id</code> + RLS</td><td>Scales to 10,000+ tenants with 1 Alembic migration path; enterprise BYOC DB optional later.</td></tr>
-              <tr><td><strong>Vector Search</strong></td><td><code>pgvector</code> + <code>tsvector</code> Hybrid Search</td><td>ACID consistency + RLS works natively; zero extra vector DB ops until &gt;10M+ vectors.</td></tr>
-              <tr><td><strong>Orchestration</strong></td><td>Python Loop (Chat/Voice) + LangGraph (Workflows)</td><td>Sub-second streaming for voice/chat, durable checkpoints/approvals for complex workflows.</td></tr>
-              <tr><td><strong>Tools &amp; Plugins</strong></td><td>Manifest Plugin SDK + OpenAPI Proxy + MCP Client</td><td>Native speed for built-in plugins + infinite extensibility for tenant APIs &amp; MCP servers.</td></tr>
-              <tr><td><strong>Voice Stack</strong></td><td>LiveKit Agents + SIP Trunking</td><td>Production-grade VAD, barge-in, WebRTC, and any-provider SIP support out of the box.</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <div class="empty-search" id="emptySearch">No matching sections found. Clear the search box to view everything.</div>
     </main>
   </div>
 
   <script>
-    // Theme toggle (persisted in localStorage)
     const root = document.documentElement;
     const savedTheme = localStorage.getItem('agentos_theme');
     if (savedTheme) root.setAttribute('data-theme', savedTheme);
@@ -706,7 +243,6 @@ Body: Your AgentOS password reset code (valid for 15 min): &lt;654321&gt;</pre>
       localStorage.setItem('agentos_theme', next);
     });
 
-    // Mobile drawer
     const sidebar = document.getElementById('sidebar');
     document.getElementById('menuBtn').addEventListener('click', () => {
       sidebar.classList.toggle('open');
@@ -715,7 +251,6 @@ Body: Your AgentOS password reset code (valid for 15 min): &lt;654321&gt;</pre>
       link.addEventListener('click', () => sidebar.classList.remove('open'));
     });
 
-    // Live search across sections
     const searchInput = document.getElementById('searchInput');
     const cards = Array.from(document.querySelectorAll('section.card'));
     const emptySearch = document.getElementById('emptySearch');
@@ -730,7 +265,6 @@ Body: Your AgentOS password reset code (valid for 15 min): &lt;654321&gt;</pre>
       emptySearch.style.display = visible === 0 ? 'block' : 'none';
     });
 
-    // Online / Offline indicator
     const netBadge = document.getElementById('netBadge');
     function updateNetStatus() {
       const online = navigator.onLine;
@@ -741,7 +275,6 @@ Body: Your AgentOS password reset code (valid for 15 min): &lt;654321&gt;</pre>
     window.addEventListener('offline', updateNetStatus);
     updateNetStatus();
 
-    // PWA Install prompt
     let deferredPrompt = null;
     const installBtn = document.getElementById('installBtn');
     window.addEventListener('beforeinstallprompt', (e) => {
@@ -757,7 +290,6 @@ Body: Your AgentOS password reset code (valid for 15 min): &lt;654321&gt;</pre>
       installBtn.style.display = 'none';
     });
 
-    // Register Service Worker when served over http/https
     if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
       window.addEventListener('load', () => {
         navigator.serviceWorker.register('./sw.js').catch((err) => {
