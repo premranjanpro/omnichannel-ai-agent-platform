@@ -79,6 +79,14 @@ export default function BusinessApisPage({
   const [editConfirm, setEditConfirm] = useState(false);
   const [editStatus, setEditStatus] = useState('approved');
 
+  // Swagger Version Diff & Execution Logs modals
+  const [showDiffModal, setShowDiffModal] = useState(false);
+  const [diffConnId, setDiffConnId] = useState('');
+  const [diffSpecUrl, setDiffSpecUrl] = useState('');
+  const [diffResult, setDiffResult] = useState<Record<string, unknown> | null>(null);
+  const [showExecLogsModal, setShowExecLogsModal] = useState(false);
+  const [execLogs, setExecLogs] = useState<{ id: string; tool_name: string; status: string; latency_ms: number; response_summary: string; created_at: string }[]>([]);
+
   // Swagger URL Importer state
   const [swaggerUrl, setSwaggerUrl] = useState('http://localhost:8000/openapi.json');
   const [allowPrivate, setAllowPrivate] = useState(true);
@@ -147,6 +155,45 @@ export default function BusinessApisPage({
       onNotice(err instanceof Error ? err.message : 'Failed to parse OpenAPI JSON/YAML file');
     } finally {
       setFetchingSwagger(false);
+    }
+  }
+
+  async function openDiffModal() {
+    try {
+      const list = await apiRequest<ApiConnectionItem[]>('/api/v1/tools/connections', {}, token);
+      setConnections(list);
+      if (list.length > 0 && !diffConnId) setDiffConnId(list[0].id);
+      setDiffResult(null);
+      setShowDiffModal(true);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Failed to load API connections');
+    }
+  }
+
+  async function handleRunDiff(specRaw?: string) {
+    if (!diffConnId) return;
+    try {
+      const res = await apiRequest<Record<string, unknown>>(
+        `/api/v1/tools/connections/${diffConnId}/diff-openapi`,
+        {
+          method: 'POST',
+          body: JSON.stringify(specRaw ? { spec_raw: specRaw } : { spec_url: diffSpecUrl.trim() }),
+        },
+        token
+      );
+      setDiffResult(res);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Version diff failed');
+    }
+  }
+
+  async function openExecLogsModal() {
+    try {
+      const rows = await apiRequest<typeof execLogs>('/api/v1/tools/executions', {}, token);
+      setExecLogs(rows);
+      setShowExecLogsModal(true);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Failed to load execution logs');
     }
   }
 
@@ -337,6 +384,12 @@ export default function BusinessApisPage({
           </button>
           <button type="button" className="btn" onClick={() => void openCredsModal()}>
             Configure Credentials
+          </button>
+          <button type="button" className="btn" onClick={() => void openDiffModal()}>
+            Check API Updates
+          </button>
+          <button type="button" className="btn" onClick={() => void openExecLogsModal()}>
+            Execution Logs
           </button>
           <button type="button" className="btn" onClick={() => setShowQuickBindModal(true)}>
             + Quick Bind Single API
@@ -699,6 +752,51 @@ export default function BusinessApisPage({
           </label>
           <button type="submit" className="btn btn-primary">Save Tool Settings</button>
         </form>
+      </Modal>
+
+      {/* Swagger Version Diff Modal */}
+      <Modal title="Check Swagger / OpenAPI Version Updates" open={showDiffModal} onClose={() => setShowDiffModal(false)}>
+        <div style={{ display: 'grid', gap: 10, maxHeight: '75vh', overflowY: 'auto' }}>
+          <select value={diffConnId} onChange={(e) => setDiffConnId(e.target.value)}>
+            {connections.map((c) => (
+              <option key={c.id} value={c.id}>{c.name} (v{c.spec_version})</option>
+            ))}
+          </select>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input value={diffSpecUrl} onChange={(e) => setDiffSpecUrl(e.target.value)} placeholder="Updated Swagger/OpenAPI URL" style={{ flex: 1 }} />
+            <button type="button" className="btn btn-primary" onClick={() => void handleRunDiff()}>Compare URL</button>
+          </div>
+          <label style={{ fontSize: 12, color: '#4f46e5', fontWeight: 600 }}>
+            Or upload updated JSON/YAML spec:{' '}
+            <input type="file" accept=".json,.yaml,.yml" onChange={async (e) => { const f = e.target.files?.[0]; if (f) await handleRunDiff(await f.text()); }} />
+          </label>
+          {diffResult && (
+            <pre style={{ background: '#0f172a', color: '#e2e8f0', padding: 10, borderRadius: 8, fontSize: 11, maxHeight: 260, overflow: 'auto' }}>
+              {JSON.stringify(diffResult, null, 2)}
+            </pre>
+          )}
+        </div>
+      </Modal>
+
+      {/* Tool Execution Logs Modal */}
+      <Modal title={`Tool Execution Audit Logs (${execLogs.length})`} open={showExecLogsModal} onClose={() => setShowExecLogsModal(false)}>
+        <div style={{ maxHeight: '70vh', overflow: 'auto' }}>
+          <table className="data-table">
+            <thead>
+              <tr><th>Tool</th><th>Status</th><th>Latency</th><th>Summary</th></tr>
+            </thead>
+            <tbody>
+              {execLogs.map((l) => (
+                <tr key={l.id}>
+                  <td><strong>{l.tool_name}</strong></td>
+                  <td><span className={`badge ${l.status === 'success' ? 'badge-ok' : 'badge-warn'}`}>{l.status}</span></td>
+                  <td>{l.latency_ms}ms</td>
+                  <td style={{ fontSize: 11, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{l.response_summary}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </Modal>
     </div>
   );

@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import AuthContext, require_tenant
+from app.auth.deps import AuthContext, require_permission, require_tenant
 from app.core.config import get_settings
 from app.core.storage import storage_backend
 from app.database.models import (
@@ -263,6 +263,86 @@ async def upload_document(
             detail=f"Document ingestion failed: {job.error_message}",
         )
 
+    return DocumentUploadResponse(
+        document_id=doc.id,
+        job_id=job.id,
+        filename=doc.filename,
+        status=job.status,
+        chunks_created=job.chunks_created,
+    )
+
+
+class IngestUrlRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=500)
+
+
+@router.post(
+    "/knowledge-bases/{kb_id}/ingest-url",
+    response_model=DocumentUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def ingest_website_url(
+    kb_id: UUID,
+    body: IngestUrlRequest,
+    auth: AuthContext = Depends(require_permission("rag", "add")),
+    db: AsyncSession = Depends(get_db),
+) -> DocumentUploadResponse:
+    """Fetch a public website URL (SSRF-validated), strip HTML, and ingest into the Knowledge Base."""
+    import re
+    import httpx
+    from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
+
+    assert auth.tenant is not None
+    kb_res = await db.execute(
+        select(KnowledgeBase).where(KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id == auth.tenant.id)
+    )
+    kb = kb_res.scalar_one_or_none()
+    if kb is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="KnowledgeBase not found")
+
+    try:
+        validate_outbound_url(body.url, allow_private_network=False)
+    except SSRFBlockedError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+        resp = await client.get(body.url)
+        resp.raise_for_status()
+        raw_html = resp.text
+
+    cleaned = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw_html, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="No text extracted from URL")
+
+    safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", body.url.replace("https://", "").replace("http://", ""))[:80] + ".txt"
+    doc = Document(
+        tenant_id=auth.tenant.id,
+        knowledge_base_id=kb.id,
+        filename=safe_name,
+        content_type="text/plain",
+        size_bytes=len(cleaned.encode("utf-8")),
+        status="pending",
+    )
+    db.add(doc)
+    await db.flush()
+    job = IngestionJob(
+        tenant_id=auth.tenant.id,
+        knowledge_base_id=kb.id,
+        document_id=doc.id,
+        status="pending",
+    )
+    db.add(job)
+    await db.commit()
+    await db.refresh(job)
+
+    job = await run_ingestion_job(db, job_id=job.id, file_bytes=cleaned.encode("utf-8"))
+    if job.status == "failed":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"URL ingestion failed: {job.error_message}",
+        )
     return DocumentUploadResponse(
         document_id=doc.id,
         job_id=job.id,

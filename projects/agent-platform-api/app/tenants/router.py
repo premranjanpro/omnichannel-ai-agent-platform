@@ -904,3 +904,83 @@ async def admin_copilot_chat(
         actor_user_id=auth.user.id,
         message=body.message,
     )
+
+
+@router.get("/me/export")
+async def export_tenant_data(
+    auth: AuthContext = Depends(require_permission("dashboard", "read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Export tenant workspace data (agents, flows, KBs, tools metadata, customers) without secrets."""
+    from app.database.models import ApiTool
+
+    assert auth.tenant is not None
+    tid = auth.tenant.id
+    agents = (await db.execute(select(Agent).where(Agent.tenant_id == tid))).scalars().all()
+    flows = (await db.execute(select(Flow).where(Flow.tenant_id == tid))).scalars().all()
+    kbs = (await db.execute(select(KnowledgeBase).where(KnowledgeBase.tenant_id == tid))).scalars().all()
+    tools = (await db.execute(select(ApiTool).where(ApiTool.tenant_id == tid))).scalars().all()
+    customers = (await db.execute(select(CustomerProfile).where(CustomerProfile.tenant_id == tid))).scalars().all()
+    conv_count = int(
+        (await db.execute(select(func.count(Conversation.id)).where(Conversation.tenant_id == tid))).scalar_one()
+        or 0
+    )
+    msg_count = int(
+        (await db.execute(select(func.count(Message.id)).where(Message.tenant_id == tid))).scalar_one()
+        or 0
+    )
+    return {
+        "tenant": {"id": str(auth.tenant.id), "name": auth.tenant.name, "slug": auth.tenant.slug},
+        "agents": [{"id": str(a.id), "name": a.name, "slug": a.slug, "industry": a.industry} for a in agents],
+        "flows": [{"id": str(f.id), "name": f.name, "version": f.version} for f in flows],
+        "knowledge_bases": [{"id": str(k.id), "name": k.name, "audience_role": k.audience_role} for k in kbs],
+        "api_tools": [{"id": str(t.id), "name": t.name, "method": t.http_method, "path": t.path, "status": t.status} for t in tools],
+        "customers": [{"id": str(c.id), "display_name": c.display_name, "email": c.email, "role_key": c.role_key} for c in customers],
+        "stats": {"conversations": conv_count, "messages": msg_count},
+    }
+
+
+@router.delete("/me/data")
+async def delete_tenant_customer_data(
+    confirm: str = Query(default=""),
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """GDPR/compliance wipe of customer conversations, messages, profiles, and tool logs for this tenant."""
+    from sqlalchemy import delete
+    from app.database.models import ToolExecution
+
+    assert auth.tenant is not None
+    if auth.role not in {"owner", "platform_super_admin"} and not auth.user.is_superadmin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only tenant owner can delete tenant data")
+    if confirm != "DELETE":
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Pass ?confirm=DELETE to confirm data deletion")
+
+    tid = auth.tenant.id
+    m_res = await db.execute(delete(Message).where(Message.tenant_id == tid))
+    c_res = await db.execute(delete(Conversation).where(Conversation.tenant_id == tid))
+    p_res = await db.execute(delete(CustomerProfile).where(CustomerProfile.tenant_id == tid))
+    t_res = await db.execute(delete(ToolExecution).where(ToolExecution.tenant_id == tid))
+    db.add(
+        AuditLog(
+            tenant_id=tid,
+            actor_user_id=auth.user.id,
+            action="tenant.data_deleted",
+            target_type="tenant",
+            target_id=str(tid),
+            details_json={
+                "messages_deleted": m_res.rowcount or 0,
+                "conversations_deleted": c_res.rowcount or 0,
+                "customers_deleted": p_res.rowcount or 0,
+                "tool_executions_deleted": t_res.rowcount or 0,
+            },
+        )
+    )
+    await db.commit()
+    return {
+        "status": "deleted",
+        "messages_deleted": m_res.rowcount or 0,
+        "conversations_deleted": c_res.rowcount or 0,
+        "customers_deleted": p_res.rowcount or 0,
+        "tool_executions_deleted": t_res.rowcount or 0,
+    }
