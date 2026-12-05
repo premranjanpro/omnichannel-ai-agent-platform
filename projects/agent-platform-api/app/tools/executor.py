@@ -443,10 +443,11 @@ async def execute_api_tool(
         else:
             req_kwargs["json"] = body_payload
 
+    _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=10.0, write=10.0, pool=5.0)
     for attempt in range(max_attempts):
         try:
             async with httpx.AsyncClient(
-                timeout=15.0,
+                timeout=_HTTP_TIMEOUT,
                 follow_redirects=False,
                 cookies=cookie_params or None,
                 transport=transport,

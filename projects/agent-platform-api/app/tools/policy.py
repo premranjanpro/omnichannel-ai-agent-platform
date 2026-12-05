@@ -15,3 +15,70 @@ def requires_tool_confirmation(tool: ApiTool) -> bool:
     if tool.http_method.upper() in {"POST", "PUT", "PATCH", "DELETE"} and tool.risk_level not in {"read", "write"}:
         return True
     return False
+
+
+from dataclasses import dataclass
+
+_PAYMENT_KEYWORDS = ("pay", "charge", "refund", "invoice", "payout", "transfer", "billing")
+_DELETE_KEYWORDS = ("delete", "remove", "cancel", "terminate", "purge")
+
+
+@dataclass(frozen=True)
+class OperationPolicyDecision:
+    allowed: bool
+    requires_confirmation: bool
+    category: str
+    reason: str = ""
+
+
+def evaluate_tool_policy(
+    *,
+    http_method: str,
+    tool_name: str,
+    risk_level: str,
+    requires_confirmation: bool,
+    user_role: str | None = None,
+    approved: bool = False,
+) -> OperationPolicyDecision:
+    """Authoritative pre-execution policy engine for OpenAPI, MCP, and internal tools."""
+    method = (http_method or "GET").upper()
+    risk = (risk_level or "read").lower()
+    low_name = (tool_name or "").lower()
+    role = (user_role or "operator").lower()
+
+    if risk == "restricted":
+        return OperationPolicyDecision(
+            allowed=False,
+            requires_confirmation=True,
+            category="restricted",
+            reason="Tool is restricted by tenant policy",
+        )
+
+    if role == "viewer" and method not in {"GET", "HEAD", "OPTIONS"}:
+        return OperationPolicyDecision(
+            allowed=False,
+            requires_confirmation=True,
+            category="rbac_denied",
+            reason="Viewer role cannot execute mutating operations",
+        )
+
+    is_payment = any(k in low_name for k in _PAYMENT_KEYWORDS)
+    is_delete = method == "DELETE" or any(k in low_name for k in _DELETE_KEYWORDS)
+    is_write = method in {"POST", "PUT", "PATCH", "DELETE"}
+
+    category = "payment" if is_payment else "delete" if is_delete else "write" if is_write else "read"
+    needs_confirm = bool(requires_confirmation or risk in {"write_confirm", "sensitive"} or is_payment or is_delete)
+
+    if needs_confirm and not approved:
+        return OperationPolicyDecision(
+            allowed=False,
+            requires_confirmation=True,
+            category=category,
+            reason=f"Explicit approval required for {category} operation '{tool_name}'",
+        )
+
+    return OperationPolicyDecision(
+        allowed=True,
+        requires_confirmation=needs_confirm,
+        category=category,
+    )

@@ -9,7 +9,10 @@ from app.core.config import get_settings
 
 def _build_engine():
     settings = get_settings()
-    return create_async_engine(settings.database_url, echo=False, pool_pre_ping=True)
+    kwargs = {"echo": False, "pool_pre_ping": True}
+    if settings.database_url.startswith("postgresql"):
+        kwargs.update({"pool_size": 20, "max_overflow": 10, "pool_timeout": 30})
+    return create_async_engine(settings.database_url, **kwargs)
 
 
 engine = _build_engine()

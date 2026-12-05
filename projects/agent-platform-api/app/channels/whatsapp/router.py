@@ -146,8 +146,13 @@ async def whatsapp_embedded_signup(
     """1-click Meta Embedded Signup: exchange OAuth code and connect tenant's WhatsApp."""
     assert auth.tenant is not None
     settings = get_settings()
-    app_id = getattr(settings, "meta_app_id", "") or "platform_meta_app_id"
-    app_secret = getattr(settings, "meta_app_secret", "") or "platform_meta_app_secret"
+    app_id = (getattr(settings, "meta_app_id", "") or "").strip()
+    app_secret = (getattr(settings, "meta_app_secret", "") or "").strip()
+    if not app_id or not app_secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Meta Embedded Signup is not configured (META_APP_ID / META_APP_SECRET missing)",
+        )
 
     token_data = await exchange_embedded_signup_code(
         code=body.code, app_id=app_id, app_secret=app_secret

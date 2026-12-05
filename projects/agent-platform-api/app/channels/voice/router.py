@@ -188,17 +188,36 @@ async def _claim_voice_event_id(tenant_id: UUID, event_id: str) -> bool:
     return True
 
 
+MAX_VOICE_WEBHOOK_BYTES = 256 * 1024
+
+
 async def _verify_voice_webhook_auth(
     db: AsyncSession,
     vc: VoiceChannel | None,
     request: Request,
     raw_body: bytes,
 ) -> None:
-    """Fail-closed authentication + timestamp freshness + replay protection for voice webhooks."""
+    """Fail-closed authentication + size limit + timestamp freshness + replay protection for voice webhooks."""
+    if len(raw_body) > MAX_VOICE_WEBHOOK_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Voice webhook payload exceeds {MAX_VOICE_WEBHOOK_BYTES} bytes",
+        )
     settings = get_settings()
     is_prod = (settings.app_env or "development").strip().lower() == "production"
 
     if vc is None or not vc.vault_entry_id:
+        if vc is not None:
+            db.add(
+                AuditLog(
+                    tenant_id=vc.tenant_id,
+                    action="voice.webhook_auth_failed",
+                    target_type="voice_channel",
+                    target_id=str(vc.id),
+                    details_json={"reason": "missing_vault_config"},
+                )
+            )
+            await db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Voice channel webhook credentials not configured",

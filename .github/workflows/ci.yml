@@ -1,0 +1,56 @@
+name: CI Release Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan tracked files for committed secrets
+        run: |
+          if git ls-files | grep -E '(^|/)\.env(\.local|\.prod)?$'; then
+            echo "ERROR: .env file tracked in git"
+            exit 1
+          fi
+          if git grep -nE '(BEGIN (RSA|EC|OPENSSH) PRIVATE KEY|sk-[A-Za-z0-9]{24,}|AIza[0-9A-Za-z_-]{35})' -- ':!*.md' ':!*test*'; then
+            echo "ERROR: Potential hardcoded secret detected"
+            exit 1
+          fi
+
+  backend-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r projects/agent-platform-api/requirements.txt pytest pytest-asyncio httpx aiosqlite
+      - name: Run pytest suite
+        working-directory: projects/agent-platform-api
+        run: pytest -q
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build Admin UI
+        working-directory: projects/admin-ui
+        run: |
+          npm ci
+          npm run build
+      - name: Build Public Chat Web
+        working-directory: projects/public-chat-web
+        run: |
+          npm ci
+          npm run build

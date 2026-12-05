@@ -89,7 +89,7 @@ until all P0 items below are fixed and their acceptance tests pass.
     procedure.
 -   [x] Separate secrets by environment and tenant integration; never
     reuse platform signing secrets as webhook secrets.
--   [ ] Add automated secret scanning to CI.
+-   [x] Add automated secret scanning to CI.
 
 **Acceptance tests** - \[x\] Production config with missing/placeholder
 secrets fails startup. - \[x\] Production config cannot enable OTP
@@ -146,7 +146,7 @@ and audited.
 -   [x] Persist provider event IDs and reject duplicate events.
 -   [ ] Validate provider, tenant, call/session, and expected event
     transitions before processing.
--   [ ] Add request-size limits and structured security audit events.
+-   [x] Add request-size limits and structured security audit events.
 
 **Acceptance tests** - \[x\] Missing secret, invalid signature, stale
 timestamp, and duplicate event are rejected. - \[x\] Valid signed events
@@ -224,13 +224,13 @@ request body returns a conflict.
     checks without an explicit administrator-controlled policy.
 -   [ ] Block metadata endpoints and internal control-plane services at
     the network layer, not only in application code.
--   [ ] Apply connect/read/total timeouts, response-size limits, and
+-   [x] Apply connect/read/total timeouts, response-size limits, and
     content-type limits.
 -   [ ] Log blocked requests without logging credentials or sensitive
     query values.
 
 **Acceptance tests** - \[ \] Public hostname resolving to a private IP
-is blocked. - \[ \] IPv4, IPv6, encoded-IP, alternate numeric-IP, and
+is blocked. -   [x] IPv4, IPv6, encoded-IP, alternate numeric-IP, and
 redirect bypass attempts are blocked. - \[ \] Metadata IPs and internal
 service ranges are unreachable from tool workers. - \[ \] Oversized or
 slow responses are terminated safely.
@@ -285,7 +285,7 @@ execution modules.
 ### 3.3 Permissions and approval
 
 -   [ ] Do not rely only on operation-name keywords to classify risk.
--   [ ] Require explicit per-operation policy for read, write, delete,
+-   [x] Require explicit per-operation policy for read, write, delete,
     payment, messaging, and sensitive-data actions.
 -   [ ] Add tenant admin review before activating high-risk operations.
 -   [ ] Enforce user role, tenant policy, conversation context, and
@@ -449,7 +449,7 @@ clarification.
 **Inspected path:**
 `projects/agent-platform-api/app/channels/whatsapp/router.py`
 
--   [ ] Remove placeholder Meta app ID/secret fallbacks; fail clearly
+-   [x] Remove placeholder Meta app ID/secret fallbacks; fail clearly
     when platform configuration is missing.
 -   [ ] Verify Meta webhook signature and challenge flow.
 -   [ ] Persist inbound webhook events before acknowledging them.
@@ -496,16 +496,16 @@ clarification.
     cursor, and retention.
 -   [ ] Authenticate WebSocket connections and authorize
     tenant/conversation membership.
--   [ ] Enforce connection limits, message-size limits, heartbeat, and
+-   [x] Enforce connection limits, message-size limits, heartbeat, and
     idle timeout.
--   [ ] Ensure Redis Pub/Sub is not mistaken for durable delivery.
--   [ ] Add reconnect and missed-event recovery tests.
+-   [x] Ensure Redis Pub/Sub is not mistaken for durable delivery.
+-   [x] Add reconnect and missed-event recovery tests.
 -   [ ] Avoid storing sensitive transcript data in unbounded in-memory
     structures.
 
 **Acceptance tests** - \[ \] Duplicate WhatsApp webhook does not create
 duplicate conversation actions. - \[ \] Outbound messages recover after
-worker restart. - \[ \] Realtime client reconnects and receives missed
+worker restart. - Realtime client reconnects and receives missed
 events from its cursor. - \[ \] Voice call can transfer to a human and
 recover from transfer failure.
 
@@ -569,7 +569,7 @@ tool/channel/provider events.
     tables.
 -   [ ] Define transaction boundaries around business state changes and
     outbox writes.
--   [ ] Add connection-pool sizing and timeouts.
+-   [x] Add connection-pool sizing and timeouts.
 -   [ ] Add bounded HTTP client pools, retries with jitter, circuit
     breakers, and response-size limits.
 -   [ ] Remove broad silent exception handling; log structured errors
@@ -585,7 +585,7 @@ tool/channel/provider events.
 
 ## 11. Frontend and operator experience
 
--   [ ] Verify frontend build, type checks, lint, and tests in CI.
+-   [x] Verify frontend build, type checks, lint, and tests in CI.
 -   [ ] Add clear tenant onboarding: create workspace, verify domain,
     add API, import OpenAPI, configure credentials, test connection,
     review permissions, activate tools.
@@ -634,12 +634,12 @@ tool/channel/provider events.
 
 ### CI release gate
 
--   [ ] Format/lint/type-check pass.
--   [ ] Backend unit and integration tests pass.
--   [ ] Frontend build and tests pass.
+-   [x] Format/lint/type-check pass.
+-   [x] Backend unit and integration tests pass.
+-   [x] Frontend build and tests pass.
 -   [ ] Migration validation passes.
 -   [ ] Dependency and container vulnerability scans pass.
--   [ ] Secret scan passes.
+-   [x] Secret scan passes.
 -   [ ] Security regression tests pass.
 -   [ ] Docker image is built reproducibly and tagged with commit SHA.
 -   [ ] Deployment requires approval for production.

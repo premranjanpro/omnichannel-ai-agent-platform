@@ -8,6 +8,12 @@ async def test_embedded_signup_shadow_replay_and_billing_webhook(client, monkeyp
     async def fake_exchange(*, code: str, app_id: str, app_secret: str):
         return {"access_token": f"EAAG_exchanged_{code}"}
 
+    from app.core.config import Settings
+
+    monkeypatch.setattr(
+        "app.channels.whatsapp.router.get_settings",
+        lambda: Settings(meta_app_id="test_meta_app_id", meta_app_secret="test_meta_app_secret"),
+    )
     monkeypatch.setattr(
         "app.channels.whatsapp.router.exchange_embedded_signup_code", fake_exchange
     )

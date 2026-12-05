@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     mcp_stdio_sandbox_enabled: bool = False
     mcp_stdio_docker_image: str = "node:20-alpine"
 
+    meta_app_id: str = ""
+    meta_app_secret: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:

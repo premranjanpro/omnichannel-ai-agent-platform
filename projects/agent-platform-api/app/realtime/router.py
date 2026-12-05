@@ -1,3 +1,4 @@
+import asyncio
 from typing import Any
 from uuid import UUID
 
@@ -9,6 +10,9 @@ from app.core.security import decode_access_token
 from app.realtime.ws_manager import realtime_hub
 
 router = APIRouter(tags=["realtime-ws"])
+MAX_WS_PER_TENANT = 50
+MAX_WS_MSG_BYTES = 64 * 1024
+WS_IDLE_TIMEOUT_SEC = 300
 
 
 @router.websocket("/ws/inbox")
@@ -29,11 +33,18 @@ async def ws_tenant_inbox(
         await websocket.close(code=4001)
         return
 
+    if len(realtime_hub._tenant_inboxes.get(tenant_id, ())) >= MAX_WS_PER_TENANT:
+        await websocket.close(code=4008)
+        return
+
     await realtime_hub.connect_inbox(tenant_id, websocket, after_seq=after_seq)
     try:
         while True:
-            await websocket.receive_text()
-    except WebSocketDisconnect:
+            msg = await asyncio.wait_for(websocket.receive_text(), timeout=WS_IDLE_TIMEOUT_SEC)
+            if len(msg.encode("utf-8", errors="ignore")) > MAX_WS_MSG_BYTES:
+                await websocket.close(code=1009)
+                break
+    except (WebSocketDisconnect, TimeoutError):
         realtime_hub.disconnect_inbox(tenant_id, websocket)
 
 

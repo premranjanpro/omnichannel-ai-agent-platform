@@ -12,6 +12,8 @@ from mcp.client.streamable_http import streamable_http_client
 
 ALLOWED_STDIO_BINARIES = {"mcp-server", "npx", "uvx"}
 _DISALLOWED_SHELL_TOKENS = {";", "&&", "||", "|", "`", "$(", ">", "<"}
+MAX_STDIO_PER_TENANT = 2
+_TENANT_STDIO_ACTIVE: dict[str, int] = {}
 
 
 def validate_stdio_command(command_str: str) -> tuple[str, list[str]]:
@@ -26,6 +28,11 @@ def validate_stdio_command(command_str: str) -> tuple[str, list[str]]:
         raise ValueError(
             f"STDIO binary '{binary}' is not in the allowlist ({sorted(ALLOWED_STDIO_BINARIES)})"
         )
+    # Require pinned package specifiers when launching via npx/uvx in production
+    if binary in {"npx", "uvx"}:
+        pkg_args = [a for a in parts[1:] if not a.startswith("-")]
+        if not pkg_args:
+            raise ValueError(f"{binary} STDIO command must specify an explicit package")
     return parts[0], parts[1:]
 
 
