@@ -10,6 +10,7 @@ import Modal from './Modal';
 import PaymentsPanel from './PaymentsPanel';
 import PluginsApisPanel from './PluginsApisPanel';
 import ReportsPanel from './ReportsPanel';
+import SettingsPanel from './SettingsPanel';
 import TeamPanel from './TeamPanel';
 import TemplatesPanel from './TemplatesPanel';
 import VoicePanel from './VoicePanel';
@@ -1802,54 +1803,38 @@ export default function App() {
       )}
 
       {tab === 'campaigns' && (
-        <div className="grid-2">
-          <form onSubmit={sendCampaign} className="card" style={{ display: 'grid', gap: 10 }}>
-            <h3 style={{ marginTop: 0 }}>WhatsApp Broadcast Campaign</h3>
-            <input value={campName} onChange={(e) => setCampName(e.target.value)} placeholder="Campaign Name (e.g. Diwali Offer)" required />
-            <select value={campTplId} onChange={(e) => setCampTplId(e.target.value)} required>
-              <option value="">-- Select Approved Meta Template --</option>
-              {waTemplates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
-            <textarea rows={2} value={campPhones} onChange={(e) => setCampPhones(e.target.value)} placeholder="+9198..., +9199..." />
-            <button type="submit" className="btn btn-primary">Send Broadcast</button>
-            <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
-              {campaigns.map((c) => (
-                <li key={c.id}><strong>{c.name}</strong> — {c.sent_count}/{c.total_recipients} sent ({c.status})</li>
-              ))}
-            </ul>
-          </form>
-
-          <form onSubmit={saveBranding} className="card" style={{ display: 'grid', gap: 10 }}>
-            <h3 style={{ marginTop: 0 }}>White-Label Public Widget Branding</h3>
-            <div className="field-row">
-              <label>Primary Brand Color</label>
-              <input type="color" value={brandColor} onChange={(e) => setBrandColor(e.target.value)} style={{ height: 42, padding: 4 }} />
-            </div>
-            <input value={brandLogoUrl} onChange={(e) => setBrandLogoUrl(e.target.value)} placeholder="Logo URL (https://...)" />
-            <input value={customDomain} onChange={(e) => setCustomDomain(e.target.value)} placeholder="Custom Domain (chat.yourcompany.com)" />
-            <button type="submit" className="btn btn-primary">Save White-Label Branding</button>
-          </form>
-
-          <form onSubmit={generateCsvReport} className="card" style={{ gridColumn: '1 / -1', display: 'grid', gap: 10 }}>
-            <h3 style={{ marginTop: 0 }}>AI CSV Report Generator &amp; Signed Downloads ({filesList.length})</h3>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <input value={csvFilename} onChange={(e) => setCsvFilename(e.target.value)} placeholder="report.csv" style={{ width: 220 }} />
-              <input value={csvHeaders} onChange={(e) => setCsvHeaders(e.target.value)} placeholder="Col1,Col2,Col3" style={{ flex: 1 }} />
-            </div>
-            <textarea rows={2} value={csvRows} onChange={(e) => setCsvRows(e.target.value)} placeholder="Comma-separated rows..." />
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button type="submit" className="btn btn-primary" style={{ width: 'fit-content' }}>Generate Signed CSV</button>
-              <button type="button" className="btn" onClick={() => void generatePdfReport()}>Generate Signed PDF</button>
-            </div>
-            <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
-              {filesList.map((f) => (
-                <li key={f.id}>
-                  <strong>{f.filename}</strong> — <a href={f.download_url} target="_blank" rel="noreferrer">Download Signed Link</a>
-                </li>
-              ))}
-            </ul>
-          </form>
-        </div>
+        <SettingsPanel
+          tenantSlug={me.active_tenant_slug}
+          defaultPublicSlug={agents[0]?.public_slug || 'demo-agent'}
+          brandColor={brandColor}
+          setBrandColor={setBrandColor}
+          brandLogoUrl={brandLogoUrl}
+          setBrandLogoUrl={setBrandLogoUrl}
+          customDomain={customDomain}
+          setCustomDomain={setCustomDomain}
+          onSaveBranding={saveBranding}
+          campName={campName}
+          setCampName={setCampName}
+          campTplId={campTplId}
+          setCampTplId={setCampTplId}
+          campPhones={campPhones}
+          setCampPhones={setCampPhones}
+          waTemplates={waTemplates}
+          campaigns={campaigns}
+          onSendCampaign={sendCampaign}
+          csvFilename={csvFilename}
+          setCsvFilename={setCsvFilename}
+          csvHeaders={csvHeaders}
+          setCsvHeaders={setCsvHeaders}
+          csvRows={csvRows}
+          setCsvRows={setCsvRows}
+          filesList={filesList}
+          onGenerateCsv={generateCsvReport}
+          onGeneratePdf={generatePdfReport}
+          onOpenProfile={() => { setEditFullName(me.full_name); setShowProfileModal(true); }}
+          onOpenPassword={() => setShowPasswordModal(true)}
+          onNavigate={(nextTab) => setTab(nextTab)}
+        />
       )}
       </main>
 
