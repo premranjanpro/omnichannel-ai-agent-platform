@@ -289,6 +289,12 @@ class ApiConnection(Base):
     base_url: Mapped[str] = mapped_column(String(500), nullable=False)
     auth_type: Mapped[str] = mapped_column(String(32), default="none", nullable=False)
     auth_header_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    auth_in: Mapped[str] = mapped_column(String(16), default="header", nullable=False)
+    vault_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("secret_vault_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    spec_version: Mapped[str] = mapped_column(String(64), default="1.0.0", nullable=False)
+    security_schemes_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
     allow_private_network: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -311,8 +317,13 @@ class ApiTool(Base):
     path: Mapped[str] = mapped_column(String(500), nullable=False)
     parameters_schema: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     risk_level: Mapped[str] = mapped_column(String(32), default="read", nullable=False)
+    requires_confirmation: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="pending_review", nullable=False)
     audience_role: Mapped[str] = mapped_column(String(64), default="all", nullable=False, index=True)
+    response_mapping_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    example_input_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    example_output_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     event_hooks_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 

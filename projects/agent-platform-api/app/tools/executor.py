@@ -1,3 +1,6 @@
+import asyncio
+import base64
+import hashlib
 import json
 import time
 from dataclasses import dataclass
@@ -6,12 +9,17 @@ from urllib.parse import quote
 from uuid import UUID
 
 import httpx
+import jsonschema
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.models import ApiConnection, ApiTool, ToolExecution
+from app.core.vault import decrypt_secret_dict
+from app.database.models import ApiConnection, ApiTool, SecretVaultEntry, ToolExecution
 from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
 
 MAX_RESPONSE_BYTES = 64 * 1024
+_RETRYABLE_STATUSES = {429, 502, 503, 504}
+_IDEMPOTENCY_CACHE: dict[str, tuple[float, "ToolRunResult"]] = {}
+_IDEMPOTENCY_TTL_SEC = 300.0
 
 
 @dataclass
@@ -20,6 +28,58 @@ class ToolRunResult:
     http_status: int | None
     data: Any
     latency_ms: int
+
+
+def _validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> str | None:
+    """Validate tool arguments against JSON Schema before making an external HTTP call."""
+    if not schema or not isinstance(schema, dict):
+        return None
+    clean_schema = {
+        "type": "object",
+        "properties": schema.get("properties") or {},
+        "required": schema.get("required") or [],
+    }
+    try:
+        jsonschema.validate(instance=arguments, schema=clean_schema)
+        return None
+    except jsonschema.ValidationError as exc:
+        path = ".".join(str(p) for p in exc.path) if exc.path else "arguments"
+        return f"Invalid tool input at '{path}': {exc.message}"
+
+
+def _shape_response(data: Any, mapping: dict[str, Any] | None) -> Any:
+    """Apply AI-friendly field filtering, list truncation, and size limits."""
+    if not mapping:
+        if isinstance(data, list) and len(data) > 25:
+            return {"items": data[:25], "total_count": len(data), "truncated": True}
+        return data
+
+    fields = mapping.get("fields") or []
+    exclude = set(mapping.get("exclude") or [])
+    max_items = int(mapping.get("max_items") or 25)
+
+    def _filter_obj(obj: Any) -> Any:
+        if not isinstance(obj, dict):
+            return obj
+        if fields:
+            return {k: obj[k] for k in fields if k in obj and k not in exclude}
+        if exclude:
+            return {k: v for k, v in obj.items() if k not in exclude}
+        return obj
+
+    if isinstance(data, list):
+        sliced = [_filter_obj(item) for item in data[:max_items]]
+        if len(data) > max_items:
+            return {"items": sliced, "total_count": len(data), "truncated": True}
+        return sliced
+    if isinstance(data, dict):
+        if "items" in data and isinstance(data["items"], list):
+            return {
+                **{k: v for k, v in data.items() if k != "items" and k not in exclude},
+                "items": [_filter_obj(item) for item in data["items"][:max_items]],
+            }
+        return _filter_obj(data)
+    return data
 
 
 def _build_request_parts(
@@ -46,6 +106,70 @@ def _build_request_parts(
     return full_url, query_params, json_body
 
 
+async def _resolve_connection_auth(
+    db: AsyncSession,
+    connection: ApiConnection,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Decrypt per-tenant credentials into outbound headers/query params without logging secrets."""
+    headers: dict[str, str] = {}
+    query_auth: dict[str, Any] = {}
+    if not connection.vault_entry_id or connection.auth_type == "none":
+        return headers, query_auth
+
+    vault = await db.get(SecretVaultEntry, connection.vault_entry_id)
+    if vault is None or vault.tenant_id != connection.tenant_id:
+        return headers, query_auth
+
+    secrets = decrypt_secret_dict(vault.encrypted_blob)
+    auth_type = (connection.auth_type or "none").lower()
+    if auth_type in {"bearer", "oauth2"}:
+        token = secrets.get("token") or secrets.get("api_key") or ""
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    elif auth_type == "api_key":
+        key_val = secrets.get("api_key") or secrets.get("token") or ""
+        key_name = connection.auth_header_name or "X-API-Key"
+        if key_val:
+            if (connection.auth_in or "header") == "query":
+                query_auth[key_name] = key_val
+            else:
+                headers[key_name] = key_val
+    elif auth_type == "basic":
+        user = secrets.get("username") or ""
+        pw = secrets.get("password") or ""
+        encoded = base64.b64encode(f"{user}:{pw}".encode("utf-8")).decode("ascii")
+        headers["Authorization"] = f"Basic {encoded}"
+    return headers, query_auth
+
+
+async def _log_execution(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    agent_id: UUID | None,
+    conversation_id: UUID | None,
+    tool: ApiTool,
+    arguments: dict[str, Any],
+    status: str,
+    summary: str,
+    latency_ms: int,
+) -> None:
+    db.add(
+        ToolExecution(
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            tool_id=tool.id,
+            tool_name=tool.name,
+            arguments_json=arguments,
+            status=status,
+            response_summary=summary[:500],
+            latency_ms=latency_ms,
+        )
+    )
+    await db.commit()
+
+
 async def execute_api_tool(
     db: AsyncSession,
     *,
@@ -56,28 +180,65 @@ async def execute_api_tool(
     agent_id: UUID | None = None,
     conversation_id: UUID | None = None,
     sandbox_mode: bool = False,
+    idempotency_key: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ToolRunResult:
-    """Execute a registered API tool with approval gate, SSRF check, timeout, and audit log."""
+    """Execute a registered API tool with schema validation, auth injection, SSRF check, retries, idempotency, and audit log."""
     if not sandbox_mode and tool.status != "approved":
-        db.add(
-            ToolExecution(
-                tenant_id=tenant_id,
-                agent_id=agent_id,
-                conversation_id=conversation_id,
-                tool_id=tool.id,
-                tool_name=tool.name,
-                arguments_json=arguments,
-                status="blocked",
-                response_summary="Tool is not approved for production execution",
-                latency_ms=0,
-            )
+        await _log_execution(
+            db,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            tool=tool,
+            arguments=arguments,
+            status="blocked",
+            summary="Tool is not approved for production execution",
+            latency_ms=0,
         )
-        await db.commit()
         return ToolRunResult(
             status="blocked",
             http_status=None,
             data={"error": "Tool is not approved"},
+            latency_ms=0,
+        )
+
+    if not sandbox_mode and tool.risk_level == "restricted":
+        await _log_execution(
+            db,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            tool=tool,
+            arguments=arguments,
+            status="blocked",
+            summary="Tool is marked restricted and cannot be executed by public AI",
+            latency_ms=0,
+        )
+        return ToolRunResult(
+            status="blocked",
+            http_status=None,
+            data={"error": "Tool is restricted"},
+            latency_ms=0,
+        )
+
+    validation_err = _validate_arguments(tool.parameters_schema, arguments)
+    if validation_err:
+        await _log_execution(
+            db,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            tool=tool,
+            arguments=arguments,
+            status="validation_error",
+            summary=validation_err,
+            latency_ms=0,
+        )
+        return ToolRunResult(
+            status="validation_error",
+            http_status=422,
+            data={"error": validation_err, "retryable": True},
             latency_ms=0,
         )
 
@@ -90,20 +251,17 @@ async def execute_api_tool(
             full_url, allow_private_network=connection.allow_private_network
         )
     except SSRFBlockedError as exc:
-        db.add(
-            ToolExecution(
-                tenant_id=tenant_id,
-                agent_id=agent_id,
-                conversation_id=conversation_id,
-                tool_id=tool.id,
-                tool_name=tool.name,
-                arguments_json=arguments,
-                status="blocked",
-                response_summary=str(exc),
-                latency_ms=0,
-            )
+        await _log_execution(
+            db,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            tool=tool,
+            arguments=arguments,
+            status="blocked",
+            summary=str(exc),
+            latency_ms=0,
         )
-        await db.commit()
         return ToolRunResult(
             status="blocked",
             http_status=None,
@@ -111,66 +269,109 @@ async def execute_api_tool(
             latency_ms=0,
         )
 
-    started = time.perf_counter()
-    try:
-        async with httpx.AsyncClient(
-            timeout=15.0,
-            follow_redirects=False,
-            transport=transport,
-        ) as client:
-            resp = await client.request(
-                method=tool.http_method,
-                url=full_url,
-                params=query_params or None,
-                json=json_body if tool.http_method != "GET" and json_body else None,
-            )
-        latency_ms = int((time.perf_counter() - started) * 1000)
-        raw_text = resp.text[:MAX_RESPONSE_BYTES]
-        try:
-            parsed = json.loads(raw_text)
-        except json.JSONDecodeError:
-            parsed = {"text": raw_text}
+    is_mutating = tool.http_method.upper() in {"POST", "PUT", "PATCH", "DELETE"}
+    computed_idem_key: str | None = None
+    if is_mutating and not sandbox_mode:
+        if idempotency_key:
+            computed_idem_key = f"{tenant_id}:{tool.id}:{idempotency_key}"
+        elif conversation_id is not None:
+            arg_hash = hashlib.sha256(json.dumps(arguments, sort_keys=True, default=str).encode()).hexdigest()[:16]
+            computed_idem_key = f"{tenant_id}:{conversation_id}:{tool.id}:{arg_hash}"
+        if computed_idem_key and computed_idem_key in _IDEMPOTENCY_CACHE:
+            cached_ts, cached_res = _IDEMPOTENCY_CACHE[computed_idem_key]
+            if time.monotonic() - cached_ts < _IDEMPOTENCY_TTL_SEC:
+                return cached_res
 
-        exec_status = "success" if 200 <= resp.status_code < 400 else "error"
-        db.add(
-            ToolExecution(
-                tenant_id=tenant_id,
-                agent_id=agent_id,
-                conversation_id=conversation_id,
-                tool_id=tool.id,
-                tool_name=tool.name,
-                arguments_json=arguments,
-                status=exec_status,
-                response_summary=raw_text[:500],
-                latency_ms=latency_ms,
-            )
-        )
-        await db.commit()
-        return ToolRunResult(
-            status=exec_status,
-            http_status=resp.status_code,
-            data=parsed,
+    auth_headers, auth_query = await _resolve_connection_auth(db, connection)
+    if auth_query:
+        query_params.update(auth_query)
+    if computed_idem_key:
+        auth_headers["Idempotency-Key"] = computed_idem_key
+
+    started = time.perf_counter()
+    last_exc: Exception | None = None
+    resp: httpx.Response | None = None
+    max_attempts = 3
+
+    for attempt in range(max_attempts):
+        try:
+            async with httpx.AsyncClient(
+                timeout=15.0,
+                follow_redirects=False,
+                transport=transport,
+            ) as client:
+                resp = await client.request(
+                    method=tool.http_method,
+                    url=full_url,
+                    headers=auth_headers or None,
+                    params=query_params or None,
+                    json=json_body if tool.http_method.upper() != "GET" and json_body else None,
+                )
+            if resp.status_code in _RETRYABLE_STATUSES and attempt < max_attempts - 1:
+                await asyncio.sleep(0.2 * (attempt + 1))
+                continue
+            break
+        except httpx.RequestError as exc:
+            last_exc = exc
+            if attempt < max_attempts - 1:
+                await asyncio.sleep(0.2 * (attempt + 1))
+                continue
+
+    latency_ms = int((time.perf_counter() - started) * 1000)
+
+    if resp is None:
+        err_msg = f"Outbound request failed: {last_exc}"
+        await _log_execution(
+            db,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            tool=tool,
+            arguments=arguments,
+            status="error",
+            summary=err_msg,
             latency_ms=latency_ms,
         )
-    except Exception as exc:
-        latency_ms = int((time.perf_counter() - started) * 1000)
-        db.add(
-            ToolExecution(
-                tenant_id=tenant_id,
-                agent_id=agent_id,
-                conversation_id=conversation_id,
-                tool_id=tool.id,
-                tool_name=tool.name,
-                arguments_json=arguments,
-                status="error",
-                response_summary=str(exc)[:500],
-                latency_ms=latency_ms,
-            )
-        )
-        await db.commit()
         return ToolRunResult(
             status="error",
             http_status=None,
-            data={"error": str(exc)},
+            data={"error": err_msg, "retryable": True},
             latency_ms=latency_ms,
         )
+
+    raw_text = resp.text[:MAX_RESPONSE_BYTES]
+    try:
+        parsed = json.loads(raw_text)
+    except json.JSONDecodeError:
+        parsed = {"text": raw_text}
+
+    exec_status = "success" if 200 <= resp.status_code < 400 else "error"
+    if exec_status == "success":
+        shaped = _shape_response(parsed, tool.response_mapping_json)
+    else:
+        shaped = {
+            "error": parsed.get("detail") or parsed.get("error") or parsed.get("message") or raw_text[:300],
+            "http_status": resp.status_code,
+            "retryable": resp.status_code in _RETRYABLE_STATUSES,
+        }
+
+    await _log_execution(
+        db,
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        conversation_id=conversation_id,
+        tool=tool,
+        arguments=arguments,
+        status=exec_status,
+        summary=raw_text[:500],
+        latency_ms=latency_ms,
+    )
+    result = ToolRunResult(
+        status=exec_status,
+        http_status=resp.status_code,
+        data=shaped,
+        latency_ms=latency_ms,
+    )
+    if computed_idem_key and exec_status == "success":
+        _IDEMPOTENCY_CACHE[computed_idem_key] = (time.monotonic(), result)
+    return result

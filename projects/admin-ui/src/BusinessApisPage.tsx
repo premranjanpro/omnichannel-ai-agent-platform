@@ -10,6 +10,20 @@ interface SwaggerPreviewEndpoint {
   path: string;
   parameters_schema: Record<string, unknown>;
   risk_level: string;
+  requires_confirmation?: boolean;
+  example_input?: Record<string, unknown>;
+  example_output?: Record<string, unknown>;
+}
+
+interface ApiConnectionItem {
+  id: string;
+  name: string;
+  base_url: string;
+  auth_type: string;
+  auth_header_name: string | null;
+  auth_in: string;
+  has_credentials: boolean;
+  spec_version: string;
 }
 
 export default function BusinessApisPage({
@@ -47,6 +61,23 @@ export default function BusinessApisPage({
   const [showSwaggerModal, setShowSwaggerModal] = useState(false);
   const [showQuickBindModal, setShowQuickBindModal] = useState(false);
   const [showRawJsonModal, setShowRawJsonModal] = useState(false);
+  const [showCredsModal, setShowCredsModal] = useState(false);
+  const [connections, setConnections] = useState<ApiConnectionItem[]>([]);
+  const [credConnId, setCredConnId] = useState('');
+  const [credAuthType, setCredAuthType] = useState('bearer');
+  const [credHeaderName, setCredHeaderName] = useState('X-API-Key');
+  const [credAuthIn, setCredAuthIn] = useState('header');
+  const [credToken, setCredToken] = useState('');
+
+  // Test & Edit Tool modals
+  const [testingTool, setTestingTool] = useState<ApiToolItem | null>(null);
+  const [testArgsJson, setTestArgsJson] = useState('{}');
+  const [testResult, setTestResult] = useState<string | null>(null);
+  const [editingTool, setEditingTool] = useState<ApiToolItem | null>(null);
+  const [editDesc, setEditDesc] = useState('');
+  const [editRisk, setEditRisk] = useState('read');
+  const [editConfirm, setEditConfirm] = useState(false);
+  const [editStatus, setEditStatus] = useState('approved');
 
   // Swagger URL Importer state
   const [swaggerUrl, setSwaggerUrl] = useState('http://localhost:8000/openapi.json');
@@ -89,6 +120,116 @@ export default function BusinessApisPage({
     if (roleFilter === 'ALL') return tools;
     return tools.filter((t) => (t.audience_role || 'all') === roleFilter);
   }, [tools, roleFilter]);
+
+  async function handleSwaggerFileUpload(file: File | undefined) {
+    if (!file) return;
+    setFetchingSwagger(true);
+    try {
+      const text = await file.text();
+      const res = await apiRequest<{
+        title: string;
+        base_url: string;
+        endpoints: SwaggerPreviewEndpoint[];
+      }>(
+        '/api/v1/tools/preview-openapi',
+        {
+          method: 'POST',
+          body: JSON.stringify({ spec_raw: text, allow_private_network: allowPrivate }),
+        },
+        token
+      );
+      setPreviewTitle(res.title || file.name);
+      setPreviewBaseUrl(res.base_url || 'https://api.example.com');
+      setPreviewEndpoints(res.endpoints || []);
+      setSelectedIndexes(new Set((res.endpoints || []).map((_, idx) => idx)));
+      onNotice(`Parsed ${res.endpoints?.length || 0} endpoints from ${file.name}.`);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Failed to parse OpenAPI JSON/YAML file');
+    } finally {
+      setFetchingSwagger(false);
+    }
+  }
+
+  async function openCredsModal() {
+    try {
+      const list = await apiRequest<ApiConnectionItem[]>('/api/v1/tools/connections', {}, token);
+      setConnections(list);
+      if (list.length > 0 && !credConnId) {
+        setCredConnId(list[0].id);
+        setCredAuthType(list[0].auth_type === 'none' ? 'bearer' : list[0].auth_type);
+      }
+      setShowCredsModal(true);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Failed to load API connections');
+    }
+  }
+
+  async function handleSaveCredentials(e: FormEvent) {
+    e.preventDefault();
+    if (!credConnId) return;
+    try {
+      await apiRequest(
+        `/api/v1/tools/connections/${credConnId}/credentials`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            auth_type: credAuthType,
+            auth_header_name: credAuthType === 'api_key' ? credHeaderName : undefined,
+            auth_in: credAuthIn,
+            token: credAuthType === 'bearer' || credAuthType === 'oauth2' ? credToken : undefined,
+            api_key: credAuthType === 'api_key' ? credToken : undefined,
+          }),
+        },
+        token
+      );
+      onNotice('Encrypted API credentials saved to tenant vault.');
+      setCredToken('');
+      setShowCredsModal(false);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Failed to save credentials');
+    }
+  }
+
+  async function handleRunTestTool() {
+    if (!testingTool) return;
+    setTestResult('Running...');
+    try {
+      const parsedArgs = JSON.parse(testArgsJson || '{}');
+      const res = await apiRequest<Record<string, unknown>>(
+        `/api/v1/tools/${testingTool.id}/test`,
+        { method: 'POST', body: JSON.stringify({ arguments: parsedArgs }) },
+        token
+      );
+      setTestResult(JSON.stringify(res, null, 2));
+    } catch (err) {
+      setTestResult(err instanceof Error ? err.message : 'Test failed');
+    }
+  }
+
+  async function handleSaveEditTool(e: FormEvent) {
+    e.preventDefault();
+    if (!editingTool) return;
+    try {
+      await apiRequest(
+        `/api/v1/tools/${editingTool.id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            description: editDesc,
+            risk_level: editRisk,
+            requires_confirmation: editConfirm,
+            status: editStatus,
+          }),
+        },
+        token
+      );
+      onNotice(`Updated tool "${editingTool.name}".`);
+      setEditingTool(null);
+      await onRefresh();
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Failed to update tool');
+    }
+  }
 
   async function handleFetchSwagger() {
     if (!swaggerUrl.trim()) return;
@@ -192,7 +333,10 @@ export default function BusinessApisPage({
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button type="button" className="btn btn-primary" onClick={() => setShowSwaggerModal(true)}>
-            + Import from Swagger URL
+            + Import Swagger / OpenAPI
+          </button>
+          <button type="button" className="btn" onClick={() => void openCredsModal()}>
+            Configure Credentials
           </button>
           <button type="button" className="btn" onClick={() => setShowQuickBindModal(true)}>
             + Quick Bind Single API
@@ -227,6 +371,7 @@ export default function BusinessApisPage({
               <th>Tool Name</th>
               <th>User Role</th>
               <th>Method &amp; Endpoint</th>
+              <th>Permission</th>
               <th>Status</th>
               <th style={{ textAlign: 'right' }}>Actions</th>
             </tr>
@@ -234,30 +379,62 @@ export default function BusinessApisPage({
           <tbody>
             {filteredTools.length === 0 ? (
               <tr>
-                <td colSpan={5} style={{ textAlign: 'center', color: '#64748b', padding: 28 }}>
-                  No Business APIs bound yet. Click <strong>+ Import from Swagger URL</strong> to fetch and select endpoints automatically.
+                <td colSpan={6} style={{ textAlign: 'center', color: '#64748b', padding: 28 }}>
+                  No Business APIs bound yet. Click <strong>+ Import Swagger / OpenAPI</strong> to fetch or upload a spec.
                 </td>
               </tr>
             ) : (
               filteredTools.map((t) => (
                 <tr key={t.id}>
-                  <td><strong>{t.name}</strong></td>
+                  <td>
+                    <strong>{t.name}</strong>
+                    {t.description && <div style={{ fontSize: 11, color: '#64748b', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.description}</div>}
+                  </td>
                   <td><span className="badge" style={{ textTransform: 'capitalize' }}>{t.audience_role || 'all'}</span></td>
                   <td><code>{t.http_method} {t.path}</code></td>
+                  <td>
+                    <span className={`badge ${t.risk_level === 'sensitive' || t.risk_level === 'restricted' ? 'badge-warn' : ''}`} style={{ textTransform: 'capitalize' }}>
+                      {t.risk_level}
+                    </span>
+                  </td>
                   <td>
                     <span className={`badge ${t.status === 'approved' ? 'badge-ok' : 'badge-warn'}`}>
                       {t.status}
                     </span>
                   </td>
                   <td style={{ textAlign: 'right' }}>
-                    <div style={{ display: 'inline-flex', gap: 6 }}>
+                    <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                       {t.status !== 'approved' && (
                         <button type="button" className="btn btn-primary" onClick={() => void onApproveTool(t.id)}>
                           Approve
                         </button>
                       )}
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setTestingTool(t);
+                          setTestArgsJson(JSON.stringify((t as unknown as { example_input_json?: Record<string, unknown> }).example_input_json || {}, null, 2));
+                          setTestResult(null);
+                        }}
+                      >
+                        Test API
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          setEditingTool(t);
+                          setEditDesc(t.description || '');
+                          setEditRisk(t.risk_level || 'read');
+                          setEditConfirm(Boolean((t as unknown as { requires_confirmation?: boolean }).requires_confirmation));
+                          setEditStatus(t.status || 'approved');
+                        }}
+                      >
+                        Edit
+                      </button>
                       <button type="button" className="btn" onClick={() => onOpenEventsModal(t)}>
-                        Events &amp; AI Reaction
+                        Events &amp; AI
                       </button>
                     </div>
                   </td>
@@ -279,17 +456,28 @@ export default function BusinessApisPage({
             <input
               value={swaggerUrl}
               onChange={(e) => setSwaggerUrl(e.target.value)}
-              placeholder="https://api.yourdomain.com/openapi.json or swagger.json"
+              placeholder="https://api.yourdomain.com/openapi.json or swagger.yaml"
               style={{ flex: 1 }}
             />
             <button type="button" className="btn btn-primary" onClick={() => void handleFetchSwagger()} disabled={fetchingSwagger}>
               {fetchingSwagger ? 'Fetching...' : 'Fetch & List APIs'}
             </button>
           </div>
-          <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
-            <input type="checkbox" checked={allowPrivate} onChange={(e) => setAllowPrivate(e.target.checked)} />
-            Allow localhost / internal network Swagger URL
-          </label>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
+              <input type="checkbox" checked={allowPrivate} onChange={(e) => setAllowPrivate(e.target.checked)} />
+              Allow localhost / internal network Swagger URL
+            </label>
+            <label style={{ fontSize: 12, cursor: 'pointer', color: '#4f46e5', fontWeight: 600 }}>
+              Or upload JSON/YAML file:{' '}
+              <input
+                type="file"
+                accept=".json,.yaml,.yml"
+                onChange={(e) => void handleSwaggerFileUpload(e.target.files?.[0])}
+                style={{ fontSize: 11 }}
+              />
+            </label>
+          </div>
 
           {previewEndpoints.length > 0 && (
             <>
@@ -421,6 +609,97 @@ export default function BusinessApisPage({
       <form onSubmit={onImportOpenApi} style={{ display: 'none' }}>
         <button id="hidden-openapi-submit-btn" type="submit">Submit</button>
       </form>
+
+      {/* Configure Encrypted Credentials Modal */}
+      <Modal title="Configure Encrypted API Credentials" open={showCredsModal} onClose={() => setShowCredsModal(false)}>
+        <form onSubmit={handleSaveCredentials} style={{ display: 'grid', gap: 10 }}>
+          <label style={{ fontSize: 12, fontWeight: 600 }}>API Connection</label>
+          <select value={credConnId} onChange={(e) => setCredConnId(e.target.value)} required>
+            {connections.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.base_url}) {c.has_credentials ? '✓ Configured' : ''}
+              </option>
+            ))}
+          </select>
+          <label style={{ fontSize: 12, fontWeight: 600 }}>Authentication Type</label>
+          <select value={credAuthType} onChange={(e) => setCredAuthType(e.target.value)}>
+            <option value="bearer">Bearer Token</option>
+            <option value="api_key">API Key</option>
+            <option value="oauth2">OAuth2 Access Token</option>
+            <option value="none">None (Public)</option>
+          </select>
+          {credAuthType === 'api_key' && (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 120px', gap: 8 }}>
+              <input value={credHeaderName} onChange={(e) => setCredHeaderName(e.target.value)} placeholder="Header / Param Name (e.g. X-API-Key)" />
+              <select value={credAuthIn} onChange={(e) => setCredAuthIn(e.target.value)}>
+                <option value="header">Header</option>
+                <option value="query">Query</option>
+              </select>
+            </div>
+          )}
+          {credAuthType !== 'none' && (
+            <input
+              type="password"
+              value={credToken}
+              onChange={(e) => setCredToken(e.target.value)}
+              placeholder="Paste API Key / Bearer Token (stored encrypted)"
+              required
+            />
+          )}
+          <button type="submit" className="btn btn-primary">Save Encrypted Credentials</button>
+        </form>
+      </Modal>
+
+      {/* Test API Sandbox Modal */}
+      <Modal title={`Test API: ${testingTool?.name || ''}`} open={Boolean(testingTool)} onClose={() => setTestingTool(null)}>
+        <div style={{ display: 'grid', gap: 10 }}>
+          <div style={{ fontSize: 12, color: '#64748b' }}>
+            <code>{testingTool?.http_method} {testingTool?.path}</code>
+          </div>
+          <label style={{ fontSize: 12, fontWeight: 600 }}>Request Arguments (JSON)</label>
+          <textarea rows={5} value={testArgsJson} onChange={(e) => setTestArgsJson(e.target.value)} style={{ fontFamily: 'monospace', fontSize: 12 }} />
+          <button type="button" className="btn btn-primary" onClick={() => void handleRunTestTool()}>
+            Run Sandbox Test
+          </button>
+          {testResult && (
+            <pre style={{ background: '#0f172a', color: '#e2e8f0', padding: 10, borderRadius: 8, fontSize: 11, maxHeight: 220, overflow: 'auto' }}>
+              {testResult}
+            </pre>
+          )}
+        </div>
+      </Modal>
+
+      {/* Edit Tool Permissions & Description Modal */}
+      <Modal title={`Edit Tool: ${editingTool?.name || ''}`} open={Boolean(editingTool)} onClose={() => setEditingTool(null)}>
+        <form onSubmit={handleSaveEditTool} style={{ display: 'grid', gap: 10 }}>
+          <label style={{ fontSize: 12, fontWeight: 600 }}>AI-Friendly Description</label>
+          <textarea rows={3} value={editDesc} onChange={(e) => setEditDesc(e.target.value)} />
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 600 }}>Permission / Risk Level</label>
+              <select value={editRisk} onChange={(e) => setEditRisk(e.target.value)} style={{ width: '100%' }}>
+                <option value="read">Read</option>
+                <option value="write">Write</option>
+                <option value="sensitive">Sensitive (Confirmation)</option>
+                <option value="restricted">Restricted (Blocked for AI)</option>
+              </select>
+            </div>
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 600 }}>Status</label>
+              <select value={editStatus} onChange={(e) => setEditStatus(e.target.value)} style={{ width: '100%' }}>
+                <option value="approved">Approved</option>
+                <option value="pending_review">Pending Review</option>
+                <option value="disabled">Disabled</option>
+              </select>
+            </div>
+          </div>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12 }}>
+            <input type="checkbox" checked={editConfirm} onChange={(e) => setEditConfirm(e.target.checked)} />
+            Require explicit customer confirmation before AI executes this tool
+          </label>
+          <button type="submit" className="btn btn-primary">Save Tool Settings</button>
+        </form>
+      </Modal>
     </div>
   );
 }

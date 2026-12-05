@@ -28,6 +28,7 @@ from app.llm.base import ChatMessage
 from app.llm.factory import resolve_llm_from_config
 from app.rag.pipeline import run_rag_pipeline
 from app.realtime.ws_manager import realtime_hub
+from app.tools.discovery import discover_relevant_tools, search_tools_catalog
 from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
 from app.workflows.conversational_flow import advance_conversation_flow
 
@@ -220,7 +221,26 @@ async def run_agent_turn(
     tool_bindings = await collect_agent_tools(
         db, tenant_id=msg.tenant_id, agent_id=agent.id, audience_role=user_role
     )
-    tool_specs = [b.spec for b in tool_bindings.values()]
+    tool_specs = discover_relevant_tools(
+        msg.text,
+        tool_bindings,
+        top_k=12,
+        always_include_names={"create_dynamic_payment_link", "capture_lead_tool"},
+    )
+    if len(tool_bindings) > 12:
+        from app.llm.base import ToolSpec
+
+        tool_specs.append(
+            ToolSpec(
+                name="search_available_tools",
+                description="Search the full catalog of business APIs/tools when the needed tool is not yet in your active tool list.",
+                parameters_schema={
+                    "type": "object",
+                    "properties": {"query": {"type": "string", "description": "Keyword or intent to search for"}},
+                    "required": ["query"],
+                },
+            )
+        )
 
     # Only use FAQ cache when agent has no external tools (so live tool actions never return stale cache)
     has_external_tools = any(b.kind != "builtin_lifecycle" for b in tool_bindings.values())
@@ -451,7 +471,17 @@ async def run_agent_turn(
             break
 
         for tc in llm_res.tool_calls:
-            if tc.name == "delegate_to_specialist_agent":
+            if tc.name == "search_available_tools":
+                q = str((tc.arguments or {}).get("query") or msg.text)
+                matches = search_tools_catalog(q, tool_bindings, limit=6)
+                existing_names = {s.name for s in tool_specs}
+                for m in matches:
+                    b = tool_bindings.get(m["name"])
+                    if b is not None and b.spec.name not in existing_names:
+                        tool_specs.append(b.spec)
+                        existing_names.add(b.spec.name)
+                tool_out = {"matched_tools": matches}
+            elif tc.name == "delegate_to_specialist_agent":
                 tool_out = await delegate_task_to_specialist(
                     db,
                     tenant_id=msg.tenant_id,
@@ -469,6 +499,22 @@ async def run_agent_turn(
                         "error": f"Tool '{tc.name}' is not enabled for this agent",
                         "recovery_hint": "Do not retry this tool. Answer using RAG or offer human handoff.",
                     }
+                elif (
+                    binding.api_tool is not None
+                    and binding.api_tool.requires_confirmation
+                    and not bool((msg.metadata or {}).get("confirmed_action"))
+                    and not bool((tc.arguments or {}).get("_confirmed"))
+                ):
+                    tool_out = {
+                        "confirmation_required": True,
+                        "tool_name": tc.name,
+                        "arguments": tc.arguments,
+                        "instruction": (
+                            f"This is a sensitive action ({tc.name}). Ask the customer to explicitly confirm "
+                            "before executing it."
+                        ),
+                    }
+                    actions_performed.append({"tool_name": tc.name, "status": "awaiting_confirmation"})
                 else:
                     try:
                         tool_out = await execute_unified_tool(

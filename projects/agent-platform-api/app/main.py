@@ -130,6 +130,15 @@ async def lifespan(_app: FastAPI):
                     "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS runner_type VARCHAR(32) NOT NULL DEFAULT 'internal'",
                     "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS external_webhook_url VARCHAR(500) NOT NULL DEFAULT ''",
                     "ALTER TABLE agent_schedule_configs ADD COLUMN IF NOT EXISTS external_secret VARCHAR(255) NOT NULL DEFAULT ''",
+                    "ALTER TABLE api_connections ADD COLUMN IF NOT EXISTS auth_in VARCHAR(16) NOT NULL DEFAULT 'header'",
+                    "ALTER TABLE api_connections ADD COLUMN IF NOT EXISTS vault_entry_id UUID",
+                    "ALTER TABLE api_connections ADD COLUMN IF NOT EXISTS spec_version VARCHAR(64) NOT NULL DEFAULT '1.0.0'",
+                    "ALTER TABLE api_connections ADD COLUMN IF NOT EXISTS security_schemes_json JSON NOT NULL DEFAULT '[]'",
+                    "ALTER TABLE api_tools ADD COLUMN IF NOT EXISTS requires_confirmation BOOLEAN NOT NULL DEFAULT FALSE",
+                    "ALTER TABLE api_tools ADD COLUMN IF NOT EXISTS response_mapping_json JSON NOT NULL DEFAULT '{}'",
+                    "ALTER TABLE api_tools ADD COLUMN IF NOT EXISTS example_input_json JSON NOT NULL DEFAULT '{}'",
+                    "ALTER TABLE api_tools ADD COLUMN IF NOT EXISTS example_output_json JSON NOT NULL DEFAULT '{}'",
+                    "ALTER TABLE api_tools ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1",
                 ]:
                     await session.execute(text(stmt))
                 await session.commit()

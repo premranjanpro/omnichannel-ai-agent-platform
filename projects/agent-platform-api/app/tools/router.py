@@ -10,17 +10,32 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, require_tenant
-from app.database.models import Agent, AgentTool, ApiConnection, ApiTool, AuditLog
+from app.core.vault import encrypt_secret_dict
+from app.database.models import (
+    Agent,
+    AgentTool,
+    ApiConnection,
+    ApiTool,
+    AuditLog,
+    SecretVaultEntry,
+    ToolExecution,
+)
 from app.database.session import get_db
 from app.tools.executor import execute_api_tool
-from app.tools.openapi_importer import parse_openapi_spec
+from app.tools.openapi_importer import (
+    diff_openapi_tools,
+    load_openapi_spec,
+    parse_openapi_bundle,
+    parse_openapi_spec,
+)
 from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
 
 router = APIRouter(prefix="/api/v1", tags=["tools-and-openapi"])
 
 
 class PreviewOpenAPIUrlRequest(BaseModel):
-    spec_url: str = Field(min_length=8, max_length=500)
+    spec_url: str | None = Field(default=None, max_length=500)
+    spec_raw: str | None = None
     allow_private_network: bool = False
 
 
@@ -31,6 +46,9 @@ class SelectedEndpointItem(BaseModel):
     path: str = Field(min_length=1, max_length=500)
     parameters_schema: dict[str, Any] = Field(default_factory=dict)
     risk_level: str = Field(default="read", max_length=32)
+    requires_confirmation: bool = False
+    example_input: dict[str, Any] = Field(default_factory=dict)
+    example_output: dict[str, Any] = Field(default_factory=dict)
 
 
 class ImportSelectedOpenAPIRequest(BaseModel):
@@ -39,6 +57,8 @@ class ImportSelectedOpenAPIRequest(BaseModel):
     audience_role: str = Field(default="all", max_length=64)
     allow_private_network: bool = False
     auto_approve: bool = True
+    spec_version: str = Field(default="1.0.0", max_length=64)
+    security_schemes: list[dict[str, Any]] = Field(default_factory=list)
     endpoints: list[SelectedEndpointItem] = Field(min_length=1)
 
 
@@ -46,6 +66,7 @@ class ImportOpenAPIRequest(BaseModel):
     connection_name: str = Field(min_length=2, max_length=120)
     base_url: str = Field(min_length=8, max_length=500)
     spec_json: dict[str, Any] | None = None
+    spec_raw: str | None = None
     spec_url: str | None = None
     allow_private_network: bool = False
 
@@ -59,8 +80,13 @@ class ToolOut(BaseModel):
     path: str
     parameters_schema: dict[str, Any]
     risk_level: str
+    requires_confirmation: bool = False
     status: str
     audience_role: str = "all"
+    response_mapping_json: dict[str, Any] = Field(default_factory=dict)
+    example_input_json: dict[str, Any] = Field(default_factory=dict)
+    example_output_json: dict[str, Any] = Field(default_factory=dict)
+    version: int = 1
     created_at: datetime
 
 
@@ -74,6 +100,31 @@ class ExecuteToolRequest(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
+class ConnectionCredentialsRequest(BaseModel):
+    auth_type: str = Field(default="bearer", max_length=32)
+    auth_header_name: str | None = Field(default=None, max_length=120)
+    auth_in: str = Field(default="header", max_length=16)
+    api_key: str | None = None
+    token: str | None = None
+    username: str | None = None
+    password: str | None = None
+
+
+class UpdateToolRequest(BaseModel):
+    description: str | None = Field(default=None, max_length=2000)
+    risk_level: str | None = Field(default=None, max_length=32)
+    requires_confirmation: bool | None = None
+    audience_role: str | None = Field(default=None, max_length=64)
+    status: str | None = Field(default=None, max_length=32)
+    response_mapping_json: dict[str, Any] | None = None
+
+
+class DiffOpenAPIRequest(BaseModel):
+    spec_url: str | None = Field(default=None, max_length=500)
+    spec_raw: str | None = None
+    spec_json: dict[str, Any] | None = None
+
+
 def _to_tool_out(t: ApiTool) -> ToolOut:
     return ToolOut(
         id=t.id,
@@ -84,8 +135,13 @@ def _to_tool_out(t: ApiTool) -> ToolOut:
         path=t.path,
         parameters_schema=t.parameters_schema,
         risk_level=t.risk_level,
+        requires_confirmation=bool(t.requires_confirmation),
         status=t.status,
         audience_role=t.audience_role or "all",
+        response_mapping_json=t.response_mapping_json or {},
+        example_input_json=t.example_input_json or {},
+        example_output_json=t.example_output_json or {},
+        version=t.version or 1,
         created_at=t.created_at,
     )
 
@@ -113,34 +169,44 @@ async def import_openapi(
     except SSRFBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-    spec = body.spec_json
+    spec: dict[str, Any] | str | None = body.spec_json or body.spec_raw
     if spec is None:
         if not body.spec_url:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Provide either spec_json or spec_url",
+                detail="Provide spec_json, spec_raw (JSON/YAML), or spec_url",
             )
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
             resp = await client.get(body.spec_url)
             resp.raise_for_status()
-            spec = resp.json()
+            spec = resp.text
 
     try:
-        parsed_tools = parse_openapi_spec(spec)
+        bundle = parse_openapi_bundle(spec)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
+    schemes_payload = [
+        {"name": s.name, "auth_type": s.auth_type, "header_name": s.header_name, "location": s.location}
+        for s in bundle.security_schemes
+    ]
+    default_scheme = bundle.security_schemes[0] if bundle.security_schemes else None
     conn = ApiConnection(
         tenant_id=auth.tenant.id,
         name=body.connection_name.strip(),
-        base_url=body.base_url.rstrip("/"),
+        base_url=(body.base_url or bundle.base_url or "").rstrip("/"),
+        auth_type=default_scheme.auth_type if default_scheme else "none",
+        auth_header_name=default_scheme.header_name if default_scheme else None,
+        auth_in=default_scheme.location if default_scheme else "header",
+        spec_version=bundle.version,
+        security_schemes_json=schemes_payload,
         allow_private_network=body.allow_private_network,
     )
     db.add(conn)
     await db.flush()
 
     created_tools: list[ApiTool] = []
-    for pt in parsed_tools:
+    for pt in bundle.tools:
         tool = ApiTool(
             tenant_id=auth.tenant.id,
             connection_id=conn.id,
@@ -150,6 +216,9 @@ async def import_openapi(
             path=pt.path,
             parameters_schema=pt.parameters_schema,
             risk_level=pt.risk_level,
+            requires_confirmation=pt.requires_confirmation,
+            example_input_json=pt.example_input,
+            example_output_json=pt.example_output,
             status="pending_review",
         )
         db.add(tool)
@@ -178,43 +247,62 @@ async def import_openapi(
 
 
 @router.post("/tools/preview-openapi-url")
+@router.post("/tools/preview-openapi")
 async def preview_openapi_url(
     body: PreviewOpenAPIUrlRequest,
     _auth: AuthContext = Depends(require_tenant),
 ) -> dict[str, Any]:
-    """Fetch a Swagger / OpenAPI URL and list all discovered endpoints for selective import."""
-    try:
-        validate_outbound_url(body.spec_url, allow_private_network=body.allow_private_network)
-    except SSRFBlockedError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    """Fetch a Swagger / OpenAPI URL or parse uploaded JSON/YAML spec and list all endpoints."""
+    raw_spec: str | dict[str, Any] | None = body.spec_raw
+    origin = ""
+    if raw_spec is None:
+        if not body.spec_url:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Provide either spec_url or spec_raw (JSON/YAML)",
+            )
+        try:
+            validate_outbound_url(body.spec_url, allow_private_network=body.allow_private_network)
+        except SSRFBlockedError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        parsed_url = urlparse(body.spec_url)
+        origin = f"{parsed_url.scheme}://{parsed_url.netloc}"
+        try:
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+                resp = await client.get(body.spec_url)
+                resp.raise_for_status()
+                raw_spec = resp.text
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Could not fetch Swagger/OpenAPI spec: {exc}",
+            ) from exc
 
     try:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-            resp = await client.get(body.spec_url)
-            resp.raise_for_status()
-            spec = resp.json()
-        parsed_tools = parse_openapi_spec(spec)
+        bundle = parse_openapi_bundle(raw_spec)
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Could not parse Swagger/OpenAPI spec: {exc}",
         ) from exc
 
-    parsed_url = urlparse(body.spec_url)
-    origin = f"{parsed_url.scheme}://{parsed_url.netloc}"
-    servers = spec.get("servers") or []
-    base_url = origin
-    if isinstance(servers, list) and servers and isinstance(servers[0], dict) and servers[0].get("url"):
-        srv = str(servers[0]["url"]).strip()
-        if srv.startswith("http://") or srv.startswith("https://"):
-            base_url = srv.rstrip("/")
-        elif srv.startswith("/"):
-            base_url = f"{origin}{srv}".rstrip("/")
+    base_url = bundle.base_url or origin
+    if base_url.startswith("/") and origin:
+        base_url = f"{origin}{base_url}".rstrip("/")
 
-    title = str((spec.get("info") or {}).get("title") or parsed_url.netloc)
     return {
-        "title": title,
+        "title": bundle.title,
+        "version": bundle.version,
         "base_url": base_url,
+        "security_schemes": [
+            {
+                "name": s.name,
+                "auth_type": s.auth_type,
+                "header_name": s.header_name,
+                "location": s.location,
+            }
+            for s in bundle.security_schemes
+        ],
         "endpoints": [
             {
                 "name": pt.name,
@@ -223,8 +311,11 @@ async def preview_openapi_url(
                 "path": pt.path,
                 "parameters_schema": pt.parameters_schema,
                 "risk_level": pt.risk_level,
+                "requires_confirmation": pt.requires_confirmation,
+                "example_input": pt.example_input,
+                "example_output": pt.example_output,
             }
-            for pt in parsed_tools
+            for pt in bundle.tools
         ],
     }
 
@@ -246,10 +337,16 @@ async def import_selected_endpoints(
     except SSRFBlockedError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    default_scheme = body.security_schemes[0] if body.security_schemes else None
     conn = ApiConnection(
         tenant_id=auth.tenant.id,
         name=body.connection_name.strip(),
         base_url=body.base_url.rstrip("/"),
+        auth_type=str(default_scheme.get("auth_type", "none")) if default_scheme else "none",
+        auth_header_name=default_scheme.get("header_name") if default_scheme else None,
+        auth_in=str(default_scheme.get("location", "header")) if default_scheme else "header",
+        spec_version=body.spec_version,
+        security_schemes_json=body.security_schemes,
         allow_private_network=body.allow_private_network,
     )
     db.add(conn)
@@ -266,6 +363,9 @@ async def import_selected_endpoints(
             path=ep.path,
             parameters_schema=ep.parameters_schema,
             risk_level=ep.risk_level,
+            requires_confirmation=ep.requires_confirmation,
+            example_input_json=ep.example_input,
+            example_output_json=ep.example_output,
             audience_role=body.audience_role.strip() or "all",
             status="approved" if body.auto_approve else "pending_review",
         )
@@ -465,3 +565,249 @@ async def update_tool_event_hooks(
     )
     await db.commit()
     return {"tool_id": str(tool.id), "tool_name": tool.name, "event_hooks": tool.event_hooks_json}
+
+
+@router.get("/tools/connections")
+async def list_api_connections(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """List tenant API connections with auth status (secrets are never returned)."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(ApiConnection)
+        .where(ApiConnection.tenant_id == auth.tenant.id)
+        .order_by(desc(ApiConnection.created_at))
+    )
+    return [
+        {
+            "id": str(c.id),
+            "name": c.name,
+            "base_url": c.base_url,
+            "auth_type": c.auth_type,
+            "auth_header_name": c.auth_header_name,
+            "auth_in": c.auth_in,
+            "has_credentials": c.vault_entry_id is not None,
+            "spec_version": c.spec_version,
+            "security_schemes": c.security_schemes_json or [],
+            "allow_private_network": c.allow_private_network,
+            "status": c.status,
+            "created_at": c.created_at.isoformat(),
+        }
+        for c in res.scalars().all()
+    ]
+
+
+@router.put("/tools/connections/{connection_id}/credentials")
+async def configure_connection_credentials(
+    connection_id: UUID,
+    body: ConnectionCredentialsRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Store encrypted per-tenant credentials (API Key, Bearer, Basic, OAuth2) in SecretVaultEntry."""
+    assert auth.tenant is not None
+    if auth.role not in {"owner", "admin", "platform_super_admin"} and not auth.user.is_superadmin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only tenant owner or admin can configure API credentials",
+        )
+    conn = (
+        await db.execute(
+            select(ApiConnection).where(
+                ApiConnection.id == connection_id,
+                ApiConnection.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conn is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API connection not found")
+
+    secret_payload: dict[str, str] = {}
+    if body.api_key:
+        secret_payload["api_key"] = body.api_key
+    if body.token:
+        secret_payload["token"] = body.token
+    if body.username:
+        secret_payload["username"] = body.username
+    if body.password:
+        secret_payload["password"] = body.password
+
+    if conn.vault_entry_id is not None:
+        vault = await db.get(SecretVaultEntry, conn.vault_entry_id)
+        if vault is not None and vault.tenant_id == auth.tenant.id:
+            vault.encrypted_blob = encrypt_secret_dict(secret_payload)
+        else:
+            vault = None
+    else:
+        vault = None
+
+    if vault is None:
+        vault = SecretVaultEntry(
+            tenant_id=auth.tenant.id,
+            scope="api_connection",
+            name=f"api_conn:{conn.id}",
+            encrypted_blob=encrypt_secret_dict(secret_payload),
+        )
+        db.add(vault)
+        await db.flush()
+        conn.vault_entry_id = vault.id
+
+    conn.auth_type = body.auth_type
+    conn.auth_header_name = body.auth_header_name or (
+        "X-API-Key" if body.auth_type == "api_key" else "Authorization"
+    )
+    conn.auth_in = body.auth_in if body.auth_in in {"header", "query"} else "header"
+
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="tools.credentials_configured",
+            target_type="api_connection",
+            target_id=str(conn.id),
+            details_json={"auth_type": conn.auth_type, "auth_in": conn.auth_in},
+        )
+    )
+    await db.commit()
+    return {
+        "connection_id": str(conn.id),
+        "auth_type": conn.auth_type,
+        "auth_header_name": conn.auth_header_name,
+        "auth_in": conn.auth_in,
+        "has_credentials": True,
+    }
+
+
+@router.post("/tools/connections/{connection_id}/diff-openapi")
+async def diff_connection_openapi(
+    connection_id: UUID,
+    body: DiffOpenAPIRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Compare a new OpenAPI/Swagger spec against existing tools without silently changing production."""
+    assert auth.tenant is not None
+    conn = (
+        await db.execute(
+            select(ApiConnection).where(
+                ApiConnection.id == connection_id,
+                ApiConnection.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conn is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API connection not found")
+
+    raw_spec: dict[str, Any] | str | None = body.spec_json or body.spec_raw
+    if raw_spec is None:
+        if not body.spec_url:
+            raise HTTPException(status_code=400, detail="Provide spec_url, spec_raw, or spec_json")
+        try:
+            validate_outbound_url(body.spec_url, allow_private_network=conn.allow_private_network)
+        except SSRFBlockedError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+            resp = await client.get(body.spec_url)
+            resp.raise_for_status()
+            raw_spec = resp.text
+
+    bundle = parse_openapi_bundle(raw_spec)
+    existing = (
+        await db.execute(
+            select(ApiTool).where(
+                ApiTool.connection_id == conn.id,
+                ApiTool.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalars().all()
+    existing_dicts = [
+        {
+            "name": t.name,
+            "http_method": t.http_method,
+            "path": t.path,
+            "parameters_schema": t.parameters_schema,
+        }
+        for t in existing
+    ]
+    diff = diff_openapi_tools(existing_dicts, bundle.tools)
+    return {
+        "connection_id": str(conn.id),
+        "current_version": conn.spec_version,
+        "new_version": bundle.version,
+        **diff,
+    }
+
+
+@router.patch("/tools/{tool_id}", response_model=ToolOut)
+async def update_tool_settings(
+    tool_id: UUID,
+    body: UpdateToolRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> ToolOut:
+    """Update AI description, permissions (read/write/sensitive/restricted), confirmation gate, or response mapping."""
+    assert auth.tenant is not None
+    tool = (
+        await db.execute(
+            select(ApiTool).where(ApiTool.id == tool_id, ApiTool.tenant_id == auth.tenant.id)
+        )
+    ).scalar_one_or_none()
+    if tool is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool not found")
+
+    if body.description is not None:
+        tool.description = body.description.strip()
+    if body.risk_level is not None:
+        tool.risk_level = body.risk_level
+    if body.requires_confirmation is not None:
+        tool.requires_confirmation = body.requires_confirmation
+    if body.audience_role is not None:
+        tool.audience_role = body.audience_role.strip() or "all"
+    if body.status is not None and body.status in {"pending_review", "approved", "disabled"}:
+        tool.status = body.status
+    if body.response_mapping_json is not None:
+        tool.response_mapping_json = body.response_mapping_json
+
+    tool.version = (tool.version or 1) + 1
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="tools.updated",
+            target_type="api_tool",
+            target_id=str(tool.id),
+            details_json={"name": tool.name, "status": tool.status, "risk_level": tool.risk_level},
+        )
+    )
+    await db.commit()
+    await db.refresh(tool)
+    return _to_tool_out(tool)
+
+
+@router.get("/tools/executions")
+async def list_tool_executions(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Return recent tool execution audit logs with latency & status."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(ToolExecution)
+        .where(ToolExecution.tenant_id == auth.tenant.id)
+        .order_by(desc(ToolExecution.created_at))
+        .limit(100)
+    )
+    return [
+        {
+            "id": str(e.id),
+            "tool_id": str(e.tool_id),
+            "tool_name": e.tool_name,
+            "arguments": e.arguments_json or {},
+            "status": e.status,
+            "response_summary": e.response_summary,
+            "latency_ms": e.latency_ms,
+            "created_at": e.created_at.isoformat(),
+        }
+        for e in res.scalars().all()
+    ]

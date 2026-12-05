@@ -4,8 +4,12 @@ import Modal from './Modal';
 export interface ApiToolItem {
   id: string;
   name: string;
+  description?: string;
   http_method: string;
   path: string;
+  risk_level?: string;
+  requires_confirmation?: boolean;
+  example_input_json?: Record<string, unknown>;
   status: string;
   audience_role?: string;
 }
