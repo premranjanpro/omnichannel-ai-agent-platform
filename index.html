@@ -108,7 +108,8 @@
       <a class="nav-link" href="#sec-screenshots">5. UI Screenshots</a>
       <h4>Engineering &amp; Design</h4>
       <a class="nav-link" href="#sec-devdocs">6. 10 Developer &amp; Design Docs</a>
-      <a class="nav-link" href="#sec-issues">7. Known Issues (Honest Audit)</a>
+      <a class="nav-link" href="#sec-issues">7. Production Audit &amp; Known Issues</a>
+      <a class="nav-link" href="./correction/omnichannel-production-correction-tracker.md">↳ Production Tracker (MD)</a>
       <a class="nav-link" href="#sec-future">8. Future Features Roadmap</a>
       <a class="nav-link" href="#sec-quickstart">9. Docker &amp; Testing</a>
     </aside>
@@ -122,7 +123,8 @@
           <span class="pill">MCP Tools / Resources / Prompts</span>
           <span class="pill">Durable Checkpoints &amp; Run Replay</span>
           <span class="pill">WhatsApp · Voice · Web Chat</span>
-          <span class="pill">54/54 Backend Tests Passing</span>
+          <span class="pill">Strict PostgreSQL RLS</span>
+          <span class="pill">70 Passed + Live RLS Verified</span>
         </div>
       </section>
 
@@ -159,8 +161,8 @@
         <h2>4. Omnichannel, RAG &amp; Operations</h2>
         <ul>
           <li><strong>WhatsApp Cloud API</strong>: <code>X-Hub-Signature-256</code> verification, Redis-backed <code>wamid</code> deduplication, audio voice-note STT, and Meta templates.</li>
-          <li><strong>Voice / LiveKit</strong>: <code>X-Voice-Secret</code> / <code>X-Voice-Signature</code> HMAC auth and dynamic per-tenant <code>stt_provider</code>, <code>tts_provider</code>, and <code>voice_id</code>.</li>
-          <li><strong>Realtime Inbox</strong>: Monotonic <code>seq</code> ordering, <code>delivery_status</code>, and <code>after_seq</code> missed-event recovery.</li>
+          <li><strong>Voice / LiveKit</strong>: Fail-closed <code>X-Voice-Secret</code> auth, <code>X-Voice-Timestamp</code> (±300s) freshness, <code>X-Voice-Event-Id</code> replay deduplication, and dynamic per-tenant <code>stt_provider</code>, <code>tts_provider</code>, and <code>voice_id</code>.</li>
+          <li><strong>Realtime Inbox &amp; Scheduler</strong>: Monotonic <code>seq</code> ordering, Redis-backed tenant event history (<code>agentos:rt:hist:{tenant_id}</code>), <code>after_seq</code> missed-event recovery, and Redis scheduler leader lock (<code>agentos:scheduler:leader</code>).</li>
           <li><strong>RAG &amp; Operations</strong>: PDF/DOCX/TXT/MD/CSV/JSON + SSRF-safe website URL ingestion, Incident Center deduplication, Cost Ledger, and GDPR tenant export/deletion.</li>
         </ul>
       </section>
@@ -201,13 +203,16 @@
       </section>
 
       <section class="card" id="sec-issues">
-        <h2>7. Known Issues (Honest Audit)</h2>
+        <h2>7. Production Audit &amp; Known Issues (Honest Status)</h2>
+        <div class="callout">
+          <strong>P0 Security Gates Implemented:</strong> Production startup secret validation (<code>validate_production_settings</code>), Vault <code>v1:</code> key rotation, Strict PostgreSQL RLS (<code>0022_strict_postgres_rls.py</code>), fail-closed Voice webhook auth + replay protection, durable PostgreSQL Tool Idempotency (<code>ToolIdempotencyRecord</code>), STDIO MCP disabled by default, Redis realtime history, and Redis scheduler leader lock.
+          See <a href="./correction/omnichannel-production-correction-tracker.md">omnichannel-production-correction-tracker.md</a> for the full checklist.
+        </div>
         <ol>
-          <li><strong>Dev Secret Fallbacks</strong>: Override <code>jwt_secret_key</code> and <code>encryption_key</code> in <code>.env</code> before production.</li>
+          <li><strong>MCP STDIO Isolation</strong>: STDIO transport is disabled by default; per-request containerized STDIO sandboxing is still pending (use Streamable HTTP for production).</li>
           <li><strong>Planner vs Live Chat</strong>: <code>create_and_run_orchestration</code> runs via <code>/api/v1/orchestration/plan-and-run</code>; live chat (<code>run_agent_turn</code>) still uses the single-turn tool loop + specialist delegation.</li>
           <li><strong>3 UI Controls Pending</strong>: <code>RagPanel.tsx</code> (URL ingest input), <code>SettingsPanel.tsx</code> (GDPR export/delete buttons), and <code>LiveInbox.tsx</code> (<code>after_seq</code> WS reconnect param).</li>
-          <li><strong>In-Process Caches</strong>: <code>_IDEMPOTENCY_CACHE</code> and <code>RealtimeHub._tenant_history</code> should move to Redis for multi-worker replicas.</li>
-          <li><strong>Startup ALTER TABLE</strong>: Consolidate recent column additions from <code>app/main.py</code> into formal Alembic revisions.</li>
+          <li><strong>App DB Role &amp; Deployment Gates</strong>: Local Docker uses default <code>postgres</code> role; production deployment requires a non-superuser app DB role, TLS reverse proxy, managed backups, and CI/CD release gates.</li>
           <li><strong>LiveKit Media Daemon</strong>: Always-on LiveKit audio streaming worker container is not yet in <code>docker-compose.yml</code>.</li>
         </ol>
       </section>

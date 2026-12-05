@@ -91,10 +91,15 @@ A multi-tenant **Enterprise AI Agent Execution Platform** where businesses conne
 ---
 
 ## Security & Operations Highlights
+- **PostgreSQL Strict RLS**: Default-deny Row-Level Security policies (`0022_strict_postgres_rls.py`) with transaction-local `set_tenant_rls_context` across API, WhatsApp, Voice, Public Chat, and background scheduler paths.
+- **Production Config & Vault Key Rotation**: Startup validation (`validate_production_settings`) rejects missing/placeholder secrets or `dev_otp_bypass=True` in production; `SecretVaultEntry` uses `v1:` key versioning with `previous_encryption_key` rotation fallback.
+- **Fail-Closed Omnichannel Auth**: Voice webhooks enforce `X-Voice-Secret` (auto-generated per channel), `X-Voice-Timestamp` (±300s), and `X-Voice-Event-Id` replay deduplication; WhatsApp enforces `X-Hub-Signature-256` and `wamid` deduplication.
+- **Durable Tool Idempotency & Distributed Coordination**: PostgreSQL `ToolIdempotencyRecord` prevents duplicate mutations across restarts; Redis backs realtime event history (`agentos:rt:hist:{tenant_id}`) and scheduler leader election (`agentos:scheduler:leader`).
 - **SSRF Protection**: Blocks private/loopback/link-local IPs, `localhost`, `.internal`, and `169.254.169.254` with DNS rebinding checks and `follow_redirects=False`.
-- **Deduplicated Incident Center**: LLM `429`/`401`/`403` errors, MCP circuit-breaker opens, agent/worker failures, and RAG errors are deduplicated on the Dashboard and auto-clear when resolved.
-- **Cost Ledger**: Tracks Fast vs Deep model tier routing and per-tenant savings.
+- **Deduplicated Incident Center & Cost Ledger**: LLM `429`/`401`/`403` errors, MCP circuit-breaker opens, agent/worker failures, and RAG errors are deduplicated on the Dashboard; Cost Ledger tracks Fast vs Deep model tier routing.
 - **GDPR Compliance**: `GET /api/v1/tenants/me/export` (no secrets exposed) and `DELETE /api/v1/tenants/me/data?confirm=DELETE`.
+
+> **Production Readiness Status**: P0 security gates (config validation, vault rotation, strict RLS, fail-closed voice webhooks, durable tool idempotency, STDIO disabled by default) are implemented and tested. Remaining P1, CI/CD, and deployment gates are tracked in [omnichannel-production-correction-tracker.md](correction/omnichannel-production-correction-tracker.md).
 
 ---
 
@@ -102,7 +107,7 @@ A multi-tenant **Enterprise AI Agent Execution Platform** where businesses conne
 
 ```bash
 git clone https://github.com/premranjanpro/omnichannel-ai-agent-platform.git
-cd omnichannel-ai-agent-platform/universal-ai-agent-platform-starter
+cd omnichannel-ai-agent-platform
 docker compose up -d --build
 ```
 
@@ -126,11 +131,13 @@ cd projects/agent-platform-api
 ..\..\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Latest verified test suite result: **`54 passed`** across Swagger/OpenAPI (Cab, Hospital, Travel), MCP Hub, Orchestration Planner & Replay, Workflows, WhatsApp/Voice/Realtime, RAG, Incidents, and Heartbeats.
+Latest verified test suite result: **`70 passed, 1 skipped`** (unit/API integration suite across Swagger/OpenAPI, MCP Hub, Orchestration Planner & Replay, Workflows, WhatsApp/Voice/Realtime, RAG, Incidents, Heartbeats, and P0 security gates), plus **`1 passed`** for live PostgreSQL RLS isolation (`tests/test_phase48_postgres_rls_live.py` with `POSTGRES_TEST_URL` inside Docker).
 
 ---
 
 ## Documentation
+
+- **[Production Correction Tracker](correction/omnichannel-production-correction-tracker.md)** — Full P0/P1 production-readiness audit checklist and verified completion status.
 
 - **[Master HTML Portal](index.html)** — Interactive searchable portal with features, screenshots, known issues, and developer links.
 - **[Complete Platform Index & Visual Walkthrough](docs/INDEX.md)** — Detailed module-by-module guide with architecture, endpoints, security controls, and live screenshots.

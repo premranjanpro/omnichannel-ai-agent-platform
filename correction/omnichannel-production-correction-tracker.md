@@ -212,15 +212,15 @@ request body returns a conflict.
 
 **Inspected path:** `projects/agent-platform-api/app/tools/ssrf.py`
 
--   [ ] Enforce scheme, hostname, port, and destination allowlists for
+-   [x] Enforce scheme, hostname, port, and destination allowlists for
     imported API endpoints.
--   [ ] Block loopback, private, link-local, multicast, reserved, and
+-   [x] Block loopback, private, link-local, multicast, reserved, and
     cloud metadata destinations by default.
--   [ ] Address DNS rebinding / TOCTOU: connect to the validated IP or
+-   [-] Address DNS rebinding / TOCTOU: connect to the validated IP or
     enforce policy at an egress proxy.
--   [ ] Revalidate every redirect if redirects are ever enabled; default
+-   [x] Revalidate every redirect if redirects are ever enabled; default
     should remain disabled.
--   [ ] Do not allow tenant configuration to bypass private-network
+-   [x] Do not allow tenant configuration to bypass private-network
     checks without an explicit administrator-controlled policy.
 -   [ ] Block metadata endpoints and internal control-plane services at
     the network layer, not only in application code.
@@ -576,9 +576,9 @@ tool/channel/provider events.
     and expose safe operational signals.
 -   [ ] Add health endpoints for liveness, readiness, dependencies, and
     worker status.
--   [ ] Ensure API process startup does not start duplicate schedulers
+-   [x] Ensure API process startup does not start duplicate schedulers
     in every replica.
--   [ ] Move scheduled jobs to a dedicated worker or use a distributed
+-   [x] Move scheduled jobs to a dedicated worker or use a distributed
     lease/advisory lock.
 -   [ ] Review all background jobs for tenant context, idempotency,
     retries, and observability.
@@ -667,11 +667,11 @@ tool/channel/provider events.
 
 ### Documentation tasks
 
--   [ ] Fix README quickstart path: it currently refers to
+-   [x] Fix README quickstart path: it currently refers to
     `omnichannel-ai-agent-platform/universal-ai-agent-platform-starter`,
     which does not match the repository root layout seen during the
     audit.
--   [ ] Reconcile README production/durability/security claims with
+-   [x] Reconcile README production/durability/security claims with
     actual implementation and tests.
 -   [ ] Update `FUTURE_FEATURES.md` so completed, partial, and planned
     features are clearly separated.
