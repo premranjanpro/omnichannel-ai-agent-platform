@@ -228,6 +228,7 @@ def test_three_industries_openapi_and_swagger_import():
     cab_map = {t.name: t for t in cab.tools}
     assert cab_map["searchavailablevehicles"].risk_level == "read"
     assert cab_map["createbooking"].risk_level == "write_confirm"
+    assert cab_map["createbooking"].requires_confirmation is True
     assert cab_map["cancelbooking"].risk_level == "sensitive"
     assert cab_map["cancelbooking"].requires_confirmation is True
     assert cab_map["getdriverlocation"].risk_level == "restricted"
@@ -399,6 +400,7 @@ async def test_executor_validation_auth_idempotency_retry_and_response_shaping(d
         connection=conn,
         arguments={"pickup": "Patna Airport", "drop": "Boring Road"},
         conversation_id=conv_id,
+        confirmed=True,
         transport=transport,
     )
     assert ok1.status == "success"
@@ -415,6 +417,7 @@ async def test_executor_validation_auth_idempotency_retry_and_response_shaping(d
         connection=conn,
         arguments={"pickup": "Patna Airport", "drop": "Boring Road"},
         conversation_id=conv_id,
+        confirmed=True,
         transport=transport,
     )
     assert ok2.status == "success"

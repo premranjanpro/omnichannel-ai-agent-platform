@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.redaction import redact_summary
 from app.core.vault import decrypt_secret_dict
 from app.database.models import McpConnection, McpExecutionLog, SecretVaultEntry
 from app.incidents.service import report_incident, resolve_incident_by_key
@@ -17,18 +18,10 @@ from app.mcp.client import (
     render_mcp_prompt,
 )
 
-_SENSITIVE_KEYS = {"token", "password", "secret", "api_key", "authorization", "otp", "cvv"}
-
 
 def redact_sensitive(obj: Any) -> str:
-    """Serialize input/output summaries while redacting secrets/tokens/passwords."""
-    if isinstance(obj, dict):
-        clean = {
-            k: ("***REDACTED***" if str(k).lower() in _SENSITIVE_KEYS else v)
-            for k, v in obj.items()
-        }
-        return json.dumps(clean, default=str)[:500]
-    return str(obj)[:500]
+    """Serialize input/output summaries while recursively redacting secrets/tokens/PII."""
+    return redact_summary(obj, max_len=500)
 
 
 async def _resolve_mcp_headers(db: AsyncSession, conn: McpConnection) -> dict[str, str]:

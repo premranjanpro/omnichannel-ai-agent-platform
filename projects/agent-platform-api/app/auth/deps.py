@@ -11,7 +11,7 @@ from app.core.governance import build_menu_permissions, enforce_tenant_governanc
 from app.core.rate_limit import tenant_api_limiter
 from app.core.security import decode_access_token
 from app.database.models import Tenant, TenantMembership, TenantUsageQuota, User
-from app.database.session import get_db
+from app.database.session import get_db, set_tenant_rls_context
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -132,16 +132,25 @@ async def require_tenant(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Tenant API rate limit exceeded ({rpm_limit} requests/min)",
         )
+    await set_tenant_rls_context(
+        db,
+        tenant_id=auth.tenant.id,
+        is_superadmin=bool(auth.user.is_superadmin),
+    )
     return auth
 
 
-async def require_superadmin(auth: AuthContext = Depends(get_current_auth)) -> AuthContext:
+async def require_superadmin(
+    auth: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> AuthContext:
     """Restrict endpoint to platform superuser (premranjan.pro@gmail.com)."""
     if not auth.user.is_superadmin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Platform superadmin access required",
         )
+    await set_tenant_rls_context(db, tenant_id=None, is_superadmin=True)
     return auth
 
 

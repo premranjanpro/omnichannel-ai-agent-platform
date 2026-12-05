@@ -193,14 +193,16 @@ async def execute_unified_tool(
         return {"plugin_id": binding.plugin_id, "tool_name": binding.raw_tool_name, "result": res}
 
     if binding.kind == "openapi" and binding.api_tool and binding.api_conn:
+        clean_args = {k: v for k, v in (arguments or {}).items() if k != "_confirmed"}
         run = await execute_api_tool(
             db,
             tenant_id=tenant_id,
             tool=binding.api_tool,
             connection=binding.api_conn,
-            arguments=arguments,
+            arguments=clean_args,
             agent_id=agent_id,
             conversation_id=conversation_id,
+            confirmed=bool((arguments or {}).get("_confirmed")),
         )
         outcome_key = "on_success" if run.status == "success" else "on_failure"
         hook_ctx = {

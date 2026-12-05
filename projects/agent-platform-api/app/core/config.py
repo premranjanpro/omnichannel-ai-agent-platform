@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     jwt_secret_key: str = "CHANGE_ME_DEV_JWT_SECRET_MIN_32_CHARS_LONG"
     encryption_key: str = "CHANGE_ME_DEV_ENCRYPTION_KEY_32_BYTES"
     jwt_algorithm: str = "HS256"
+    enable_local_stdio_mcp: bool = False
     access_token_expire_minutes: int = 60 * 24
 
     superadmin_email: str = "premranjan.pro@gmail.com"

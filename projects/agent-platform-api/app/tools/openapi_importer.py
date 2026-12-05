@@ -229,7 +229,7 @@ def _classify_risk(method: str, path: str, name: str, description: str) -> tuple
     if method == "delete" or any(k in text for k in _SENSITIVE_KEYWORDS):
         return "sensitive", True
     if method in ("post", "put", "patch"):
-        return "write_confirm", False
+        return "write_confirm", True
     return "read", False
 
 

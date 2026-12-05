@@ -7,6 +7,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, require_tenant
+from app.core.config import get_settings
 from app.core.vault import encrypt_secret_dict
 from app.database.models import McpConnection, McpExecutionLog, SecretVaultEntry
 from app.database.session import get_db
@@ -91,7 +92,17 @@ async def register_mcp_server(
 ) -> dict[str, Any]:
     """Connect an MCP server (Streamable HTTP, SSE, or STDIO), store encrypted credentials, and discover capabilities."""
     assert auth.tenant is not None
-    if body.transport_type != "stdio":
+    settings = get_settings()
+    if body.transport_type == "stdio":
+        if not settings.enable_local_stdio_mcp or not auth.user.is_superadmin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "STDIO MCP execution on the API host is disabled for tenant security. "
+                    "Use an isolated remote Streamable HTTP MCP runner instead."
+                ),
+            )
+    else:
         try:
             validate_outbound_url(body.server_url, allow_private_network=body.allow_private_network)
         except SSRFBlockedError as exc:

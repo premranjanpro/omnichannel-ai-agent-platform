@@ -174,6 +174,7 @@ async def _run_from_node(
                 connection=api_conn,
                 arguments=args,
                 agent_id=flow.agent_id,
+                confirmed=True,
                 idempotency_key=f"flow:{run.id}:{current_id}",
                 transport=transport,
             )

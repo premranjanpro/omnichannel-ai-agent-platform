@@ -29,6 +29,7 @@ from app.llm.factory import resolve_llm_from_config
 from app.rag.pipeline import run_rag_pipeline
 from app.realtime.ws_manager import realtime_hub
 from app.tools.discovery import discover_relevant_tools, search_tools_catalog
+from app.tools.policy import requires_tool_confirmation
 from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
 from app.workflows.conversational_flow import advance_conversation_flow
 
@@ -501,7 +502,7 @@ async def run_agent_turn(
                     }
                 elif (
                     binding.api_tool is not None
-                    and binding.api_tool.requires_confirmation
+                    and requires_tool_confirmation(binding.api_tool)
                     and not bool((msg.metadata or {}).get("confirmed_action"))
                     and not bool((tc.arguments or {}).get("_confirmed"))
                 ):

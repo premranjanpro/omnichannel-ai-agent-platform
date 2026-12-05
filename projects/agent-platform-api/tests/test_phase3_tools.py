@@ -123,6 +123,7 @@ async def test_ssrf_block_openapi_import_approval_gate_and_live_execution(
             connection=c_fee,
             arguments={"class_name": "class-2"},
             agent_id=UUID(agent_id),
+            confirmed=True,
             transport=transport,
         )
         assert fee_run.status == "success"
@@ -143,6 +144,7 @@ async def test_ssrf_block_openapi_import_approval_gate_and_live_execution(
                 "vehicle_type": "sedan",
             },
             agent_id=UUID(agent_id),
+            confirmed=True,
             transport=transport,
         )
         assert cab_run.status == "success"

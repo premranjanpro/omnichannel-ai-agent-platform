@@ -1,4 +1,5 @@
 import json
+import os
 import shlex
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
@@ -9,6 +10,24 @@ from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
+ALLOWED_STDIO_BINARIES = {"mcp-server", "npx", "uvx"}
+_DISALLOWED_SHELL_TOKENS = {";", "&&", "||", "|", "`", "$(", ">", "<"}
+
+
+def validate_stdio_command(command_str: str) -> tuple[str, list[str]]:
+    """Validate and parse an allowlisted STDIO MCP command without shell execution."""
+    if any(tok in command_str for tok in _DISALLOWED_SHELL_TOKENS):
+        raise ValueError("Disallowed shell metacharacter in STDIO command")
+    parts = shlex.split(command_str)
+    if not parts:
+        raise ValueError("STDIO transport requires a command string")
+    binary = os.path.basename(parts[0])
+    if binary not in ALLOWED_STDIO_BINARIES:
+        raise ValueError(
+            f"STDIO binary '{binary}' is not in the allowlist ({sorted(ALLOWED_STDIO_BINARIES)})"
+        )
+    return parts[0], parts[1:]
+
 
 @asynccontextmanager
 async def _open_mcp_session(
@@ -18,13 +37,12 @@ async def _open_mcp_session(
     headers: dict[str, str] | None = None,
     timeout_sec: float = 15.0,
 ) -> AsyncIterator[ClientSession]:
-    """Open an MCP ClientSession over streamable_http, legacy sse, or stdio."""
+    """Open an MCP ClientSession over streamable_http, legacy sse, or strictly allowlisted stdio."""
     t_type = (transport_type or "streamable_http").lower()
     if t_type == "stdio":
-        parts = shlex.split(server_url)
-        if not parts:
-            raise ValueError("STDIO transport requires a command string")
-        params = StdioServerParameters(command=parts[0], args=parts[1:])
+        cmd, args = validate_stdio_command(server_url)
+        # Scrub environment so backend secrets (JWT, DB, Fernet keys) are never inherited
+        params = StdioServerParameters(command=cmd, args=args, env={"PATH": "/usr/local/bin:/usr/bin:/bin"})
         async with stdio_client(params) as (read_stream, write_stream):
             async with ClientSession(read_stream, write_stream) as session:
                 await session.initialize()

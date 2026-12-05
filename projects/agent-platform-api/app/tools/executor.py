@@ -12,8 +12,10 @@ import httpx
 import jsonschema
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.redaction import redact_summary, redact_text, redact_value
 from app.core.vault import decrypt_secret_dict
 from app.database.models import ApiConnection, ApiTool, SecretVaultEntry, ToolExecution
+from app.tools.policy import requires_tool_confirmation
 from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
 
 MAX_RESPONSE_BYTES = 64 * 1024
@@ -154,6 +156,10 @@ async def _log_execution(
     summary: str,
     latency_ms: int,
 ) -> None:
+    log_allowlist = (tool.response_mapping_json or {}).get("log_fields")
+    allow_set = set(log_allowlist) if isinstance(log_allowlist, list) and log_allowlist else None
+    safe_args = redact_value(arguments, allowlist=allow_set)
+    safe_summary = redact_text(summary, max_len=500)
     db.add(
         ToolExecution(
             tenant_id=tenant_id,
@@ -161,9 +167,9 @@ async def _log_execution(
             conversation_id=conversation_id,
             tool_id=tool.id,
             tool_name=tool.name,
-            arguments_json=arguments,
+            arguments_json=safe_args if isinstance(safe_args, dict) else {},
             status=status,
-            response_summary=summary[:500],
+            response_summary=safe_summary,
             latency_ms=latency_ms,
         )
     )
@@ -180,6 +186,7 @@ async def execute_api_tool(
     agent_id: UUID | None = None,
     conversation_id: UUID | None = None,
     sandbox_mode: bool = False,
+    confirmed: bool = False,
     idempotency_key: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ToolRunResult:
@@ -219,6 +226,29 @@ async def execute_api_tool(
             status="blocked",
             http_status=None,
             data={"error": "Tool is restricted"},
+            latency_ms=0,
+        )
+
+    if not sandbox_mode and not confirmed and requires_tool_confirmation(tool):
+        await _log_execution(
+            db,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            tool=tool,
+            arguments=arguments,
+            status="confirmation_required",
+            summary="Write/sensitive operation requires explicit confirmation",
+            latency_ms=0,
+        )
+        return ToolRunResult(
+            status="confirmation_required",
+            http_status=None,
+            data={
+                "confirmation_required": True,
+                "tool_name": tool.name,
+                "error": "Explicit confirmation required before executing write/sensitive API tool",
+            },
             latency_ms=0,
         )
 
@@ -363,7 +393,7 @@ async def execute_api_tool(
         tool=tool,
         arguments=arguments,
         status=exec_status,
-        summary=raw_text[:500],
+        summary=redact_summary(shaped, max_len=500),
         latency_ms=latency_ms,
     )
     result = ToolRunResult(
