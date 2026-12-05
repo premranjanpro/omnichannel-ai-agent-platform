@@ -720,6 +720,63 @@ class TenantUsageQuota(Base):
     )
 
 
+class PlatformDefaultConfig(Base):
+    __tablename__ = "platform_default_configs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    key: Mapped[str] = mapped_column(String(64), unique=True, default="default", nullable=False)
+    plan: Mapped[str] = mapped_column(String(64), default="pro", nullable=False)
+    is_unlimited: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    monthly_token_limit: Mapped[int] = mapped_column(Integer, default=500_000, nullable=False)
+    daily_token_limit: Mapped[int] = mapped_column(Integer, default=25_000, nullable=False)
+    voice_minutes_limit: Mapped[int] = mapped_column(Integer, default=300, nullable=False)
+    api_rpm_limit: Mapped[int] = mapped_column(Integer, default=120, nullable=False)
+    max_agents: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    max_knowledge_bases: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    features_json: Mapped[dict[str, bool]] = mapped_column(
+        JSON,
+        default=lambda: {
+            "allow_public_chat": True,
+            "allow_whatsapp": True,
+            "allow_voice": True,
+            "allow_custom_plugins": True,
+            "require_human_approval_for_email": False,
+        },
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class TenantControlConfig(Base):
+    __tablename__ = "tenant_control_configs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), unique=True, nullable=False, index=True
+    )
+    is_unlimited: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    daily_token_limit: Mapped[int] = mapped_column(Integer, default=25_000, nullable=False)
+    max_agents: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    max_knowledge_bases: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    features_json: Mapped[dict[str, bool]] = mapped_column(
+        JSON,
+        default=lambda: {
+            "allow_public_chat": True,
+            "allow_whatsapp": True,
+            "allow_voice": True,
+            "allow_custom_plugins": True,
+            "require_human_approval_for_email": False,
+        },
+        nullable=False,
+    )
+    admin_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
 class EvalSuite(Base):
     __tablename__ = "eval_suites"
 

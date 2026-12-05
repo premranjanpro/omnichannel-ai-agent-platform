@@ -12,6 +12,7 @@ import PaymentsPanel from './PaymentsPanel';
 import PluginsApisPanel from './PluginsApisPanel';
 import ReportsPanel from './ReportsPanel';
 import SettingsPanel from './SettingsPanel';
+import { DefaultQuotaModal, TenantQuotaModal } from './SuperadminQuotaModal';
 import TeamPanel from './TeamPanel';
 import TemplatesPanel from './TemplatesPanel';
 import VoicePanel from './VoicePanel';
@@ -93,6 +94,15 @@ interface TenantItem {
   blocked_until?: string | null;
   superadmin_allowed_ips?: string[];
   superadmin_blocked_ips?: string[];
+  quota_summary?: {
+    plan: string;
+    is_unlimited: boolean;
+    monthly_token_limit: number;
+    daily_token_limit: number;
+    tokens_used: number;
+    tokens_today: number;
+    api_rpm_limit: number;
+  };
 }
 
 interface ConvItem {
@@ -288,6 +298,8 @@ export default function App() {
   const [govBlockedUntil, setGovBlockedUntil] = useState('');
   const [govAllowIps, setGovAllowIps] = useState('');
   const [govBlockIps, setGovBlockIps] = useState('');
+  const [showDefaultQuotaModal, setShowDefaultQuotaModal] = useState(false);
+  const [quotaModalTenant, setQuotaModalTenant] = useState<TenantItem | null>(null);
   const [eventHookTool, setEventHookTool] = useState<{ id: string; name: string } | null>(null);
   const [showCopilot, setShowCopilot] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -1415,52 +1427,79 @@ export default function App() {
             )}
           </div>
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>Superuser Tenant &amp; Quota Management ({tenants.length} Tenants)</h3>
-            <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-              <span style={{ fontSize: 12, color: '#64748b' }}>Quota Preset:</span>
-              <select value={quotaPlan} onChange={(e) => setQuotaPlan(e.target.value)}>
-                <option value="free">free</option>
-                <option value="pro">pro</option>
-                <option value="enterprise">enterprise</option>
-              </select>
-              <input type="number" value={quotaTokens} onChange={(e) => setQuotaTokens(Number(e.target.value))} placeholder="Monthly Token Limit" style={{ width: 140 }} />
-              <input type="number" value={quotaVoice} onChange={(e) => setQuotaVoice(Number(e.target.value))} placeholder="Voice Mins" style={{ width: 110 }} />
-              <input type="number" value={quotaRpm} onChange={(e) => setQuotaRpm(Number(e.target.value))} placeholder="API RPM" style={{ width: 100 }} title="Per-tenant API requests per minute" />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Superuser Tenant &amp; Quota Management ({tenants.length} Tenants)</h3>
+              <button type="button" className="btn btn-primary" onClick={() => setShowDefaultQuotaModal(true)}>
+                Platform Default Quota &amp; Controls
+              </button>
             </div>
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Name</th><th>Slug</th><th>Status</th><th>Plan</th><th>Action</th>
+                  <th>Name</th><th>Slug</th><th>Status</th><th>Plan</th><th>Assigned Quota &amp; Usage</th><th>Action</th>
                 </tr>
               </thead>
               <tbody>
-                {tenants.map((t) => (
-                  <tr key={t.id}>
-                    <td>{t.name}</td>
-                    <td><code>{t.slug}</code></td>
-                    <td><span className={`badge ${t.status === 'active' ? 'badge-ok' : 'badge-warn'}`}>{t.status}</span></td>
-                    <td>{t.plan}</td>
-                    <td style={{ display: 'flex', gap: 6 }}>
-                      <button className="btn" onClick={() => impersonateTenant(t.id)}>Silent Login</button>
-                      <button className="btn btn-primary" onClick={() => updateQuota(t.id)}>Apply Quota</button>
-                      <button
-                        className="btn"
-                        onClick={() => {
-                          setGovTenant(t);
-                          setGovStatus(t.status);
-                          setGovBlockedUntil(t.blocked_until ? t.blocked_until.slice(0, 16) : '');
-                          setGovAllowIps((t.superadmin_allowed_ips || []).join('\n'));
-                          setGovBlockIps((t.superadmin_blocked_ips || []).join('\n'));
-                        }}
-                      >
-                        Governance &amp; IP
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {tenants.map((t) => {
+                  const qs = t.quota_summary;
+                  return (
+                    <tr key={t.id}>
+                      <td>{t.name}</td>
+                      <td><code>{t.slug}</code></td>
+                      <td><span className={`badge ${t.status === 'active' ? 'badge-ok' : 'badge-warn'}`}>{t.status}</span></td>
+                      <td>{qs?.plan || t.plan}</td>
+                      <td style={{ fontSize: 12 }}>
+                        {qs ? (
+                          qs.is_unlimited ? (
+                            <span><strong style={{ color: '#047857' }}>Unlimited</strong> • Used: {qs.tokens_used.toLocaleString()} mo / {qs.tokens_today.toLocaleString()} today • {qs.api_rpm_limit} RPM</span>
+                          ) : (
+                            <span><strong>{qs.tokens_used.toLocaleString()}</strong> / {qs.monthly_token_limit.toLocaleString()} mo • {qs.tokens_today.toLocaleString()} / {qs.daily_token_limit.toLocaleString()} today • {qs.api_rpm_limit} RPM</span>
+                          )
+                        ) : (
+                          <span style={{ color: '#64748b' }}>Platform Default</span>
+                        )}
+                      </td>
+                      <td style={{ display: 'flex', gap: 6 }}>
+                        <button className="btn" onClick={() => impersonateTenant(t.id)}>Silent Login</button>
+                        <button className="btn btn-primary" onClick={() => setQuotaModalTenant(t)}>Quota &amp; Usage</button>
+                        <button
+                          className="btn"
+                          onClick={() => {
+                            setGovTenant(t);
+                            setGovStatus(t.status);
+                            setGovBlockedUntil(t.blocked_until ? t.blocked_until.slice(0, 16) : '');
+                            setGovAllowIps((t.superadmin_allowed_ips || []).join('\n'));
+                            setGovBlockIps((t.superadmin_blocked_ips || []).join('\n'));
+                          }}
+                        >
+                          Governance &amp; IP
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
+          <DefaultQuotaModal
+            open={showDefaultQuotaModal}
+            onClose={() => setShowDefaultQuotaModal(false)}
+            token={token}
+            onSaved={(msg) => {
+              setNotice(msg);
+              if (me) void refreshTenantData(token, me);
+            }}
+          />
+          <TenantQuotaModal
+            tenantId={quotaModalTenant?.id || null}
+            tenantName={quotaModalTenant?.name || ''}
+            onClose={() => setQuotaModalTenant(null)}
+            token={token}
+            onSaved={(msg) => {
+              setNotice(msg);
+              if (me) void refreshTenantData(token, me);
+            }}
+          />
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Global Q&amp;A Audit Logs ({adminLogs.length})</h3>
             <table className="data-table">

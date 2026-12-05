@@ -1,22 +1,26 @@
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, require_superadmin, require_tenant
 from app.database.models import (
     Agent,
     AgentKnowledgeBase,
+    ApiRequestLog,
     AuditLog,
     Conversation,
     EvalSuite,
     Flow,
     KnowledgeBase,
     Message,
+    PlatformDefaultConfig,
     Tenant,
+    TenantControlConfig,
     TenantUsageQuota,
 )
 from app.database.session import get_db
@@ -30,9 +34,47 @@ router = APIRouter(prefix="/api/v1", tags=["fde-ops-evals-quotas"])
 
 class SetQuotaRequest(BaseModel):
     plan: str = Field(default="pro", max_length=64)
-    monthly_token_limit: int = Field(ge=0)
-    voice_minutes_limit: int = Field(default=600, ge=0)
+    is_unlimited: bool = False
+    monthly_token_limit: int = Field(default=500_000, ge=0)
+    daily_token_limit: int = Field(default=25_000, ge=0)
+    voice_minutes_limit: int = Field(default=300, ge=0)
     api_rpm_limit: int = Field(default=120, ge=1, le=10000)
+    max_agents: int = Field(default=10, ge=1, le=1000)
+    max_knowledge_bases: int = Field(default=20, ge=1, le=1000)
+    features: dict[str, bool] = Field(
+        default_factory=lambda: {
+            "allow_public_chat": True,
+            "allow_whatsapp": True,
+            "allow_voice": True,
+            "allow_custom_plugins": True,
+            "require_human_approval_for_email": False,
+        }
+    )
+    admin_notes: str = Field(default="", max_length=2000)
+    apply_default: bool = False
+
+
+DEFAULT_FEATURES = {
+    "allow_public_chat": True,
+    "allow_whatsapp": True,
+    "allow_voice": True,
+    "allow_custom_plugins": True,
+    "require_human_approval_for_email": False,
+}
+
+
+async def _get_or_create_platform_default(db: AsyncSession) -> PlatformDefaultConfig:
+    cfg = (
+        await db.execute(
+            select(PlatformDefaultConfig).where(PlatformDefaultConfig.key == "default")
+        )
+    ).scalar_one_or_none()
+    if cfg is None:
+        cfg = PlatformDefaultConfig(key="default", features_json=dict(DEFAULT_FEATURES))
+        db.add(cfg)
+        await db.commit()
+        await db.refresh(cfg)
+    return cfg
 
 
 class CreateEvalRequest(BaseModel):
@@ -72,6 +114,192 @@ async def get_tenant_usage(
     }
 
 
+@router.get("/admin/default-quota")
+async def get_default_quota(
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Superadmin: get platform-wide default quota & control template."""
+    cfg = await _get_or_create_platform_default(db)
+    return {
+        "plan": cfg.plan,
+        "is_unlimited": cfg.is_unlimited,
+        "monthly_token_limit": cfg.monthly_token_limit,
+        "daily_token_limit": cfg.daily_token_limit,
+        "voice_minutes_limit": cfg.voice_minutes_limit,
+        "api_rpm_limit": cfg.api_rpm_limit,
+        "max_agents": cfg.max_agents,
+        "max_knowledge_bases": cfg.max_knowledge_bases,
+        "features": {**DEFAULT_FEATURES, **(cfg.features_json or {})},
+    }
+
+
+@router.put("/admin/default-quota")
+async def update_default_quota(
+    body: SetQuotaRequest,
+    auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Superadmin: update platform-wide default quota & control template."""
+    cfg = await _get_or_create_platform_default(db)
+    cfg.plan = body.plan
+    cfg.is_unlimited = body.is_unlimited
+    cfg.monthly_token_limit = body.monthly_token_limit
+    cfg.daily_token_limit = body.daily_token_limit
+    cfg.voice_minutes_limit = body.voice_minutes_limit
+    cfg.api_rpm_limit = body.api_rpm_limit
+    cfg.max_agents = body.max_agents
+    cfg.max_knowledge_bases = body.max_knowledge_bases
+    cfg.features_json = {**DEFAULT_FEATURES, **(body.features or {})}
+    db.add(
+        AuditLog(
+            tenant_id=None,
+            actor_user_id=auth.user.id,
+            action="superadmin.default_quota_updated",
+            target_type="platform_default_config",
+            target_id="default",
+            details_json={"plan": cfg.plan, "is_unlimited": cfg.is_unlimited},
+        )
+    )
+    await db.commit()
+    return {
+        "plan": cfg.plan,
+        "is_unlimited": cfg.is_unlimited,
+        "monthly_token_limit": cfg.monthly_token_limit,
+        "daily_token_limit": cfg.daily_token_limit,
+        "voice_minutes_limit": cfg.voice_minutes_limit,
+        "api_rpm_limit": cfg.api_rpm_limit,
+        "max_agents": cfg.max_agents,
+        "max_knowledge_bases": cfg.max_knowledge_bases,
+        "features": cfg.features_json,
+    }
+
+
+@router.get("/admin/tenants/{tenant_id}/quota-usage")
+async def get_tenant_quota_and_usage(
+    tenant_id: UUID,
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Superadmin: inspect tenant's current quota, controls, today/month used vs remaining, and 7-day breakdown."""
+    tenant = await db.get(Tenant, tenant_id)
+    if tenant is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+
+    default_cfg = await _get_or_create_platform_default(db)
+    quota = (
+        await db.execute(select(TenantUsageQuota).where(TenantUsageQuota.tenant_id == tenant_id))
+    ).scalar_one_or_none()
+    ctrl = (
+        await db.execute(select(TenantControlConfig).where(TenantControlConfig.tenant_id == tenant_id))
+    ).scalar_one_or_none()
+
+    is_unlimited = ctrl.is_unlimited if ctrl else default_cfg.is_unlimited
+    plan = quota.plan if quota else (tenant.plan or default_cfg.plan)
+    monthly_limit = quota.monthly_token_limit if quota else default_cfg.monthly_token_limit
+    daily_limit = ctrl.daily_token_limit if ctrl else default_cfg.daily_token_limit
+    voice_limit = quota.voice_minutes_limit if quota else default_cfg.voice_minutes_limit
+    rpm_limit = quota.api_rpm_limit if quota else default_cfg.api_rpm_limit
+    max_agents = ctrl.max_agents if ctrl else default_cfg.max_agents
+    max_kbs = ctrl.max_knowledge_bases if ctrl else default_cfg.max_knowledge_bases
+    features = {**DEFAULT_FEATURES, **((ctrl.features_json if ctrl else default_cfg.features_json) or {})}
+    admin_notes = ctrl.admin_notes if ctrl else ""
+
+    now = datetime.now(UTC)
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    seven_days_ago = today_start - timedelta(days=6)
+
+    msgs = (
+        await db.execute(
+            select(Message.created_at, Message.input_tokens, Message.output_tokens)
+            .where(Message.tenant_id == tenant_id, Message.created_at >= min(month_start, seven_days_ago))
+        )
+    ).all()
+    reqs = (
+        await db.execute(
+            select(ApiRequestLog.created_at)
+            .where(ApiRequestLog.tenant_id == tenant_id, ApiRequestLog.created_at >= min(month_start, seven_days_ago))
+        )
+    ).scalars().all()
+
+    agents_count = int(
+        (await db.execute(select(func.count(Agent.id)).where(Agent.tenant_id == tenant_id))).scalar() or 0
+    )
+    kbs_count = int(
+        (await db.execute(select(func.count(KnowledgeBase.id)).where(KnowledgeBase.tenant_id == tenant_id))).scalar() or 0
+    )
+
+    tokens_today = 0
+    messages_today = 0
+    tokens_month = 0
+    day_buckets: dict[str, dict[str, int]] = {}
+    for i in range(7):
+        d_key = (today_start - timedelta(days=6 - i)).strftime("%Y-%m-%d")
+        day_buckets[d_key] = {"tokens": 0, "messages": 0, "requests": 0}
+
+    for created_at, in_tok, out_tok in msgs:
+        dt = created_at if created_at.tzinfo else created_at.replace(tzinfo=UTC)
+        tok = int(in_tok or 0) + int(out_tok or 0)
+        if dt >= month_start:
+            tokens_month += tok
+        if dt >= today_start:
+            tokens_today += tok
+            messages_today += 1
+        d_key = dt.strftime("%Y-%m-%d")
+        if d_key in day_buckets:
+            day_buckets[d_key]["tokens"] += tok
+            day_buckets[d_key]["messages"] += 1
+
+    requests_today = 0
+    requests_month = 0
+    for r_dt in reqs:
+        dt = r_dt if r_dt.tzinfo else r_dt.replace(tzinfo=UTC)
+        if dt >= month_start:
+            requests_month += 1
+        if dt >= today_start:
+            requests_today += 1
+        d_key = dt.strftime("%Y-%m-%d")
+        if d_key in day_buckets:
+            day_buckets[d_key]["requests"] += 1
+
+    recorded_tokens_month = max(tokens_month, quota.tokens_used if quota else 0)
+    voice_used = quota.voice_minutes_used if quota else 0
+
+    return {
+        "tenant": {"id": str(tenant.id), "name": tenant.name, "slug": tenant.slug, "status": tenant.status},
+        "quota": {
+            "plan": plan,
+            "is_unlimited": is_unlimited,
+            "monthly_token_limit": monthly_limit,
+            "daily_token_limit": daily_limit,
+            "voice_minutes_limit": voice_limit,
+            "api_rpm_limit": rpm_limit,
+            "max_agents": max_agents,
+            "max_knowledge_bases": max_kbs,
+            "features": features,
+            "admin_notes": admin_notes,
+            "is_using_default": quota is None and ctrl is None,
+        },
+        "usage": {
+            "tokens_used_month": recorded_tokens_month,
+            "tokens_remaining_month": None if is_unlimited else max(0, monthly_limit - recorded_tokens_month),
+            "tokens_used_today": tokens_today,
+            "tokens_remaining_today": None if is_unlimited else max(0, daily_limit - tokens_today),
+            "voice_minutes_used": voice_used,
+            "voice_minutes_remaining": None if is_unlimited else max(0, voice_limit - voice_used),
+            "agents_count": agents_count,
+            "knowledge_bases_count": kbs_count,
+            "messages_today": messages_today,
+            "requests_today": requests_today,
+            "requests_month": requests_month,
+        },
+        "daily_breakdown": [
+            {"date": d_key, **vals} for d_key, vals in day_buckets.items()
+        ],
+    }
+
+
 @router.post("/admin/tenants/{tenant_id}/quota")
 async def set_tenant_quota(
     tenant_id: UUID,
@@ -79,10 +307,34 @@ async def set_tenant_quota(
     auth: AuthContext = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Superuser (premranjan.pro@gmail.com) configures tenant token & voice quotas."""
+    """Superuser configures tenant token, daily, voice, RPM, feature flags & controls."""
     tenant = await db.get(Tenant, tenant_id)
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+
+    if body.apply_default:
+        d = await _get_or_create_platform_default(db)
+        plan = d.plan
+        is_unlimited = d.is_unlimited
+        monthly_limit = d.monthly_token_limit
+        daily_limit = d.daily_token_limit
+        voice_limit = d.voice_minutes_limit
+        rpm_limit = d.api_rpm_limit
+        max_agents = d.max_agents
+        max_kbs = d.max_knowledge_bases
+        features = {**DEFAULT_FEATURES, **(d.features_json or {})}
+        notes = body.admin_notes
+    else:
+        plan = body.plan
+        is_unlimited = body.is_unlimited
+        monthly_limit = body.monthly_token_limit
+        daily_limit = body.daily_token_limit
+        voice_limit = body.voice_minutes_limit
+        rpm_limit = body.api_rpm_limit
+        max_agents = body.max_agents
+        max_kbs = body.max_knowledge_bases
+        features = {**DEFAULT_FEATURES, **(body.features or {})}
+        notes = body.admin_notes
 
     res = await db.execute(
         select(TenantUsageQuota).where(TenantUsageQuota.tenant_id == tenant_id)
@@ -91,19 +343,41 @@ async def set_tenant_quota(
     if quota is None:
         quota = TenantUsageQuota(
             tenant_id=tenant_id,
-            plan=body.plan,
-            monthly_token_limit=body.monthly_token_limit,
-            voice_minutes_limit=body.voice_minutes_limit,
-            api_rpm_limit=getattr(body, "api_rpm_limit", 120),
+            plan=plan,
+            monthly_token_limit=monthly_limit,
+            voice_minutes_limit=voice_limit,
+            api_rpm_limit=rpm_limit,
         )
         db.add(quota)
     else:
-        quota.plan = body.plan
-        quota.monthly_token_limit = body.monthly_token_limit
-        quota.voice_minutes_limit = body.voice_minutes_limit
-        quota.api_rpm_limit = getattr(body, "api_rpm_limit", quota.api_rpm_limit)
+        quota.plan = plan
+        quota.monthly_token_limit = monthly_limit
+        quota.voice_minutes_limit = voice_limit
+        quota.api_rpm_limit = rpm_limit
 
-    tenant.plan = body.plan
+    ctrl = (
+        await db.execute(select(TenantControlConfig).where(TenantControlConfig.tenant_id == tenant_id))
+    ).scalar_one_or_none()
+    if ctrl is None:
+        ctrl = TenantControlConfig(
+            tenant_id=tenant_id,
+            is_unlimited=is_unlimited,
+            daily_token_limit=daily_limit,
+            max_agents=max_agents,
+            max_knowledge_bases=max_kbs,
+            features_json=features,
+            admin_notes=notes,
+        )
+        db.add(ctrl)
+    else:
+        ctrl.is_unlimited = is_unlimited
+        ctrl.daily_token_limit = daily_limit
+        ctrl.max_agents = max_agents
+        ctrl.max_knowledge_bases = max_kbs
+        ctrl.features_json = features
+        ctrl.admin_notes = notes
+
+    tenant.plan = plan
     db.add(
         AuditLog(
             tenant_id=tenant_id,
@@ -111,16 +385,27 @@ async def set_tenant_quota(
             action="superadmin.quota_updated",
             target_type="tenant_usage_quota",
             target_id=str(tenant_id),
-            details_json={"plan": body.plan, "monthly_token_limit": body.monthly_token_limit},
+            details_json={
+                "plan": plan,
+                "is_unlimited": is_unlimited,
+                "monthly_token_limit": monthly_limit,
+                "daily_token_limit": daily_limit,
+                "api_rpm_limit": rpm_limit,
+            },
         )
     )
     await db.commit()
     return {
         "tenant_id": str(tenant_id),
         "plan": quota.plan,
+        "is_unlimited": ctrl.is_unlimited,
         "monthly_token_limit": quota.monthly_token_limit,
+        "daily_token_limit": ctrl.daily_token_limit,
         "voice_minutes_limit": quota.voice_minutes_limit,
         "api_rpm_limit": quota.api_rpm_limit,
+        "max_agents": ctrl.max_agents,
+        "max_knowledge_bases": ctrl.max_knowledge_bases,
+        "features": ctrl.features_json,
         "tokens_used": quota.tokens_used,
     }
 

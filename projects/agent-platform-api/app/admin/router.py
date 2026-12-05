@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 import time
 from typing import Any
 from uuid import UUID
@@ -14,7 +14,17 @@ from app.core.config import get_settings
 from app.core.redis_client import get_sync_redis
 from app.core.security import create_access_token
 from app.core.storage import S3StorageBackend, storage_backend
-from app.database.models import ApiRequestLog, AuditLog, LoginLog, Message, Tenant, User
+from app.database.models import (
+    ApiRequestLog,
+    AuditLog,
+    LoginLog,
+    Message,
+    PlatformDefaultConfig,
+    Tenant,
+    TenantControlConfig,
+    TenantUsageQuota,
+    User,
+)
 from app.database.session import get_db
 
 router = APIRouter(prefix="/api/v1/admin", tags=["superadmin"])
@@ -31,6 +41,7 @@ class AdminTenantOut(BaseModel):
     blocked_ips: list[str] = Field(default_factory=list)
     superadmin_allowed_ips: list[str] = Field(default_factory=list)
     superadmin_blocked_ips: list[str] = Field(default_factory=list)
+    quota_summary: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
 
 
@@ -59,7 +70,7 @@ class GlobalMessageLogOut(BaseModel):
     created_at: datetime
 
 
-def _to_admin_tenant_out(t: Tenant) -> AdminTenantOut:
+def _to_admin_tenant_out(t: Tenant, quota_summary: dict[str, Any] | None = None) -> AdminTenantOut:
     return AdminTenantOut(
         id=t.id,
         name=t.name,
@@ -71,6 +82,7 @@ def _to_admin_tenant_out(t: Tenant) -> AdminTenantOut:
         blocked_ips=list(t.blocked_ips_json or []),
         superadmin_allowed_ips=list(t.superadmin_allowed_ips_json or []),
         superadmin_blocked_ips=list(t.superadmin_blocked_ips_json or []),
+        quota_summary=quota_summary or {},
         created_at=t.created_at,
     )
 
@@ -80,9 +92,54 @@ async def list_all_tenants(
     _auth: AuthContext = Depends(require_superadmin),
     db: AsyncSession = Depends(get_db),
 ) -> list[AdminTenantOut]:
-    """Superuser view: list every registered tenant across the platform."""
+    """Superuser view: list every registered tenant across the platform with quota & usage summary."""
     result = await db.execute(select(Tenant).order_by(desc(Tenant.created_at)))
-    return [_to_admin_tenant_out(t) for t in result.scalars().all()]
+    tenants = list(result.scalars().all())
+    default_cfg = (
+        await db.execute(select(PlatformDefaultConfig).where(PlatformDefaultConfig.key == "default"))
+    ).scalar_one_or_none()
+    quotas = {
+        q.tenant_id: q
+        for q in (await db.execute(select(TenantUsageQuota))).scalars().all()
+    }
+    ctrls = {
+        c.tenant_id: c
+        for c in (await db.execute(select(TenantControlConfig))).scalars().all()
+    }
+    today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_rows = (
+        await db.execute(
+            select(Message.tenant_id, func.sum(Message.input_tokens + Message.output_tokens))
+            .where(Message.created_at >= today_start, Message.tenant_id.is_not(None))
+            .group_by(Message.tenant_id)
+        )
+    ).all()
+    today_tokens = {tid: int(tot or 0) for tid, tot in today_rows}
+
+    out: list[AdminTenantOut] = []
+    for t in tenants:
+        q = quotas.get(t.id)
+        c = ctrls.get(t.id)
+        is_unlim = c.is_unlimited if c else (default_cfg.is_unlimited if default_cfg else False)
+        monthly_lim = q.monthly_token_limit if q else (default_cfg.monthly_token_limit if default_cfg else 500_000)
+        daily_lim = c.daily_token_limit if c else (default_cfg.daily_token_limit if default_cfg else 25_000)
+        rpm_lim = q.api_rpm_limit if q else (default_cfg.api_rpm_limit if default_cfg else 120)
+        used_m = q.tokens_used if q else 0
+        out.append(
+            _to_admin_tenant_out(
+                t,
+                quota_summary={
+                    "plan": q.plan if q else t.plan,
+                    "is_unlimited": is_unlim,
+                    "monthly_token_limit": monthly_lim,
+                    "daily_token_limit": daily_lim,
+                    "tokens_used": used_m,
+                    "tokens_today": today_tokens.get(t.id, 0),
+                    "api_rpm_limit": rpm_lim,
+                },
+            )
+        )
+    return out
 
 
 @router.patch("/tenants/{tenant_id}/status", response_model=AdminTenantOut)

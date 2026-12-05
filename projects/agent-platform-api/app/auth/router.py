@@ -65,16 +65,45 @@ async def register_tenant(
     db.add_all([user, tenant])
     await db.flush()
 
+    from app.database.models import PlatformDefaultConfig, TenantControlConfig, TenantUsageQuota
+
+    default_cfg = (
+        await db.execute(select(PlatformDefaultConfig).where(PlatformDefaultConfig.key == "default"))
+    ).scalar_one_or_none()
+    default_plan = default_cfg.plan if default_cfg else "free"
+    tenant.plan = default_plan
+
     membership = TenantMembership(tenant_id=tenant.id, user_id=user.id, role="owner")
+    quota_row = TenantUsageQuota(
+        tenant_id=tenant.id,
+        plan=default_plan,
+        monthly_token_limit=default_cfg.monthly_token_limit if default_cfg else 100_000,
+        voice_minutes_limit=default_cfg.voice_minutes_limit if default_cfg else 60,
+        api_rpm_limit=default_cfg.api_rpm_limit if default_cfg else 120,
+    )
+    ctrl_row = TenantControlConfig(
+        tenant_id=tenant.id,
+        is_unlimited=default_cfg.is_unlimited if default_cfg else False,
+        daily_token_limit=default_cfg.daily_token_limit if default_cfg else 25_000,
+        max_agents=default_cfg.max_agents if default_cfg else 10,
+        max_knowledge_bases=default_cfg.max_knowledge_bases if default_cfg else 20,
+        features_json=dict(default_cfg.features_json) if default_cfg else {
+            "allow_public_chat": True,
+            "allow_whatsapp": True,
+            "allow_voice": True,
+            "allow_custom_plugins": True,
+            "require_human_approval_for_email": False,
+        },
+    )
     audit = AuditLog(
         tenant_id=tenant.id,
         actor_user_id=user.id,
         action="tenant.registered",
         target_type="tenant",
         target_id=str(tenant.id),
-        details_json={"tenant_slug": tenant.slug, "owner_email": email},
+        details_json={"tenant_slug": tenant.slug, "owner_email": email, "plan": default_plan},
     )
-    db.add_all([membership, audit])
+    db.add_all([membership, quota_row, ctrl_row, audit])
     await db.commit()
 
     code = email_verify_otp_store.issue(f"verify:{email}")

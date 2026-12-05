@@ -76,11 +76,18 @@ async def run_agent_turn(
     max_tool_steps: int = 5,
 ) -> CanonicalResponse:
     """Channel-agnostic runtime with dynamic multi-step LLM tool-calling loop."""
+    from app.database.models import TenantControlConfig
+
     q_res = await db.execute(
         select(TenantUsageQuota).where(TenantUsageQuota.tenant_id == msg.tenant_id)
     )
     quota = q_res.scalar_one_or_none()
-    if quota is not None and quota.tokens_used >= quota.monthly_token_limit:
+    ctrl_res = await db.execute(
+        select(TenantControlConfig).where(TenantControlConfig.tenant_id == msg.tenant_id)
+    )
+    ctrl = ctrl_res.scalar_one_or_none()
+    is_unlimited = bool(ctrl and ctrl.is_unlimited)
+    if not is_unlimited and quota is not None and quota.tokens_used >= quota.monthly_token_limit:
         raise QuotaExceededError("Tenant monthly token quota exceeded")
 
     agent_res = await db.execute(
