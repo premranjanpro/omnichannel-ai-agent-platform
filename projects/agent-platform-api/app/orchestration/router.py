@@ -27,6 +27,7 @@ class PlanAndRunRequest(BaseModel):
 
 class ResumeRunRequest(BaseModel):
     approve_waiting: bool = False
+    reject_waiting: bool = False
 
 
 @router.post("/plan-and-run", status_code=status.HTTP_201_CREATED)
@@ -128,5 +129,28 @@ async def resume_run_endpoint(
         db,
         run=run,
         approve_waiting=bool(body and body.approve_waiting),
+        reject_waiting=bool(body and body.reject_waiting),
     )
+    return await build_run_replay(db, run=resumed)
+
+
+@router.post("/runs/{run_id}/cancel")
+async def cancel_orchestration_run(
+    run_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Cancel an active or waiting orchestration run."""
+    assert auth.tenant is not None
+    run = (
+        await db.execute(
+            select(AgentExecutionRun).where(
+                AgentExecutionRun.id == run_id,
+                AgentExecutionRun.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if run is None:
+        raise HTTPException(status_code=404, detail="Orchestration run not found")
+    resumed = await resume_orchestration_run(db, run=run, reject_waiting=True)
     return await build_run_replay(db, run=resumed)

@@ -1,18 +1,46 @@
 import asyncio
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 from uuid import UUID
 
+from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.core.redaction import redact_summary
 from app.database.models import Agent, AgentExecutionRun, AgentExecutionStep
-from app.mcp.hub import redact_sensitive
+from app.database.session import AsyncSessionLocal
+from app.llm.base import ChatMessage
+from app.llm.factory import resolve_llm_from_config
 from app.tools.discovery import discover_relevant_tools
 from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
+
+_JSONPATH_RE = re.compile(r"^\$\.([a-zA-Z0-9_.]+)$")
+
+
+class PlanStepSchema(BaseModel):
+    step_key: str = Field(min_length=1, max_length=64)
+    step_order: int = Field(default=1, ge=1)
+    title: str = Field(min_length=1, max_length=255)
+    assigned_agent_slug: str = Field(default="default", max_length=120)
+    tool_name: str = Field(default="", max_length=160)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    parallel_group: str | None = None
+    depends_on: list[str] = Field(default_factory=list)
+    condition: dict[str, Any] | None = None
+    requires_confirmation: bool = False
+    verify_tool_name: str = ""
+    compensation_tool_name: str = ""
+    compensation_policy: str = "pending_payment"
+
+
+class ExecutionPlanSchema(BaseModel):
+    intent: str = Field(default="orchestrated_task", max_length=120)
+    steps: list[PlanStepSchema] = Field(min_length=1)
 
 
 @dataclass
@@ -29,7 +57,68 @@ class PlannedStep:
     requires_confirmation: bool = False
     verify_tool_name: str = ""
     verify_arguments: dict[str, Any] = field(default_factory=dict)
-    compensation_policy: str = "pending_payment"  # pending_payment | none | rollback
+    compensation_tool_name: str = ""
+    compensation_policy: str = "pending_payment"
+
+
+def validate_execution_plan(
+    steps: list[PlannedStep],
+    *,
+    allowed_tool_names: set[str] | None = None,
+) -> None:
+    """Validate DAG dependencies, detect cycles, and verify tool names before execution."""
+    by_key = {s.step_key: s for s in steps}
+    if len(by_key) != len(steps):
+        raise ValueError("Duplicate step_key in execution plan")
+
+    for s in steps:
+        for dep in s.depends_on:
+            if dep not in by_key:
+                raise ValueError(f"Step '{s.step_key}' depends on unknown step '{dep}'")
+        if allowed_tool_names is not None and s.tool_name and s.tool_name not in allowed_tool_names:
+            raise ValueError(f"Step '{s.step_key}' references unknown/unauthorized tool '{s.tool_name}'")
+
+    # Kahn's / DFS cycle detection
+    state: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
+
+    def _visit(key: str) -> None:
+        st = state.get(key, 0)
+        if st == 1:
+            raise ValueError(f"Cycle detected in execution plan involving '{key}'")
+        if st == 2:
+            return
+        state[key] = 1
+        for dep in by_key[key].depends_on:
+            _visit(dep)
+        state[key] = 2
+
+    for k in by_key:
+        _visit(k)
+
+
+def _lookup_jsonpath(ctx: dict[str, Any], path: str) -> Any:
+    cur: Any = ctx
+    for part in path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return None
+    return cur
+
+
+def resolve_step_inputs(raw_inputs: Any, ctx: dict[str, Any]) -> Any:
+    """Resolve JSONPath expressions like '$.s1_search.cab_id' from prior step outputs."""
+    if isinstance(raw_inputs, str):
+        m = _JSONPATH_RE.match(raw_inputs.strip())
+        if m:
+            found = _lookup_jsonpath(ctx, m.group(1))
+            return found if found is not None else raw_inputs
+        return raw_inputs
+    if isinstance(raw_inputs, dict):
+        return {k: resolve_step_inputs(v, ctx) for k, v in raw_inputs.items()}
+    if isinstance(raw_inputs, list):
+        return [resolve_step_inputs(i, ctx) for i in raw_inputs]
+    return raw_inputs
 
 
 def _evaluate_step_condition(cond: dict[str, Any] | None, context: dict[str, Any]) -> bool:
@@ -38,14 +127,21 @@ def _evaluate_step_condition(cond: dict[str, Any] | None, context: dict[str, Any
     var = str(cond.get("variable", ""))
     op = str(cond.get("operator", "exists"))
     expected = cond.get("value")
-    actual = context.get(var)
+    actual = _lookup_jsonpath(context, var[2:]) if var.startswith("$.") else _lookup_jsonpath(context, var)
     if op == "gt":
         try:
             return float(actual) > float(expected)
         except (TypeError, ValueError):
             return False
+    if op == "lt":
+        try:
+            return float(actual) < float(expected)
+        except (TypeError, ValueError):
+            return False
     if op == "equals":
         return str(actual).lower() == str(expected).lower()
+    if op == "not_equals":
+        return str(actual).lower() != str(expected).lower()
     return bool(actual)
 
 
@@ -83,6 +179,7 @@ def create_dynamic_plan_from_tools(
     book_tool = _find_tool("create", "book") or _find_tool("book")
     pay_tool = _find_tool("payment")
     verify_tool = _find_tool("status") or _find_tool("get_booking")
+    cancel_tool = _find_tool("cancel")
 
     parallel_deps: list[str] = []
     if search_tool:
@@ -124,6 +221,7 @@ def create_dynamic_plan_from_tools(
                 depends_on=list(parallel_deps),
                 requires_confirmation=True,
                 verify_tool_name=verify_tool,
+                compensation_tool_name=cancel_tool,
                 compensation_policy="pending_payment",
             )
         )
@@ -138,6 +236,7 @@ def create_dynamic_plan_from_tools(
                 assigned_agent_slug=payment_agent,
                 tool_name=pay_tool,
                 depends_on=["s3_book"] if book_tool else list(parallel_deps),
+                compensation_tool_name=cancel_tool,
                 compensation_policy="pending_payment",
             )
         )
@@ -156,12 +255,80 @@ def create_dynamic_plan_from_tools(
     return intent, steps
 
 
+async def build_structured_llm_plan(
+    db: AsyncSession,
+    *,
+    agent: Agent,
+    user_request: str,
+    available_tool_names: list[str],
+    specialist_slugs: list[str],
+) -> tuple[str, list[PlannedStep]]:
+    """Ask the configured LLM for a structured JSON ExecutionPlan; validate with Pydantic + DAG checker."""
+    try:
+        provider, model_id, _ = await resolve_llm_from_config(
+            db,
+            model_config_id=agent.model_config_id,
+            fallback_provider=agent.llm_provider,
+            fallback_model=agent.llm_model,
+        )
+        if provider.provider_name == "mock":
+            return create_dynamic_plan_from_tools(
+                user_request=user_request,
+                available_tool_names=available_tool_names,
+                specialist_slugs=specialist_slugs,
+            )
+
+        prompt = (
+            "Return ONLY valid JSON matching {\"intent\": str, \"steps\": [{\"step_key\": str, \"step_order\": int, "
+            "\"title\": str, \"assigned_agent_slug\": str, \"tool_name\": str, \"arguments\": {}, "
+            "\"parallel_group\": str|null, \"depends_on\": [str], \"requires_confirmation\": bool, "
+            "\"verify_tool_name\": str, \"compensation_tool_name\": str}]}.\n"
+            f"Available tools: {available_tool_names}\n"
+            f"Available specialist slugs: {specialist_slugs}\n"
+            f"User request: {user_request}"
+        )
+        res = await provider.generate_with_tools(
+            [ChatMessage(role="user", content=prompt)],
+            tools=[],
+            model=model_id,
+            temperature=0.1,
+        )
+        parsed = ExecutionPlanSchema.model_validate_json(res.content)
+        steps = [
+            PlannedStep(
+                step_key=s.step_key,
+                step_order=s.step_order,
+                title=s.title,
+                assigned_agent_slug=s.assigned_agent_slug,
+                tool_name=s.tool_name,
+                arguments=s.arguments,
+                parallel_group=s.parallel_group,
+                depends_on=s.depends_on,
+                condition=s.condition,
+                requires_confirmation=s.requires_confirmation,
+                verify_tool_name=s.verify_tool_name,
+                compensation_tool_name=s.compensation_tool_name,
+                compensation_policy=s.compensation_policy,
+            )
+            for s in parsed.steps
+        ]
+        validate_execution_plan(steps, allowed_tool_names=set(available_tool_names))
+        return parsed.intent, steps
+    except Exception:
+        return create_dynamic_plan_from_tools(
+            user_request=user_request,
+            available_tool_names=available_tool_names,
+            specialist_slugs=specialist_slugs,
+        )
+
+
 async def _run_step_executor(
     db: AsyncSession,
     *,
     run: AgentExecutionRun,
     step: AgentExecutionStep,
     bindings: dict[str, Any],
+    resolved_args: dict[str, Any],
     custom_executor: Callable[[AgentExecutionStep, dict[str, Any]], Awaitable[dict[str, Any]]] | None,
 ) -> dict[str, Any]:
     if custom_executor is not None:
@@ -171,15 +338,14 @@ async def _run_step_executor(
     binding = bindings.get(step.tool_name)
     if binding is None:
         return {"error": f"Tool '{step.tool_name}' not available for agent"}
-    res = await execute_unified_tool(
+    return await execute_unified_tool(
         db,
         tenant_id=run.tenant_id,
         agent_id=run.agent_id or run.tenant_id,
         conversation_id=run.conversation_id or run.id,
         binding=binding,
-        arguments={**(step.input_json or {}), "_confirmed": True},
+        arguments={**resolved_args, "_confirmed": True},
     )
-    return res
 
 
 async def create_and_run_orchestration(
@@ -193,24 +359,48 @@ async def create_and_run_orchestration(
     planned_steps: list[PlannedStep] | None = None,
     intent: str | None = None,
     initial_context: dict[str, Any] | None = None,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
     custom_executor: Callable[[AgentExecutionStep, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
 ) -> AgentExecutionRun:
-    """Create a durable AgentExecutionRun with PostgreSQL step checkpoints and execute ready/parallel steps."""
+    """Create a validated durable AgentExecutionRun with PostgreSQL step checkpoints and execute ready/parallel steps."""
     bindings = await collect_agent_tools(db, tenant_id=tenant_id, agent_id=agent_id, audience_role="all")
     relevant_specs = discover_relevant_tools(user_request, bindings, top_k=12)
 
     if planned_steps is None:
-        specialists = (
-            await db.execute(
-                select(Agent.slug).where(Agent.tenant_id == tenant_id, Agent.is_public.is_(False), Agent.status == "active")
+        agent_obj = await db.get(Agent, agent_id)
+        specialists = list(
+            (
+                await db.execute(
+                    select(Agent.slug).where(
+                        Agent.tenant_id == tenant_id,
+                        Agent.is_public.is_(False),
+                        Agent.status == "active",
+                    )
+                )
             )
-        ).scalars().all()
-        detected_intent, planned_steps = create_dynamic_plan_from_tools(
-            user_request=user_request,
-            available_tool_names=[s.name for s in relevant_specs],
-            specialist_slugs=list(specialists),
+            .scalars()
+            .all()
         )
+        if agent_obj is not None:
+            detected_intent, planned_steps = await build_structured_llm_plan(
+                db,
+                agent=agent_obj,
+                user_request=user_request,
+                available_tool_names=[s.name for s in relevant_specs],
+                specialist_slugs=specialists,
+            )
+        else:
+            detected_intent, planned_steps = create_dynamic_plan_from_tools(
+                user_request=user_request,
+                available_tool_names=[s.name for s in relevant_specs],
+                specialist_slugs=specialists,
+            )
         intent = intent or detected_intent
+
+    validate_execution_plan(
+        planned_steps,
+        allowed_tool_names=None if custom_executor is not None else set(bindings.keys()),
+    )
 
     run = AgentExecutionRun(
         tenant_id=tenant_id,
@@ -228,8 +418,10 @@ async def create_and_run_orchestration(
                 "tool": s.tool_name,
                 "parallel_group": s.parallel_group,
                 "depends_on": s.depends_on,
+                "condition": s.condition,
                 "requires_confirmation": s.requires_confirmation,
                 "verify_tool_name": s.verify_tool_name,
+                "compensation_tool_name": s.compensation_tool_name,
                 "compensation_policy": s.compensation_policy,
             }
             for s in planned_steps
@@ -257,7 +449,12 @@ async def create_and_run_orchestration(
         )
     await db.commit()
     await db.refresh(run)
-    return await resume_orchestration_run(db, run=run, custom_executor=custom_executor)
+    return await resume_orchestration_run(
+        db,
+        run=run,
+        session_factory=session_factory,
+        custom_executor=custom_executor,
+    )
 
 
 async def resume_orchestration_run(
@@ -265,17 +462,20 @@ async def resume_orchestration_run(
     *,
     run: AgentExecutionRun,
     approve_waiting: bool = False,
+    reject_waiting: bool = False,
+    session_factory: async_sessionmaker[AsyncSession] | None = None,
     custom_executor: Callable[[AgentExecutionStep, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
 ) -> AgentExecutionRun:
-    """Resume a durable AgentExecutionRun from its PostgreSQL step checkpoints (parallel + verify + compensate)."""
-    run.status = "RUNNING"
+    """Resume a durable AgentExecutionRun with isolated per-task DB sessions, JSONPath mapping, verification, and real compensation."""
+    if run.status == "CANCELLED":
+        return run
+
     bindings = (
         await collect_agent_tools(db, tenant_id=run.tenant_id, agent_id=run.agent_id, audience_role="all")
         if run.agent_id
         else {}
     )
     plan_meta = {p["step_key"]: p for p in (run.plan_json or []) if "step_key" in p}
-
     steps = list(
         (
             await db.execute(
@@ -289,6 +489,20 @@ async def resume_orchestration_run(
     )
     ctx = dict(run.context_json or {})
 
+    if reject_waiting:
+        for st in steps:
+            if st.status == "WAITING_APPROVAL":
+                st.status = "CANCELLED"
+                st.error_message = "Rejected by human/customer"
+        run.status = "CANCELLED"
+        run.final_response = "Workflow cancelled because confirmation was rejected."
+        run.context_json = ctx
+        flag_modified(run, "context_json")
+        await db.commit()
+        await db.refresh(run)
+        return run
+
+    run.status = "RUNNING"
     if approve_waiting:
         for st in steps:
             if st.status == "WAITING_APPROVAL":
@@ -296,7 +510,7 @@ async def resume_orchestration_run(
                 ctx[f"{st.step_key}_approved"] = True
 
     while True:
-        completed_keys = {st.step_key for st in steps if st.status == "COMPLETED"}
+        completed_keys = {st.step_key for st in steps if st.status in {"COMPLETED", "SKIPPED"}}
         pending = [st for st in steps if st.status in {"PENDING", "FAILED"}]
         if not pending:
             if any(st.status == "WAITING_APPROVAL" for st in steps):
@@ -317,36 +531,33 @@ async def resume_orchestration_run(
                 run.status = "FAILED"
             break
 
-        # Pause at confirmation gate if required & not yet approved
-        first_waiting = next(
-            (
-                st
-                for st in ready
-                if (plan_meta.get(st.step_key) or {}).get("requires_confirmation")
-                and not ctx.get(f"{st.step_key}_approved")
-            ),
-            None,
-        )
-        if first_waiting is not None and len(ready) == 1:
-            first_waiting.status = "WAITING_APPROVAL"
-            run.status = "WAITING_APPROVAL"
-            run.context_json = ctx
-            await db.commit()
-            await db.refresh(run)
-            return run
-
-        # Group ready steps: exclude unapproved confirmation steps from parallel batch
-        batch: list[AgentExecutionStep] = []
+        # Evaluate conditions first
+        active_ready: list[AgentExecutionStep] = []
+        skipped_any = False
         for st in ready:
+            cond = (plan_meta.get(st.step_key) or {}).get("condition")
+            if not _evaluate_step_condition(cond, ctx):
+                st.status = "SKIPPED"
+                st.verification_status = "not_required"
+                skipped_any = True
+            else:
+                active_ready.append(st)
+        if skipped_any and not active_ready:
+            await db.commit()
+            continue
+
+        batch: list[AgentExecutionStep] = []
+        for st in active_ready:
             meta = plan_meta.get(st.step_key) or {}
             if meta.get("requires_confirmation") and not ctx.get(f"{st.step_key}_approved"):
                 continue
             batch.append(st)
 
         if not batch:
-            ready[0].status = "WAITING_APPROVAL"
+            active_ready[0].status = "WAITING_APPROVAL"
             run.status = "WAITING_APPROVAL"
-            run.context_json = ctx
+            run.context_json = dict(ctx)
+            flag_modified(run, "context_json")
             await db.commit()
             await db.refresh(run)
             return run
@@ -355,12 +566,41 @@ async def resume_orchestration_run(
             st.status = "RUNNING"
         await db.flush()
 
+        # Isolated AsyncSession per parallel task (never share one AsyncSession across concurrent coroutines)
         async def _exec_one(st: AgentExecutionStep) -> tuple[AgentExecutionStep, dict[str, Any], int]:
+            resolved_args = resolve_step_inputs(st.input_json or {}, ctx)
             t0 = time.perf_counter()
             try:
-                out = await _run_step_executor(
-                    db, run=run, step=st, bindings=bindings, custom_executor=custom_executor
-                )
+                if len(batch) > 1 and custom_executor is None:
+                    sf = session_factory or AsyncSessionLocal
+                    async with sf() as task_db:
+                        task_bindings = (
+                            await collect_agent_tools(
+                                task_db,
+                                tenant_id=run.tenant_id,
+                                agent_id=run.agent_id,
+                                audience_role="all",
+                            )
+                            if run.agent_id
+                            else {}
+                        )
+                        out = await _run_step_executor(
+                            task_db,
+                            run=run,
+                            step=st,
+                            bindings=task_bindings,
+                            resolved_args=resolved_args,
+                            custom_executor=None,
+                        )
+                else:
+                    out = await _run_step_executor(
+                        db,
+                        run=run,
+                        step=st,
+                        bindings=bindings,
+                        resolved_args=resolved_args,
+                        custom_executor=custom_executor,
+                    )
             except Exception as exc:
                 out = {"error": str(exc)}
             lat = int((time.perf_counter() - t0) * 1000)
@@ -378,8 +618,35 @@ async def resume_orchestration_run(
                 st.error_message = str(out.get("error") or out.get("message") or "Step failed")
                 failed_any = True
                 meta = plan_meta.get(st.step_key) or {}
+                comp_tool = str(meta.get("compensation_tool_name") or "")
                 policy = meta.get("compensation_policy", "pending_payment")
-                if policy == "pending_payment" and any(s.status == "COMPLETED" for s in steps):
+                if comp_tool:
+                    comp_step = AgentExecutionStep(
+                        run_id=run.id,
+                        tenant_id=run.tenant_id,
+                        step_key=f"{st.step_key}_compensate",
+                        step_order=st.step_order,
+                        title=f"Compensate {st.step_key} ({comp_tool})",
+                        assigned_agent_slug="compensator",
+                        tool_name=comp_tool,
+                        status="RUNNING",
+                        input_json=resolve_step_inputs(st.input_json or {}, ctx),
+                    )
+                    comp_out = await _run_step_executor(
+                        db,
+                        run=run,
+                        step=comp_step,
+                        bindings=bindings,
+                        resolved_args=comp_step.input_json,
+                        custom_executor=custom_executor,
+                    )
+                    comp_step.output_json = comp_out if isinstance(comp_out, dict) else {"value": comp_out}
+                    comp_step.status = "COMPENSATED"
+                    db.add(comp_step)
+                    ctx["compensation_result"] = comp_out
+                    ctx["compensation_applied"] = f"executed:{comp_tool}"
+                    run.status = "COMPENSATED"
+                elif policy == "pending_payment" and any(s.status == "COMPLETED" for s in steps):
                     ctx["compensation_applied"] = "booking_kept_pending_payment"
                     run.status = "COMPENSATED"
                 else:
@@ -400,10 +667,15 @@ async def resume_orchestration_run(
                         assigned_agent_slug="verifier",
                         tool_name=v_tool,
                         status="RUNNING",
-                        input_json=st.input_json,
+                        input_json=resolve_step_inputs(st.input_json or {}, ctx),
                     )
                     v_out = await _run_step_executor(
-                        db, run=run, step=v_step, bindings=bindings, custom_executor=custom_executor
+                        db,
+                        run=run,
+                        step=v_step,
+                        bindings=bindings,
+                        resolved_args=v_step.input_json,
+                        custom_executor=custom_executor,
                     )
                     v_ok = not bool(isinstance(v_out, dict) and v_out.get("error"))
                     st.verification_status = "verified" if v_ok else "verification_failed"
@@ -460,8 +732,8 @@ async def build_run_replay(db: AsyncSession, *, run: AgentExecutionRun) -> dict[
                 "status": s.status,
                 "verification_status": s.verification_status,
                 "latency_ms": s.latency_ms,
-                "input_summary": redact_sensitive(s.input_json),
-                "output_summary": redact_sensitive(s.output_json),
+                "input_summary": redact_summary(s.input_json),
+                "output_summary": redact_summary(s.output_json),
                 "error": s.error_message,
             }
             for s in steps
