@@ -1,11 +1,12 @@
 import hashlib
 import hmac
+import secrets
+import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +15,8 @@ from app.channels.voice.livekit_client import (
     dispatch_livekit_outbound_call,
     transfer_livekit_sip_participant,
 )
+from app.core.config import get_settings
+from app.core.redis_client import get_async_redis
 from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
 from app.database.models import (
     Agent,
@@ -23,10 +26,13 @@ from app.database.models import (
     VoiceCall,
     VoiceChannel,
 )
-from app.database.session import get_db
+from app.database.session import get_db, set_tenant_rls_context
 from app.orchestration.runtime import CanonicalMessage, run_agent_turn
 
+from pydantic import BaseModel, Field
+
 router = APIRouter(tags=["voice-and-livekit"])
+_SEEN_VOICE_EVENTS: dict[str, float] = {}
 
 
 class ConnectVoiceRequest(BaseModel):
@@ -35,6 +41,7 @@ class ConnectVoiceRequest(BaseModel):
     livekit_url: str = Field(default="", max_length=500)
     livekit_api_key: str = Field(default="", max_length=255)
     livekit_api_secret: str = Field(default="", max_length=512)
+    webhook_secret: str = Field(default="", max_length=512)
     sip_trunk_uri: str = Field(default="", max_length=500)
     phone_did: str | None = Field(default=None, max_length=64)
     stt_provider: str = Field(default="deepgram", max_length=64)
@@ -87,6 +94,7 @@ async def connect_voice_channel(
                 detail="phone_did is already assigned to a voice channel",
             )
 
+    dedicated_webhook_secret = body.webhook_secret.strip() or secrets.token_urlsafe(32)
     vault = SecretVaultEntry(
         tenant_id=auth.tenant.id,
         scope="channel",
@@ -95,6 +103,7 @@ async def connect_voice_channel(
             {
                 "livekit_api_key": body.livekit_api_key,
                 "livekit_api_secret": body.livekit_api_secret,
+                "webhook_secret": dedicated_webhook_secret,
             }
         ),
     )
@@ -132,6 +141,7 @@ async def connect_voice_channel(
         "provider": vc.provider,
         "phone_did": vc.phone_did,
         "webhook_base": f"/webhooks/voice/{auth.tenant.slug}",
+        "webhook_secret": dedicated_webhook_secret,
         "status": vc.status,
     }
 
@@ -159,23 +169,73 @@ async def list_voice_channels(
     ]
 
 
+async def _claim_voice_event_id(tenant_id: UUID, event_id: str) -> bool:
+    key = f"voice:evt:{tenant_id}:{event_id}"
+    ar = get_async_redis()
+    if ar is not None:
+        try:
+            return bool(await ar.set(key, "1", ex=86400, nx=True))
+        except Exception:
+            pass
+    now = time.monotonic()
+    if len(_SEEN_VOICE_EVENTS) > 5000:
+        cutoff = now - 3600
+        for k in [k for k, ts in _SEEN_VOICE_EVENTS.items() if ts < cutoff]:
+            _SEEN_VOICE_EVENTS.pop(k, None)
+    if key in _SEEN_VOICE_EVENTS:
+        return False
+    _SEEN_VOICE_EVENTS[key] = now
+    return True
+
+
 async def _verify_voice_webhook_auth(
     db: AsyncSession,
     vc: VoiceChannel | None,
     request: Request,
     raw_body: bytes,
 ) -> None:
-    """Authenticate inbound voice webhooks when the tenant's VoiceChannel has a secret configured."""
+    """Fail-closed authentication + timestamp freshness + replay protection for voice webhooks."""
+    settings = get_settings()
+    is_prod = (settings.app_env or "development").strip().lower() == "production"
+
     if vc is None or not vc.vault_entry_id:
-        return
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Voice channel webhook credentials not configured",
+        )
     vault = await db.get(SecretVaultEntry, vc.vault_entry_id)
     if vault is None:
-        return
-    secrets = decrypt_secret_dict(vault.encrypted_blob)
-    webhook_secret = (secrets.get("webhook_secret") or "").strip()
-    expected = (webhook_secret or secrets.get("livekit_api_secret") or "").strip()
-    if not expected:
-        return
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Voice channel vault secret missing",
+        )
+    sec_dict = decrypt_secret_dict(vault.encrypted_blob)
+    webhook_secret = (sec_dict.get("webhook_secret") or "").strip()
+    if not webhook_secret:
+        # Only allow non-prod legacy fallback if caller explicitly sends livekit_api_secret, never fail-open
+        fallback = (sec_dict.get("livekit_api_secret") or "").strip()
+        if is_prod or not fallback:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Dedicated voice webhook_secret not configured",
+            )
+        webhook_secret = fallback
+
+    # Timestamp freshness check (+-300s)
+    ts_hdr = request.headers.get("X-Voice-Timestamp", "").strip()
+    if ts_hdr:
+        try:
+            ts_val = int(ts_hdr)
+        except ValueError as exc:
+            raise HTTPException(status_code=401, detail="Invalid X-Voice-Timestamp") from exc
+        if abs(int(time.time()) - ts_val) > 300:
+            raise HTTPException(status_code=401, detail="Stale voice webhook timestamp")
+
+    # Replay protection via X-Voice-Event-Id
+    evt_id = request.headers.get("X-Voice-Event-Id", "").strip()
+    if evt_id and vc.tenant_id is not None:
+        if not await _claim_voice_event_id(vc.tenant_id, evt_id):
+            raise HTTPException(status_code=409, detail="Duplicate voice webhook event_id")
 
     provided_secret = request.headers.get("X-Voice-Secret", "").strip()
     auth_header = request.headers.get("Authorization", "").strip()
@@ -183,21 +243,17 @@ async def _verify_voice_webhook_auth(
         provided_secret = auth_header[7:].strip()
     sig = request.headers.get("X-Voice-Signature", "").strip()
 
-    # Enforce strictly if webhook_secret is configured OR if caller supplied an auth header/signature
-    if not webhook_secret and not provided_secret and not sig:
-        return
-
-    if provided_secret and hmac.compare_digest(provided_secret, expected):
+    if provided_secret and hmac.compare_digest(provided_secret, webhook_secret):
         return
 
     if sig.startswith("sha256="):
-        digest = hmac.new(expected.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        digest = hmac.new(webhook_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
         if hmac.compare_digest(sig[7:], digest):
             return
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid voice webhook secret or signature",
+        detail="Invalid or missing voice webhook secret/signature",
     )
 
 
@@ -214,6 +270,7 @@ async def voice_call_start(
     tenant = t_res.scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+    await set_tenant_rls_context(db, tenant_id=tenant.id)
 
     stmt = select(VoiceChannel).where(
         VoiceChannel.tenant_id == tenant.id, VoiceChannel.status == "active"
@@ -260,6 +317,7 @@ async def voice_call_turn(
     tenant = t_res.scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+    await set_tenant_rls_context(db, tenant_id=tenant.id)
 
     c_res = await db.execute(
         select(VoiceCall).where(
@@ -315,6 +373,7 @@ async def voice_call_end(
     tenant = t_res.scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+    await set_tenant_rls_context(db, tenant_id=tenant.id)
 
     c_res = await db.execute(
         select(VoiceCall).where(VoiceCall.id == body.call_id, VoiceCall.tenant_id == tenant.id)

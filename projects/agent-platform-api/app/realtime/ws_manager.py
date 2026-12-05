@@ -41,6 +41,17 @@ class RealtimeHub:
 
     def get_missed_events(self, tenant_id: UUID, *, after_seq: int = 0) -> list[dict[str, Any]]:
         """Return ordered events for a tenant with seq > after_seq for reconnect recovery."""
+        from app.core.redis_client import get_sync_redis
+
+        r = get_sync_redis()
+        if r is not None:
+            try:
+                raw_items = r.lrange(f"agentos:rt:hist:{tenant_id}", 0, -1)
+                if raw_items:
+                    parsed = [json.loads(x) for x in raw_items]
+                    return [ev for ev in parsed if int(ev.get("seq", 0)) > after_seq]
+            except Exception:
+                pass
         return [ev for ev in self._tenant_history.get(tenant_id, ()) if int(ev.get("seq", 0)) > after_seq]
 
     async def connect_public(self, public_slug: str, session_id: str, ws: WebSocket) -> None:
@@ -100,6 +111,13 @@ class RealtimeHub:
                     REALTIME_CHANNEL,
                     json.dumps({"target": "tenant", "tenant_id": str(tenant_id), "event": enriched}),
                 )
+            except Exception:
+                pass
+            try:
+                hist_key = f"agentos:rt:hist:{tenant_id}"
+                await ar.rpush(hist_key, json.dumps(enriched))
+                await ar.ltrim(hist_key, -200, -1)
+                await ar.expire(hist_key, 86400)
             except Exception:
                 pass
         return enriched

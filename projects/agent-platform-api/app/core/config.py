@@ -25,6 +25,7 @@ class Settings(BaseSettings):
 
     jwt_secret_key: str = "CHANGE_ME_DEV_JWT_SECRET_MIN_32_CHARS_LONG"
     encryption_key: str = "CHANGE_ME_DEV_ENCRYPTION_KEY_32_BYTES"
+    previous_encryption_key: str = ""
     jwt_algorithm: str = "HS256"
     enable_local_stdio_mcp: bool = False
     access_token_expire_minutes: int = 60 * 24
@@ -62,3 +63,21 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def validate_production_settings(settings: Settings) -> None:
+    """Fail fast on startup if APP_ENV=production uses placeholder secrets or insecure dev flags."""
+    if (settings.app_env or "development").strip().lower() != "production":
+        return
+    if settings.dev_otp_bypass:
+        raise RuntimeError("SECURITY GATE: dev_otp_bypass must be False when APP_ENV=production")
+    for field_name, val in (
+        ("jwt_secret_key", settings.jwt_secret_key),
+        ("encryption_key", settings.encryption_key),
+        ("superadmin_password", settings.superadmin_password),
+    ):
+        clean = (val or "").strip()
+        if len(clean) < 16 or "CHANGE_ME" in clean.upper() or "CHANGEME" in clean.upper():
+            raise RuntimeError(f"SECURITY GATE: '{field_name}' is missing or still a placeholder in production")
+    if len(settings.jwt_secret_key.strip()) < 32:
+        raise RuntimeError("SECURITY GATE: jwt_secret_key must be at least 32 characters in production")

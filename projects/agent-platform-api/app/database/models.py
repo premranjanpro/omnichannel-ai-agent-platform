@@ -1317,3 +1317,30 @@ class ChannelOutbox(Base):
     next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ToolIdempotencyRecord(Base):
+    """Durable multi-worker PostgreSQL idempotency store for mutating tool executions."""
+
+    __tablename__ = "tool_idempotency_records"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "tool_id", "idempotency_key", name="uq_tool_idem_key"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tool_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("api_tools.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="RUNNING", nullable=False)  # RUNNING | SUCCEEDED | FAILED | UNKNOWN
+    http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_json: Mapped[dict[str, Any] | list[Any] | None] = mapped_column(JSON, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )

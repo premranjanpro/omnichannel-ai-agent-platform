@@ -23,9 +23,10 @@ from app.contacts.router import router as contacts_router
 from app.conversations.router import router as conversations_router
 from app.customers.router import router as customers_router
 from app.delegation.router import router as delegation_router
-from app.core.config import get_settings
+from app.core.config import get_settings, validate_production_settings
 from app.core.governance import extract_client_ip, mask_sensitive_payload
 from app.core.industry_seed import ensure_5_industry_tenants
+from app.core.redis_client import get_async_redis
 from app.core.security import decode_access_token
 from app.core.seed import ensure_demo_agent, ensure_superadmin
 from app.database.models import ApiRequestLog, Base
@@ -57,9 +58,19 @@ async def _agent_scheduler_loop() -> None:
     while True:
         try:
             await asyncio.sleep(60)
+            ar = get_async_redis()
+            if ar is not None:
+                try:
+                    acquired = await ar.set("agentos:scheduler:leader", "1", ex=55, nx=True)
+                    if not acquired:
+                        continue
+                except Exception:
+                    pass
             now = datetime.now()
             hhmm = now.strftime("%H:%M")
             async with AsyncSessionLocal() as session:
+                from app.database.session import set_tenant_rls_context
+                await set_tenant_rls_context(session, tenant_id=None, is_superadmin=True)
                 cfgs = (await session.execute(select(AgentScheduleConfig))).scalars().all()
                 for cfg in cfgs:
                     ag = await session.get(Agent, cfg.agent_id)
@@ -116,6 +127,7 @@ async def _agent_scheduler_loop() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Best-effort superuser seed on startup + background agent scheduler."""
+    validate_production_settings(get_settings())
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)

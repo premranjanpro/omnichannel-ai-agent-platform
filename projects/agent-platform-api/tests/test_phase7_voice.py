@@ -46,10 +46,12 @@ async def test_voice_livekit_sip_call_lifecycle_and_logs(client) -> None:
     )
     assert vc_res.status_code == 201
     assert vc_res.json()["webhook_base"] == "/webhooks/voice/metro-cab"
+    voice_headers = {"X-Voice-Secret": vc_res.json()["webhook_secret"]}
 
     # 3. Call Start webhook
     start_res = await client.post(
         "/webhooks/voice/metro-cab/call-start",
+        headers=voice_headers,
         json={
             "phone_did": "+911140001234",
             "room_name": "sip-room-9001",
@@ -64,6 +66,7 @@ async def test_voice_livekit_sip_call_lifecycle_and_logs(client) -> None:
     # 4. Spoken caller turn -> AgentRuntime
     turn_res = await client.post(
         "/webhooks/voice/metro-cab/turn",
+        headers=voice_headers,
         json={
             "call_id": call_id,
             "transcript": "I need a sedan cab from Airport to Connaught Place.",
@@ -75,6 +78,7 @@ async def test_voice_livekit_sip_call_lifecycle_and_logs(client) -> None:
     # 5. Call End webhook -> saves recording & summary
     end_res = await client.post(
         "/webhooks/voice/metro-cab/call-end",
+        headers=voice_headers,
         json={
             "call_id": call_id,
             "duration_seconds": 48,

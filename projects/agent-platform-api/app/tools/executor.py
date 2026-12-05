@@ -4,24 +4,32 @@ import hashlib
 import json
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 from uuid import UUID
 
 import httpx
 import jsonschema
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redaction import redact_summary, redact_text, redact_value
 from app.core.vault import decrypt_secret_dict
-from app.database.models import ApiConnection, ApiTool, SecretVaultEntry, ToolExecution
+from app.database.models import (
+    ApiConnection,
+    ApiTool,
+    SecretVaultEntry,
+    ToolExecution,
+    ToolIdempotencyRecord,
+)
 from app.tools.oauth import get_valid_oauth2_token
 from app.tools.policy import requires_tool_confirmation
 from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
 
 MAX_RESPONSE_BYTES = 64 * 1024
 _RETRYABLE_STATUSES = {429, 502, 503, 504}
-_IDEMPOTENCY_CACHE: dict[str, tuple[float, "ToolRunResult"]] = {}
 _IDEMPOTENCY_TTL_SEC = 300.0
 
 
@@ -320,16 +328,70 @@ async def execute_api_tool(
 
     is_mutating = tool.http_method.upper() in {"POST", "PUT", "PATCH", "DELETE"}
     computed_idem_key: str | None = None
+    idem_record: ToolIdempotencyRecord | None = None
+    req_hash = hashlib.sha256(json.dumps(arguments, sort_keys=True, default=str).encode()).hexdigest()
+
     if is_mutating and not sandbox_mode:
         if idempotency_key:
             computed_idem_key = f"{tenant_id}:{tool.id}:{idempotency_key}"
         elif conversation_id is not None:
-            arg_hash = hashlib.sha256(json.dumps(arguments, sort_keys=True, default=str).encode()).hexdigest()[:16]
-            computed_idem_key = f"{tenant_id}:{conversation_id}:{tool.id}:{arg_hash}"
-        if computed_idem_key and computed_idem_key in _IDEMPOTENCY_CACHE:
-            cached_ts, cached_res = _IDEMPOTENCY_CACHE[computed_idem_key]
-            if time.monotonic() - cached_ts < _IDEMPOTENCY_TTL_SEC:
-                return cached_res
+            computed_idem_key = f"{tenant_id}:{conversation_id}:{tool.id}:{req_hash[:16]}"
+
+        if computed_idem_key:
+            existing_idem = (
+                await db.execute(
+                    select(ToolIdempotencyRecord).where(
+                        ToolIdempotencyRecord.tenant_id == tenant_id,
+                        ToolIdempotencyRecord.tool_id == tool.id,
+                        ToolIdempotencyRecord.idempotency_key == computed_idem_key,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_idem is not None:
+                if existing_idem.request_hash != req_hash:
+                    return ToolRunResult(
+                        status="idempotency_conflict",
+                        http_status=409,
+                        data={"error": "Idempotency-Key reused with different request arguments"},
+                        latency_ms=0,
+                    )
+                if existing_idem.status == "SUCCEEDED":
+                    return ToolRunResult(
+                        status="success",
+                        http_status=existing_idem.http_status,
+                        data=existing_idem.response_json,
+                        latency_ms=0,
+                    )
+                if existing_idem.status == "RUNNING":
+                    return ToolRunResult(
+                        status="in_progress",
+                        http_status=409,
+                        data={"error": "Mutating request with this Idempotency-Key is already running"},
+                        latency_ms=0,
+                    )
+                idem_record = existing_idem
+                idem_record.status = "RUNNING"
+                await db.commit()
+            else:
+                idem_record = ToolIdempotencyRecord(
+                    tenant_id=tenant_id,
+                    tool_id=tool.id,
+                    idempotency_key=computed_idem_key,
+                    request_hash=req_hash,
+                    status="RUNNING",
+                    expires_at=datetime.now(UTC) + timedelta(seconds=_IDEMPOTENCY_TTL_SEC),
+                )
+                db.add(idem_record)
+                try:
+                    await db.commit()
+                except IntegrityError:
+                    await db.rollback()
+                    return ToolRunResult(
+                        status="in_progress",
+                        http_status=409,
+                        data={"error": "Concurrent duplicate Idempotency-Key"},
+                        latency_ms=0,
+                    )
 
     auth_headers, auth_query = await _resolve_connection_auth(db, connection, transport=transport)
     if header_params:
@@ -391,6 +453,9 @@ async def execute_api_tool(
 
     if resp is None:
         err_msg = f"Outbound request failed: {last_exc}"
+        if idem_record is not None:
+            idem_record.status = "UNKNOWN"
+            await db.commit()
         await _log_execution(
             db,
             tenant_id=tenant_id,
@@ -442,6 +507,9 @@ async def execute_api_tool(
         data=shaped,
         latency_ms=latency_ms,
     )
-    if computed_idem_key and exec_status == "success":
-        _IDEMPOTENCY_CACHE[computed_idem_key] = (time.monotonic(), result)
+    if idem_record is not None:
+        idem_record.status = "SUCCEEDED" if exec_status == "success" else "FAILED"
+        idem_record.http_status = resp.status_code
+        idem_record.response_json = shaped if isinstance(shaped, (dict, list)) else {"value": shaped}
+        await db.commit()
     return result

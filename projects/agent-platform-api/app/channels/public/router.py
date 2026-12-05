@@ -18,7 +18,7 @@ from app.core.config import get_settings
 from app.core.rate_limit import public_chat_limiter
 from app.core.vault import decrypt_secret_dict
 from app.database.models import Agent, AgentKnowledgeBase, AgentTool, ApiTool, Conversation, KnowledgeBase, Message, SecretVaultEntry, Tenant, VoiceCall, VoiceChannel
-from app.database.session import get_db
+from app.database.session import get_db, set_tenant_rls_context
 from app.orchestration.runtime import CanonicalMessage, QuotaExceededError, run_agent_turn
 from app.realtime.ws_manager import realtime_hub
 
@@ -64,6 +64,7 @@ async def _resolve_public_agent(db: AsyncSession, public_slug: str) -> tuple[Age
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Tenant is currently unavailable",
         )
+    await set_tenant_rls_context(db, tenant_id=tenant.id)
     return agent, tenant
 
 

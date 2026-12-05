@@ -32,7 +32,7 @@ from app.database.models import (
     WhatsAppSession,
     WhatsAppTemplate,
 )
-from app.database.session import get_db
+from app.database.session import get_db, set_tenant_rls_context
 from app.orchestration.runtime import CanonicalMessage, run_agent_turn
 
 router = APIRouter(tags=["whatsapp-channel"])
@@ -426,6 +426,7 @@ async def verify_whatsapp_webhook(
     tenant = t_res.scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+    await set_tenant_rls_context(db, tenant_id=tenant.id)
 
     c_res = await db.execute(
         select(WhatsAppChannel).where(
@@ -482,6 +483,7 @@ async def receive_whatsapp_webhook(
     tenant = t_res.scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant not found")
+    await set_tenant_rls_context(db, tenant_id=tenant.id)
 
     processed = 0
     deduplicated = 0
