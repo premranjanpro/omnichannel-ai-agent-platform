@@ -2,7 +2,7 @@
 
 An enterprise-grade, **multi-tenant, multi-industry AI Agent SaaS platform** built with **FastAPI, PostgreSQL (`pgvector` + Row-Level Security), Redis + ARQ workers, React/TypeScript, LiveKit Voice, and WhatsApp Cloud API**.
 
-Designed so a single control plane powers completely isolated AI assistants across **11 Industries** (**Cab/Mobility, Hospitality, Healthcare, Education, E-Commerce, Real Estate, Finance & Loans, Salon & Wellness, Auto & EV Care, Legal & CA, and Food & Cloud Kitchen**) — with **role-scoped RAG knowledge, stateful multi-node flows, dynamic OpenAPI/MCP tool execution, generative UI chat blocks (charts, tables, forms), customer wallets, and granular `read/add/edit` RBAC**.
+Designed so a single control plane powers completely isolated AI assistants across **12 Industries** (**Travel Packages, Cab/Mobility, Hospitality, Healthcare, Education, E-Commerce, Real Estate, Finance & Loans, Salon & Wellness, Auto & EV Care, Legal & CA, and Food & Cloud Kitchen**) — with **role-scoped RAG knowledge, stateful multi-node flows, dynamic OpenAPI/MCP tool execution, generative UI chat blocks (charts, tables, forms), customer wallets, and granular `read/add/edit` RBAC**.
 
 ---
 
@@ -76,18 +76,24 @@ flowchart LR
 
 ---
 
-## How AI Agent, Orchestrator, Stateful Flow & MCP Work Together
+## How AI Agent, Orchestrator, Stateful Flow & MCP Work Together (Multi-Industry)
 
-When a user sends `"Book a cab from Airport to City Center"`:
-1. **Auth & Governance:** Validates Customer JWT / Tenant status / IP Allowlist & Blocklist.
-2. **Stateful Flow Engine (`FlowRun`):** Advances the active role-scoped `Flow` graph (`trigger -> condition -> ai_reply -> end`), persisting state in PostgreSQL.
-3. **RAG Pipeline (`run_rag_pipeline`):** Rewrites follow-up queries using recent turns, runs hybrid `pgvector` + BM25 search scoped to `KnowledgeBase.audience_role`, checks the **Confidence Gate** to prevent hallucinations, and attaches source citations.
-4. **Unified Tool / MCP Execution:** `collect_agent_tools` loads role-scoped **OpenAPI tools**, **MCP servers** (`projects/mcp-servers`), **Marketplace Plugins**, **Payment Links**, and **Universal AI Lifecycle Tools** (`capture_and_analyze_lead`, `schedule_followup`, `book_appointment_or_service`).
-5. **Event Hooks + Rich UI Reply:**
-   - Executes `POST /api/cab/bookings` on `business-api:8001`
-   - Dispatches configured Email/SMS/WhatsApp hooks
-   - Returns natural reply + `ui_blocks` (**Confirmed Booking Table + Follow-Up / Payment Action Chips**):
-   > *"Confirm booking ID CAB-2026-9001 and offer payment link. (booking_id: CAB-2026-9001, status: confirmed, vehicle_type: sedan, pickup: Airport, drop: City Center)"*
+Every tenant has its own **Agent Persona**, **Role-Scoped RAG Documents**, **Stateful Flow Graph**, and **Bound Business APIs / MCP Tools** — zero hardcoded per-industry logic:
+
+1. **Auth, Role & Governance:** Resolves Customer JWT / Staff JWT, `audience_role` (e.g., `customer`, `travel_agent`, `driver`, `patient`, `doctor`, `broker`), IP Allowlist/Blocklist, and tenant status.
+2. **Stateful Flow Engine (`FlowRun`):** Advances the active role-scoped `Flow` graph (`trigger -> condition -> ai_reply -> end`), persisting `current_node_id` and state per conversation.
+3. **RAG Pipeline (`run_rag_pipeline`):** Rewrites multi-turn follow-up queries, searches only `KnowledgeBase` groups matching `audience_role`, gates low-confidence answers to prevent hallucination, and attaches citations.
+4. **Dynamic Tool / MCP Execution + Event Hooks:** Scores all role-scoped **OpenAPI tools**, **MCP servers**, **Payment Links**, and **Lifecycle Tools** dynamically from their schemas, executes the call, triggers configured **Email / SMS / WhatsApp** hooks, and renders **Rich UI Blocks** (`table`, `form`, `chart`, `action_chips`).
+
+### Real Multi-Industry Execution Examples
+
+| Industry Tenant | User Prompt & Role | RAG + Flow + Dynamic API / MCP Action | Live AI Reply & Generative UI |
+| --- | --- | --- | --- |
+| **Travel Packages** (`wanderlust-travels`) | *"Suggest a Kashmir package and book for 2"* (`customer`) | Retrieves `kashmir_package.txt` (5N/6D itinerary) -> executes `POST /api/travel/customer/book-package` -> triggers Email/SMS/WA hooks | Full day-by-day Kashmir itinerary + Booking Table (`TRV-2026-5081`, Quotation `₹37,000`, Payment Link `/pay/trv-5081`) + Follow-Up chip |
+| **Cab & Mobility** (`metro-cabs`) | *"What are my earnings today?"* (`driver`) | Scopes to `driver` KB & tools only -> executes `GET /api/cab/driver/earnings` | Driver earnings table (`8 trips`, `₹2,450 today`, `₹14,800 weekly`) — customer docs/APIs never mixed |
+| **Healthcare** (`apex-hospital`) | *"Book an appointment with Dr. Mehta"* (`patient`) | Retrieves `doctors` list -> executes `POST /api/hospital/appointments` -> triggers confirmation hooks | Confirmed OPD slot (`APT-2026-4012`) + Inline Booking Form / Calendar card |
+| **Real Estate** (`skyline-realty`) | *"Show 3BHK pricing and book a site visit"* (`customer`) | Retrieves `realty_projects.txt` -> executes `POST /api/realestate/customer/book-site-visit` -> logs hot lead | Project pricing (`₹92L`) + Site Visit Confirmation (`VIS-3301`) + Payment Link chip |
+| **E-Commerce** (`bharatmart-shop`) | *"Check my seller payout status"* (`vendor`) | Scopes to `vendor` KB -> executes `GET /api/shop/vendor/payout-status` | Settlement table (`₹42,500 pending`, `8% fee`, `next payout 2026-12-08`) |
 
 ---
 
@@ -105,12 +111,13 @@ Every tenant can spin up connected specialist agents (**+ 3 Specialist Agents Pa
 
 ---
 
-## Pre-Seeded 11 Industry Tenants (Password: `12345678`)
+## Pre-Seeded 12 Industry Tenants (Password: `12345678`)
 
 Each sector is seeded with 5 RBAC staff users (`owner`, `admin`, `manager`, `operator`, `viewer`), specialist AI agents, role-scoped RAG documents, stateful flows, role-scoped `business-api` tools, and sample customer wallets:
 
 | Industry | Tenant Slug | Owner Login |
 | --- | --- | --- |
+| **Travel Packages** | `wanderlust-travels` | `prem.travelpackages@gindiahr.com` |
 | **Cab & Mobility** | `metro-cabs` | `prem.cab@gindiahr.com` |
 | **Hospitality** | `royal-hotel` | `prem.hotel@gindiahr.com` |
 | **Healthcare** | `apex-hospital` | `prem.hospital@gindiahr.com` |

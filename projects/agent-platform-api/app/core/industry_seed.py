@@ -349,6 +349,60 @@ INDUSTRY_TENANT_SPECS = [
             ("Deepak Rider", "+919810200002", "deepak.rider@example.com", "rider", "Top delivery partner.", 80000),
         ],
     },
+    {
+        "key": "travelpackages",
+        "owner_email": "prem.travelpackages@gindiahr.com",
+        "tenant_name": "Wanderlust Travel & Holidays",
+        "tenant_slug": "wanderlust-travels",
+        "industry": "travel",
+        "brand_color": "#0ea5e9",
+        "agent_name": "Puruva Travel Planner",
+        "agent_slug": "puruva-travel-ai",
+        "public_slug": "puruva-travel",
+        "system_prompt": (
+            "You are Puruva, a personalized AI Holiday & Travel Package Consultant for Wanderlust Travel & Holidays. "
+            "Recommend destinations from verified package documents, present day-by-day itineraries and quotations, "
+            "book packages, generate payment links, and schedule trip follow-ups."
+        ),
+        "roles": [
+            ("customer", "Traveler / Holidaymaker", "Travelers looking for holiday packages, itineraries, and quotes."),
+            ("travel_agent", "B2B Travel Partner", "Registered travel partners checking commissions and group bookings."),
+        ],
+        "rag_groups": [
+            (
+                "Kashmir Honeymoon & Family Package",
+                "customer",
+                "kashmir_package.txt",
+                "Kashmir 5N/6D Paradise Package Rs 18,500 per person. Day 1: Srinagar Dal Lake Shikara; Day 2: Gulmarg Gondola; Day 3: Pahalgam Valley; Day 4: Sonamarg; Day 5: Houseboat stay; Day 6: Departure. Includes 4-star hotels, breakfast, dinner & cab.",
+            ),
+            (
+                "Goa Beach & Adventure Package",
+                "customer",
+                "goa_package.txt",
+                "Goa 3N/4D Beach Escape Rs 12,999 per person. Day 1: North Goa Beaches & Baga; Day 2: Dudhsagar Waterfall & Spice Plantation; Day 3: South Goa Cruise & Sunset; Day 4: Departure. Includes resort stay, breakfast & airport transfers.",
+            ),
+            (
+                "Manali & Kerala Holiday Packages",
+                "customer",
+                "manali_kerala_packages.txt",
+                "Manali 4N/5D Snow Retreat Rs 14,500 per person (Solang Valley, Rohtang, Mall Road). Kerala 4N/5D Backwaters Rs 16,900 per person (Munnar tea gardens, Alleppey houseboat).",
+            ),
+            (
+                "B2B Travel Partner Commission Policy",
+                "travel_agent",
+                "travel_partner_policy.txt",
+                "B2B travel partners earn 10% flat commission on domestic packages and 12% on international group bookings settled weekly.",
+            ),
+        ],
+        "flows": [
+            ("Travel Discovery, Itinerary, Quote & Booking Flow", "customer"),
+            ("B2B Partner Booking & Commission Flow", "travel_agent"),
+        ],
+        "customers": [
+            ("Riya & Karan", "+919810300001", "riya.travel@example.com", "customer", "Interested in 5N/6D Kashmir honeymoon package.", 500000),
+            ("Global Tours Partner", "+919810300002", "partner.tours@example.com", "travel_agent", "B2B agency partner.", 250000),
+        ],
+    },
 ]
 
 
@@ -415,6 +469,10 @@ INDUSTRY_ROLE_TOOLS: dict[str, list[tuple[str, str, str, str, str, str]]] = {
     "food": [
         ("place_food_order", "POST", "/api/food/customer/place-order", "customer", "Place food or catering order", "Confirm order {{order_id}}, total, and ETA."),
         ("get_rider_pickup", "GET", "/api/food/rider/pickup-status", "rider", "Check ready kitchen orders & pickup OTP", "Share ready order IDs and pickup OTP."),
+    ],
+    "travelpackages": [
+        ("book_travel_package", "POST", "/api/travel/customer/book-package", "customer", "Book a holiday travel package and generate trip quotation & payment link", "Share booking ID {{booking_id}}, quotation INR {{quotation_inr}}, payment link {{payment_link}}, and offer itinerary follow-up."),
+        ("get_travel_agent_commission", "GET", "/api/travel/agent/commission", "travel_agent", "Check B2B travel partner monthly bookings and commission payout", "Share monthly bookings count and commission payout due."),
     ],
 }
 

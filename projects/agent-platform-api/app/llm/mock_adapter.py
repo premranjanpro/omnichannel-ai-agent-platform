@@ -40,7 +40,7 @@ class MockLLMProvider(LLMProvider):
                 pass
             return f"Done! Here are the details from your request: {raw}"
 
-        # Surface verified RAG excerpts when available
+        # Surface verified RAG excerpts when available (grounding in tenant's own docs)
         for m in messages:
             if m.role == "system" and "Use these verified excerpts:" in m.content:
                 lines = [
@@ -49,17 +49,16 @@ class MockLLMProvider(LLMProvider):
                     if ln.strip() and not ln.strip().startswith("RAG Confidence Gate")
                 ]
                 if lines:
-                    cleaned = " ".join(lines[:2])
-                    return f"Here is what I found for you: {cleaned}\n\nWould you like me to book this, share a payment link, or connect you with our team?"
+                    cleaned = "\n".join(lines[:3])
+                    return f"{cleaned}\n\nWould you like me to proceed with a booking, quotation, or payment link?"
 
+        # Persona-aware dynamic fallback using the tenant agent's system_prompt
+        persona = next((m.content for m in messages if m.role == "system"), "").strip()
+        persona_intro = persona.split(".")[0].strip() if persona else "I am your AI assistant"
         low = last_user.lower()
-        if "service" in low or "offer" in low or "rate" in low or "price" in low:
-            return "We offer instant AI assistance, service & appointment bookings, order tracking, and live human handoff whenever needed. Tell me what you're looking for and I'll assist right away!"
-        if "book" in low or "appointment" in low or "visit" in low or "order" in low:
-            return "I can help you book or place that right away! Please share your name, preferred slot/item, and contact details."
-        if "schedule" in low:
-            return "Sure — please share your registered mobile number or email so I can check your upcoming schedule."
-        return f"Thanks for reaching out! Regarding '{last_user}', I am Puruva AI and I'm ready to help — could you share a few more details?"
+        if any(w in low for w in ("book", "appointment", "visit", "order", "package", "quote", "itinerary")):
+            return f"{persona_intro}. I can help you with '{last_user}' right away! Please share your name, preferred date/destination, and contact details so I can confirm and send your quotation."
+        return f"{persona_intro}. How can I assist you with '{last_user}' today?"
 
     async def generate(
         self,
@@ -187,36 +186,39 @@ class MockLLMProvider(LLMProvider):
                     )
                 )
         else:
-            # Multi-industry role-scoped Business API tool matching
-            intent_tool_map = [
-                ("earning", "get_driver_earnings", {}),
-                ("payout", "get_vendor_payout", {}),
-                ("payout", "get_dsa_payout", {}),
-                ("invoice", "get_corporate_invoice", {}),
-                ("housekeeping", "get_housekeeping_tasks", {}),
-                ("queue", "get_doctor_queue", {}),
-                ("fee", "get_parent_fee_status", {}),
-                ("roster", "get_stylist_roster", {}),
-                ("job card", "get_job_card", {}),
-                ("checklist", "get_filing_checklist", {}),
-                ("pickup", "get_rider_pickup", {}),
-                ("commission", "check_broker_commission", {}),
-                ("estimate", "estimate_cab_fare", {"pickup": "Airport", "drop": "City Center", "distance_km": 15, "vehicle_type": "sedan"}),
-                ("cab", "create_cab_booking", {"passenger_name": "Guest", "phone": "+919800001234", "pickup": "Airport", "drop": "City Center", "vehicle_type": "sedan"}),
-                ("room", "book_hotel_room", {"guest_name": "Guest", "room_type": "Deluxe", "nights": 2}),
-                ("doctor", "list_hospital_doctors", {}),
-                ("site visit", "book_site_visit", {"customer_name": "Buyer", "project": "Skyline Heights 3BHK", "slot": "Tomorrow 11 AM"}),
-                ("loan", "check_loan_eligibility", {"applicant_name": "Applicant", "monthly_income_inr": 85000, "loan_type": "Home Loan"}),
-                ("salon", "book_salon_slot", {"customer_name": "Guest", "service": "HydraFacial", "slot": "Today 5 PM"}),
-                ("service", "book_auto_service", {"owner_name": "Owner", "vehicle_model": "EV SUV", "service_type": "Periodic EV Inspection"}),
-                ("legal", "book_legal_consult", {"client_name": "Founder", "matter": "Company Incorporation & GST"}),
-                ("food", "place_food_order", {"customer_name": "Diner", "item": "Royal Thali", "qty": 1}),
-                ("order", "place_shop_order", {"customer_name": "Shopper", "item": "Wireless Earbuds", "qty": 1}),
-            ]
-            for kw, tool_key, default_args in intent_tool_map:
-                if kw in lower and (t := find_tool(tool_key)):
-                    proposals.append(ToolCallProposal(id="call_mock_1", name=t, arguments=default_args))
-                    break
+            # Dynamic zero-hardcoding tool scorer over all tenant/role-scoped ToolSpecs
+            action_verbs = {
+                "book", "order", "estimate", "quote", "check", "earning", "earnings",
+                "payout", "invoice", "schedule", "reserve", "buy", "pay", "status",
+                "queue", "commission", "checklist", "pickup", "roster", "card", "fee",
+                "eligibility", "follow", "followup", "doctors", "courses",
+            }
+            stopwords = {"the", "a", "an", "to", "for", "of", "in", "on", "i", "me", "my", "is", "are", "want", "need", "please", "can", "you", "show", "get", "what"}
+            user_tokens = {w.strip("?!.,") for w in lower.split() if w.strip("?!.,") not in stopwords}
+            if user_tokens & action_verbs:
+                best_tool: ToolSpec | None = None
+                best_score = 0
+                for spec in tools:
+                    # Skip generic lifecycle tools unless explicitly asked
+                    if spec.name in {"capture_and_analyze_lead", "schedule_followup", "book_appointment_or_service"}:
+                        continue
+                    hay = f"{spec.name.replace('_', ' ')} {spec.description}".lower()
+                    hay_tokens = {w.strip("?!.,") for w in hay.split()}
+                    overlap = len(user_tokens & hay_tokens)
+                    if overlap > best_score:
+                        best_score = overlap
+                        best_tool = spec
+                if best_tool is not None and best_score >= 1:
+                    dyn_args: dict = {}
+                    if "kashmir" in lower:
+                        dyn_args["destination"] = "Kashmir"
+                    elif "goa" in lower:
+                        dyn_args["destination"] = "Goa"
+                    elif "manali" in lower:
+                        dyn_args["destination"] = "Manali"
+                    elif "kerala" in lower:
+                        dyn_args["destination"] = "Kerala"
+                    proposals.append(ToolCallProposal(id="call_mock_1", name=best_tool.name, arguments=dyn_args))
 
         if proposals:
             return LLMToolResponse(

@@ -186,6 +186,30 @@ def create_app() -> FastAPI:
     def get_rider_pickup(rider_id: str = "RDR-88") -> dict:
         return {"rider_id": rider_id, "ready_orders": ["FD-4490"], "pickup_otp": "4821"}
 
+    @app.post("/api/travel/customer/book-package", tags=["travel-customer"], operation_id="book_travel_package")
+    def book_travel_package(
+        traveler_name: str = "Traveler",
+        destination: str = "Kashmir",
+        travelers: int = 2,
+        travel_date: str = "Next Weekend",
+    ) -> dict:
+        per_person = 18500 if "kashmir" in destination.lower() else (12999 if "goa" in destination.lower() else 14500)
+        total = per_person * max(1, travelers)
+        return {
+            "booking_id": "TRV-2026-5081",
+            "traveler_name": traveler_name,
+            "destination": destination,
+            "travelers": travelers,
+            "travel_date": travel_date,
+            "quotation_inr": total,
+            "payment_link": "/pay/trv-5081",
+            "status": "quoted_and_reserved",
+        }
+
+    @app.get("/api/travel/agent/commission", tags=["travel-agent"], operation_id="get_travel_agent_commission")
+    def get_travel_agent_commission(agent_id: str = "TRV-AGT-12") -> dict:
+        return {"agent_id": agent_id, "bookings_this_month": 9, "commission_pct": 10, "payout_due_inr": 34200}
+
     return app
 
 

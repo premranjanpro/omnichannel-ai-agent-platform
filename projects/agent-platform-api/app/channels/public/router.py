@@ -17,7 +17,7 @@ from app.channels.voice.livekit_client import _livekit_admin_jwt
 from app.core.config import get_settings
 from app.core.rate_limit import public_chat_limiter
 from app.core.vault import decrypt_secret_dict
-from app.database.models import Agent, Conversation, Message, SecretVaultEntry, Tenant, VoiceCall, VoiceChannel
+from app.database.models import Agent, AgentKnowledgeBase, AgentTool, ApiTool, Conversation, KnowledgeBase, Message, SecretVaultEntry, Tenant, VoiceCall, VoiceChannel
 from app.database.session import get_db
 from app.orchestration.runtime import CanonicalMessage, QuotaExceededError, run_agent_turn
 from app.realtime.ws_manager import realtime_hub
@@ -182,8 +182,41 @@ async def get_public_agent_info(
     public_slug: str,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Return safe public metadata and starter quick-replies for /chat/{public_slug}."""
+    """Return safe public metadata and dynamic starter quick-replies for /chat/{public_slug}."""
     agent, tenant = await _resolve_public_agent(db, public_slug)
+    kb_names = list(
+        (
+            await db.execute(
+                select(KnowledgeBase.name)
+                .join(AgentKnowledgeBase, AgentKnowledgeBase.knowledge_base_id == KnowledgeBase.id)
+                .where(
+                    AgentKnowledgeBase.agent_id == agent.id,
+                    KnowledgeBase.audience_role.in_(["all", "customer", "patient", "student"]),
+                )
+                .limit(2)
+            )
+        ).scalars().all()
+    )
+    tool_descs = list(
+        (
+            await db.execute(
+                select(ApiTool.description)
+                .join(AgentTool, AgentTool.tool_id == ApiTool.id)
+                .where(
+                    AgentTool.agent_id == agent.id,
+                    ApiTool.status == "approved",
+                    ApiTool.audience_role.in_(["all", "customer", "patient", "student"]),
+                )
+                .limit(2)
+            )
+        ).scalars().all()
+    )
+    quick_replies = [f"Tell me about {n}" for n in kb_names] + [d for d in tool_descs if d]
+    if not quick_replies:
+        quick_replies = [
+            f"How can {agent.name} help me?",
+            f"Explore {agent.industry} options & pricing",
+        ]
     return {
         "public_slug": agent.public_slug,
         "name": agent.name,
@@ -192,11 +225,7 @@ async def get_public_agent_info(
         "tenant_slug": tenant.slug,
         "brand_color": tenant.brand_color,
         "brand_logo_url": tenant.brand_logo_url,
-        "quick_replies": [
-            "What services do you offer?",
-            "Book an appointment",
-            "Check my schedule",
-        ],
+        "quick_replies": quick_replies[:4],
     }
 
 
