@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, require_permission, require_superadmin, require_tenant
 from app.core.vault import encrypt_secret_dict
-from app.database.models import AIModelConfig, AuditLog, SecretVaultEntry
+from app.database.models import Agent, AIModelConfig, AuditLog, SecretVaultEntry
 from app.database.session import get_db
 from app.llm.base import ChatMessage
 from app.llm.factory import resolve_llm_from_config
@@ -203,3 +203,59 @@ async def test_model_config(
     )
     reply = await provider.generate([ChatMessage(role="user", content="Say OK")], model=model_id)
     return {"status": "ok", "scope": scope, "model": reply.model, "reply": reply.content[:120]}
+
+
+@router.post("/models/{model_config_id}/set-default")
+async def set_default_model_config(
+    model_config_id: UUID,
+    auth: AuthContext = Depends(require_permission("models", "edit")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Bind this AI Model as active default across all agents in the current tenant."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(AIModelConfig).where(
+            AIModelConfig.id == model_config_id,
+            or_(
+                AIModelConfig.tenant_id.is_(None),
+                AIModelConfig.tenant_id == auth.tenant.id,
+            ),
+        )
+    )
+    cfg = res.scalar_one_or_none()
+    if cfg is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Model config not found")
+
+    # Clear previous tenant defaults
+    prev_res = await db.execute(
+        select(AIModelConfig).where(AIModelConfig.tenant_id == auth.tenant.id)
+    )
+    for m in prev_res.scalars().all():
+        m.is_default = m.id == cfg.id
+
+    ag_res = await db.execute(select(Agent).where(Agent.tenant_id == auth.tenant.id))
+    updated_agents = 0
+    for ag in ag_res.scalars().all():
+        ag.model_config_id = cfg.id
+        ag.llm_provider = cfg.provider
+        ag.llm_model = cfg.model_id
+        updated_agents += 1
+
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="model_config.set_default",
+            target_type="ai_model_config",
+            target_id=cfg.model_id,
+            details_json={"provider": cfg.provider, "updated_agents": updated_agents},
+        )
+    )
+    await db.commit()
+    return {
+        "status": "activated",
+        "model_config_id": str(cfg.id),
+        "provider": cfg.provider,
+        "model_id": cfg.model_id,
+        "updated_agents": updated_agents,
+    }

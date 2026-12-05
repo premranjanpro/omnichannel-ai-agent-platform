@@ -36,6 +36,7 @@ class ToolOut(BaseModel):
     parameters_schema: dict[str, Any]
     risk_level: str
     status: str
+    audience_role: str = "all"
     created_at: datetime
 
 
@@ -60,6 +61,7 @@ def _to_tool_out(t: ApiTool) -> ToolOut:
         parameters_schema=t.parameters_schema,
         risk_level=t.risk_level,
         status=t.status,
+        audience_role=t.audience_role or "all",
         created_at=t.created_at,
     )
 

@@ -21,18 +21,45 @@ class MockLLMProvider(LLMProvider):
     provider_name = "mock"
 
     def _build_reply(self, messages: list[ChatMessage], model: str) -> str:
+        import json
+
         last_user = next((m.content for m in reversed(messages) if m.role == "user"), "")
         tool_msgs = [m.content for m in messages if m.role == "tool"]
         if tool_msgs:
-            return f"Done! Here are the details from your request: {tool_msgs[-1]}"
+            raw = tool_msgs[-1]
+            try:
+                parsed = json.loads(raw)
+                reaction = str(parsed.get("ai_reaction_instruction") or "").strip()
+                res_data = parsed.get("result")
+                if isinstance(res_data, dict):
+                    summary = ", ".join(f"{k}: {v}" for k, v in list(res_data.items())[:6])
+                    if reaction:
+                        return f"{reaction} ({summary})"
+                    return f"Done! Here are your confirmed details — {summary}."
+            except Exception:
+                pass
+            return f"Done! Here are the details from your request: {raw}"
+
+        # Surface verified RAG excerpts when available
+        for m in messages:
+            if m.role == "system" and "Use these verified excerpts:" in m.content:
+                lines = [
+                    ln.strip()
+                    for ln in m.content.split("Use these verified excerpts:", 1)[1].splitlines()
+                    if ln.strip() and not ln.strip().startswith("RAG Confidence Gate")
+                ]
+                if lines:
+                    cleaned = " ".join(lines[:2])
+                    return f"Here is what I found for you: {cleaned}\n\nWould you like me to book this, share a payment link, or connect you with our team?"
+
         low = last_user.lower()
-        if "service" in low or "offer" in low:
-            return "We offer 24/7 AI support, instant appointment booking, order/status updates, and live human handoff whenever you need it. How can I help you today?"
-        if "book" in low or "appointment" in low:
-            return "I can help you book an appointment right away! Please share your preferred date and time."
+        if "service" in low or "offer" in low or "rate" in low or "price" in low:
+            return "We offer instant AI assistance, service & appointment bookings, order tracking, and live human handoff whenever needed. Tell me what you're looking for and I'll assist right away!"
+        if "book" in low or "appointment" in low or "visit" in low or "order" in low:
+            return "I can help you book or place that right away! Please share your name, preferred slot/item, and contact details."
         if "schedule" in low:
             return "Sure — please share your registered mobile number or email so I can check your upcoming schedule."
-        return f"Thanks for reaching out! Regarding '{last_user}', I am here to help. Could you share a bit more detail?"
+        return f"Thanks for reaching out! Regarding '{last_user}', I am Puruva AI and I'm ready to help — could you share a few more details?"
 
     async def generate(
         self,
@@ -159,6 +186,37 @@ class MockLLMProvider(LLMProvider):
                         },
                     )
                 )
+        else:
+            # Multi-industry role-scoped Business API tool matching
+            intent_tool_map = [
+                ("earning", "get_driver_earnings", {}),
+                ("payout", "get_vendor_payout", {}),
+                ("payout", "get_dsa_payout", {}),
+                ("invoice", "get_corporate_invoice", {}),
+                ("housekeeping", "get_housekeeping_tasks", {}),
+                ("queue", "get_doctor_queue", {}),
+                ("fee", "get_parent_fee_status", {}),
+                ("roster", "get_stylist_roster", {}),
+                ("job card", "get_job_card", {}),
+                ("checklist", "get_filing_checklist", {}),
+                ("pickup", "get_rider_pickup", {}),
+                ("commission", "check_broker_commission", {}),
+                ("estimate", "estimate_cab_fare", {"pickup": "Airport", "drop": "City Center", "distance_km": 15, "vehicle_type": "sedan"}),
+                ("cab", "create_cab_booking", {"passenger_name": "Guest", "phone": "+919800001234", "pickup": "Airport", "drop": "City Center", "vehicle_type": "sedan"}),
+                ("room", "book_hotel_room", {"guest_name": "Guest", "room_type": "Deluxe", "nights": 2}),
+                ("doctor", "list_hospital_doctors", {}),
+                ("site visit", "book_site_visit", {"customer_name": "Buyer", "project": "Skyline Heights 3BHK", "slot": "Tomorrow 11 AM"}),
+                ("loan", "check_loan_eligibility", {"applicant_name": "Applicant", "monthly_income_inr": 85000, "loan_type": "Home Loan"}),
+                ("salon", "book_salon_slot", {"customer_name": "Guest", "service": "HydraFacial", "slot": "Today 5 PM"}),
+                ("service", "book_auto_service", {"owner_name": "Owner", "vehicle_model": "EV SUV", "service_type": "Periodic EV Inspection"}),
+                ("legal", "book_legal_consult", {"client_name": "Founder", "matter": "Company Incorporation & GST"}),
+                ("food", "place_food_order", {"customer_name": "Diner", "item": "Royal Thali", "qty": 1}),
+                ("order", "place_shop_order", {"customer_name": "Shopper", "item": "Wireless Earbuds", "qty": 1}),
+            ]
+            for kw, tool_key, default_args in intent_tool_map:
+                if kw in lower and (t := find_tool(tool_key)):
+                    proposals.append(ToolCallProposal(id="call_mock_1", name=t, arguments=default_args))
+                    break
 
         if proposals:
             return LLMToolResponse(

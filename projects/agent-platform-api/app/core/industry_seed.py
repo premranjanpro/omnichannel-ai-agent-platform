@@ -5,6 +5,9 @@ from app.core.security import hash_password
 from app.database.models import (
     Agent,
     AgentKnowledgeBase,
+    AgentTool,
+    ApiConnection,
+    ApiTool,
     CustomerProfile,
     Document,
     Flow,
@@ -364,6 +367,114 @@ def _default_flow_graph(title: str, role: str) -> tuple[list[dict], list[dict]]:
     return nodes, edges
 
 
+INDUSTRY_ROLE_TOOLS: dict[str, list[tuple[str, str, str, str, str, str]]] = {
+    # key -> [(name, method, path, audience_role, description, ai_reaction)]
+    "cab": [
+        ("estimate_cab_fare", "POST", "/api/cab/estimate", "customer", "Estimate cab fare by pickup, drop & distance", "Share estimated fare clearly and ask to confirm cab booking."),
+        ("create_cab_booking", "POST", "/api/cab/bookings", "customer", "Book a cab ride for a customer", "Confirm booking ID {{booking_id}} and offer payment link."),
+        ("get_driver_earnings", "GET", "/api/cab/driver/earnings", "driver", "Check driver daily trips and weekly payout", "Share today's trips and earnings summary with the driver."),
+        ("get_corporate_invoice", "GET", "/api/cab/corporate/invoice", "corporate", "Fetch monthly corporate GST ride invoice", "Share invoice number and total rides clearly."),
+    ],
+    "hotel": [
+        ("book_hotel_room", "POST", "/api/hotel/customer/book-room", "customer", "Book Deluxe or Suite hotel room", "Confirm room booking {{booking_id}} and total tariff."),
+        ("get_housekeeping_tasks", "GET", "/api/hotel/staff/housekeeping", "staff", "Check pending housekeeping room tasks", "List pending rooms and VIP check-in priority."),
+    ],
+    "hospital": [
+        ("list_hospital_doctors", "GET", "/api/hospital/doctors", "patient", "List available doctors and next OPD slots", "Share available doctors and ask which slot the patient prefers."),
+        ("book_appointment", "POST", "/api/hospital/appointments", "patient", "Book OPD doctor appointment", "Confirm appointment {{appointment_id}} with the doctor and slot."),
+        ("get_doctor_queue", "GET", "/api/hospital/doctor/patient-queue", "doctor", "Check waiting patients in OPD queue", "Inform doctor of waiting count and next patient token."),
+    ],
+    "school": [
+        ("list_school_courses", "GET", "/api/school/courses", "student", "List available classes and fee structure", "Present classes and fees clearly."),
+        ("get_parent_fee_status", "GET", "/api/school/parent/fee-status", "parent", "Check student pending term fee status", "Share pending fee amount and due date, and offer payment link."),
+    ],
+    "shop": [
+        ("place_shop_order", "POST", "/api/shop/customer/place-order", "customer", "Place e-commerce product order", "Confirm order {{order_id}} and total amount."),
+        ("get_vendor_payout", "GET", "/api/shop/vendor/payout-status", "vendor", "Check seller pending settlement payout", "Share pending settlement amount and next payout date."),
+    ],
+    "realestate": [
+        ("book_site_visit", "POST", "/api/realestate/customer/book-site-visit", "customer", "Book a property site visit", "Confirm site visit {{booking_id}} and project details."),
+        ("check_broker_commission", "GET", "/api/realestate/broker/register-lead", "broker", "Check broker registered leads and commission", "Share registered leads count and earned commission."),
+    ],
+    "finance": [
+        ("check_loan_eligibility", "POST", "/api/finance/customer/check-eligibility", "customer", "Check home/personal loan eligibility", "Share pre-approved eligible amount and interest rate."),
+        ("get_dsa_payout", "GET", "/api/finance/dsa/payout-status", "dsa", "Check DSA loan disbursement payout", "Share disbursed volume and payout due."),
+    ],
+    "salon": [
+        ("book_salon_slot", "POST", "/api/salon/customer/book-appointment", "customer", "Book hair/skin/spa appointment", "Confirm salon appointment {{booking_id}} and slot."),
+        ("get_stylist_roster", "GET", "/api/salon/stylist/roster", "stylist", "Check stylist daily appointment roster", "Share today's appointment count and next client."),
+    ],
+    "auto": [
+        ("book_auto_service", "POST", "/api/auto/customer/book-service", "customer", "Book EV/car periodic service", "Confirm service booking {{booking_id}} and estimate."),
+        ("get_job_card", "GET", "/api/auto/technician/job-card", "technician", "Inspect workshop EV job card", "Share vehicle battery health and approval status."),
+    ],
+    "legal": [
+        ("book_legal_consult", "POST", "/api/legal/customer/book-consultation", "customer", "Book advocate/CA consultation", "Confirm consultation {{booking_id}} and retainer fee."),
+        ("get_filing_checklist", "GET", "/api/legal/associate/filing-checklist", "associate", "Get compliance filing document checklist", "List required compliance documents and due days."),
+    ],
+    "food": [
+        ("place_food_order", "POST", "/api/food/customer/place-order", "customer", "Place food or catering order", "Confirm order {{order_id}}, total, and ETA."),
+        ("get_rider_pickup", "GET", "/api/food/rider/pickup-status", "rider", "Check ready kitchen orders & pickup OTP", "Share ready order IDs and pickup OTP."),
+    ],
+}
+
+
+async def _ensure_tenant_business_tools(
+    session: AsyncSession, *, tenant_id, agent_id, key: str
+) -> None:
+    existing_conn = (
+        await session.execute(
+            select(ApiConnection.id).where(ApiConnection.tenant_id == tenant_id).limit(1)
+        )
+    ).scalar_one_or_none()
+    if existing_conn is not None:
+        return
+
+    tool_defs = INDUSTRY_ROLE_TOOLS.get(key, [])
+    if not tool_defs:
+        return
+
+    conn = ApiConnection(
+        tenant_id=tenant_id,
+        name=f"{key.title()} Business API",
+        base_url="http://business-api:8001",
+    )
+    session.add(conn)
+    await session.flush()
+
+    for t_name, t_method, t_path, t_role, t_desc, ai_react in tool_defs:
+        tool = ApiTool(
+            tenant_id=tenant_id,
+            connection_id=conn.id,
+            name=t_name,
+            description=t_desc,
+            http_method=t_method,
+            path=t_path,
+            parameters_schema={"type": "object", "properties": {}},
+            risk_level="read" if t_method == "GET" else "write",
+            status="approved",
+            audience_role=t_role,
+            event_hooks_json={
+                "on_success": {
+                    "email": {"enabled": True, "subject": f"{t_name.replace('_', ' ').title()} Update", "template": f"Hi {{{{customer_name}}}}, {t_desc} completed successfully."},
+                    "sms": {"enabled": True, "template": f"{t_name} update: completed."},
+                    "whatsapp": {"enabled": True, "template_name": "service_update", "message": f"Update from {key.title()}: {t_desc} done."},
+                    "ai_reaction": ai_react,
+                },
+                "on_failure": {
+                    "email": {"enabled": False, "subject": "", "template": ""},
+                    "sms": {"enabled": False, "template": ""},
+                    "whatsapp": {"enabled": False, "template_name": "", "message": ""},
+                    "ai_reaction": "Apologize politely and offer to connect a human specialist.",
+                },
+            },
+        )
+        session.add(tool)
+        await session.flush()
+        if agent_id is not None:
+            session.add(AgentTool(tenant_id=tenant_id, agent_id=agent_id, tool_id=tool.id))
+
+
 async def ensure_5_industry_tenants(session: AsyncSession) -> None:
     """Idempotently seed all 5 industry tenants, 5 staff users each, roles, RAG docs, flows & customers."""
     common_pw_hash = hash_password("12345678")
@@ -371,7 +482,13 @@ async def ensure_5_industry_tenants(session: AsyncSession) -> None:
     for spec in INDUSTRY_TENANT_SPECS:
         t_slug = str(spec["tenant_slug"])
         tenant = (await session.execute(select(Tenant).where(Tenant.slug == t_slug))).scalar_one_or_none()
+        key = str(spec["key"])
         if tenant is not None:
+            ag_id = (
+                await session.execute(select(Agent.id).where(Agent.tenant_id == tenant.id).limit(1))
+            ).scalar_one_or_none()
+            await _ensure_tenant_business_tools(session, tenant_id=tenant.id, agent_id=ag_id, key=key)
+            await session.commit()
             continue
 
         tenant = Tenant(
@@ -516,4 +633,5 @@ async def ensure_5_industry_tenants(session: AsyncSession) -> None:
                     )
                 )
 
+        await _ensure_tenant_business_tools(session, tenant_id=tenant.id, agent_id=agent.id, key=key)
         await session.commit()

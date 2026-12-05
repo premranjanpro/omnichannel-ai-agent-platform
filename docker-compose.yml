@@ -110,6 +110,15 @@ services:
     ports:
       - "5174:5174"
 
+  business-api:
+    build:
+      context: ./projects/business-api
+      dockerfile: Dockerfile
+    container_name: ai-agent-business-api
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+
 volumes:
   postgres_data:
   redis_data:

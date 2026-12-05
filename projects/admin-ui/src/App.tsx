@@ -7,6 +7,7 @@ import FlowBuilder from './FlowBuilder';
 import LiveInbox from './LiveInbox';
 import Modal from './Modal';
 import PaymentsPanel from './PaymentsPanel';
+import PluginsApisPanel from './PluginsApisPanel';
 import ReportsPanel from './ReportsPanel';
 import TeamPanel from './TeamPanel';
 import TemplatesPanel from './TemplatesPanel';
@@ -1444,7 +1445,7 @@ export default function App() {
           <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
             <table className="data-table">
               <thead>
-                <tr><th>Scope</th><th>Display Name</th><th>Provider</th><th>Model ID</th><th>Endpoint</th></tr>
+                <tr><th>Scope</th><th>Display Name</th><th>Provider</th><th>Model ID</th><th>Endpoint</th><th style={{ textAlign: 'right' }}>Action</th></tr>
               </thead>
               <tbody>
                 {models.map((m) => (
@@ -1454,6 +1455,28 @@ export default function App() {
                     <td>{m.provider}</td>
                     <td><code>{m.model_id}</code></td>
                     <td><code>{m.base_url || 'Default'}</code></td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ padding: '4px 10px', fontSize: 12 }}
+                        onClick={async () => {
+                          try {
+                            const res = await apiRequest<{ updated_agents: number; model_id: string }>(
+                              `/api/v1/models/${m.id}/set-default`,
+                              { method: 'POST' },
+                              token,
+                            );
+                            setNotice(`Activated ${res.model_id} across ${res.updated_agents} agent(s)!`);
+                            if (me) await refreshTenantData(token, me);
+                          } catch (err) {
+                            setNotice(err instanceof Error ? err.message : 'Failed to activate model');
+                          }
+                        }}
+                      >
+                        Set Active Default
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -1554,54 +1577,25 @@ export default function App() {
       )}
 
       {tab === 'plugins' && (
-        <div style={{ display: 'grid', gap: 16 }}>
-          <h3>OpenAPI Importer &amp; Plugin Marketplace</h3>
-          <form onSubmit={handleImportOpenApi} style={{ display: 'grid', gap: 8, maxWidth: 640 }}>
-            <input value={oaName} onChange={(e) => setOaName(e.target.value)} placeholder="Connection Name" style={{ padding: 8 }} />
-            <input value={oaBaseUrl} onChange={(e) => setOaBaseUrl(e.target.value)} placeholder="Base URL (e.g. http://localhost:8001)" style={{ padding: 8 }} />
-            <textarea rows={4} value={oaSpecText} onChange={(e) => setOaSpecText(e.target.value)} placeholder="Paste OpenAPI JSON here..." style={{ padding: 8 }} />
-            <button type="submit">Import OpenAPI Spec</button>
-          </form>
-          <h4>Imported Tools ({tools.length})</h4>
-          <ul>
-            {tools.map((t) => (
-              <li key={t.id}>
-                <code>{t.http_method} {t.path}</code> — <strong>{t.name}</strong> ({t.status})
-                {t.status !== 'approved' && <button style={{ marginLeft: 8 }} onClick={() => approveTool(t.id)}>Approve &amp; Attach</button>}
-                <button
-                  type="button"
-                  className="btn"
-                  style={{ marginLeft: 8, padding: '4px 8px', fontSize: 11 }}
-                  onClick={() => setEventHookTool({ id: t.id, name: t.name })}
-                >
-                  Events &amp; AI Reaction
-                </button>
-              </li>
-            ))}
-          </ul>
-          <h4>Marketplace Plugins ({marketplace.length})</h4>
-          <div style={{ marginBottom: 8 }}>
-            <button type="button" onClick={connectGoogleWorkspace} style={{ padding: '8px 14px', borderRadius: 8, border: '1px solid #4f46e5', background: '#eef2ff', color: '#3730a3', fontWeight: 600, cursor: 'pointer' }}>
-              1-Click Connect Google (Calendar &amp; Gmail)
-            </button>
-          </div>
-          <form onSubmit={handleInstallPlugin} style={{ display: 'grid', gap: 8, maxWidth: 640, padding: 12, border: '1px solid #e5e7eb', borderRadius: 8 }}>
-            <select value={installPluginId} onChange={(e) => setInstallPluginId(e.target.value)} style={{ padding: 8 }}>
-              {marketplace.map((p) => (
-                <option key={p.plugin_id} value={p.plugin_id}>
-                  {p.name} ({p.category}) — fields: {p.credential_fields.join(', ')}
-                </option>
-              ))}
-            </select>
-            <input value={pluginCredsJson} onChange={(e) => setPluginCredsJson(e.target.value)} placeholder='{"access_token": "...", "calendar_id": "primary"}' style={{ padding: 8 }} />
-            <button type="submit">Install Plugin (Encrypted Vault)</button>
-          </form>
-          <ul>
-            {marketplace.map((p) => (
-              <li key={p.plugin_id}><strong>{p.name}</strong> ({p.category}) — {p.description}</li>
-            ))}
-          </ul>
-        </div>
+        <PluginsApisPanel
+          tools={tools}
+          marketplace={marketplace}
+          oaName={oaName}
+          setOaName={setOaName}
+          oaBaseUrl={oaBaseUrl}
+          setOaBaseUrl={setOaBaseUrl}
+          oaSpecText={oaSpecText}
+          setOaSpecText={setOaSpecText}
+          onImportOpenApi={handleImportOpenApi}
+          onApproveTool={approveTool}
+          onOpenEventsModal={(t) => setEventHookTool(t)}
+          onConnectGoogle={connectGoogleWorkspace}
+          installPluginId={installPluginId}
+          setInstallPluginId={setInstallPluginId}
+          pluginCredsJson={pluginCredsJson}
+          setPluginCredsJson={setPluginCredsJson}
+          onInstallPlugin={handleInstallPlugin}
+        />
       )}
 
       {tab === 'wa' && (

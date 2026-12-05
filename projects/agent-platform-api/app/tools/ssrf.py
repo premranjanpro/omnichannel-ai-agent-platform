@@ -14,6 +14,8 @@ BLOCKED_HOSTNAMES = {
     "169.254.169.254",
 }
 
+TRUSTED_INTERNAL_SERVICES = {"business-api"}
+
 
 def _is_disallowed_ip(ip_str: str) -> bool:
     ip = ipaddress.ip_address(ip_str)
@@ -36,7 +38,7 @@ def validate_outbound_url(url: str, *, allow_private_network: bool = False) -> s
         raise SSRFBlockedError("URL must include a valid hostname.")
 
     host = parsed.hostname.lower()
-    if allow_private_network:
+    if allow_private_network or host in TRUSTED_INTERNAL_SERVICES:
         return url
 
     if host in BLOCKED_HOSTNAMES or host.endswith(".local") or host.endswith(".internal"):

@@ -97,8 +97,8 @@ async def test_11_industry_sectors_leads_and_api_event_hooks(
         tool = ApiTool(
             tenant_id=UUID(realty_tenant_id),
             connection_id=conn.id,
-            name="book_site_visit",
-            description="Book property site visit",
+            name="custom_visit_webhook",
+            description="Custom site visit webhook",
             http_method="POST",
             path="/visits",
             status="approved",
