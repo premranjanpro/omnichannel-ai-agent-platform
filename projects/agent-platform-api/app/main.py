@@ -1,4 +1,6 @@
+import asyncio
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 import json
 import time
 from uuid import UUID
@@ -39,9 +41,51 @@ from app.tools.router import router as tools_router
 from app.workflows.router import router as workflows_router
 
 
+async def _agent_scheduler_loop() -> None:
+    """Lightweight background scheduler checking AgentScheduleConfig active windows every 60s."""
+    from sqlalchemy import select
+    from app.agents.router import execute_autonomous_agent_task
+    from app.database.models import Agent, AgentScheduleConfig
+
+    while True:
+        try:
+            await asyncio.sleep(60)
+            now = datetime.now()
+            hhmm = now.strftime("%H:%M")
+            async with AsyncSessionLocal() as session:
+                cfgs = (
+                    await session.execute(
+                        select(AgentScheduleConfig).where(AgentScheduleConfig.bg_enabled.is_(True))
+                    )
+                ).scalars().all()
+                for cfg in cfgs:
+                    in_window = cfg.active_start_time <= hhmm <= cfg.active_end_time
+                    if not in_window:
+                        if cfg.is_running:
+                            cfg.is_running = False
+                            await session.commit()
+                        continue
+                    min_gap_sec = 3600 if cfg.schedule_frequency == "hourly" else (
+                        604800 if cfg.schedule_frequency == "weekly" else 86400
+                    )
+                    if cfg.last_run_at is not None:
+                        last = cfg.last_run_at if cfg.last_run_at.tzinfo else cfg.last_run_at.replace(tzinfo=UTC)
+                        if (datetime.now(UTC) - last).total_seconds() < min_gap_sec:
+                            continue
+                    ag = await session.get(Agent, cfg.agent_id)
+                    if ag is not None and ag.status == "active":
+                        await execute_autonomous_agent_task(
+                            session, agent=ag, cfg=cfg, trigger_type="scheduled"
+                        )
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """Best-effort superuser seed on startup when database is reachable."""
+    """Best-effort superuser seed on startup + background agent scheduler."""
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
@@ -62,7 +106,9 @@ async def lifespan(_app: FastAPI):
     except Exception:
         # Allow app import / health checks even if DB is started separately
         pass
+    scheduler_task = asyncio.create_task(_agent_scheduler_loop())
     yield
+    scheduler_task.cancel()
 
 
 def create_app() -> FastAPI:

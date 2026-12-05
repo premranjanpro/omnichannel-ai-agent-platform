@@ -5,6 +5,7 @@ from app.core.security import hash_password
 from app.database.models import (
     Agent,
     AgentKnowledgeBase,
+    AgentScheduleConfig,
     AgentTool,
     ApiConnection,
     ApiTool,
@@ -795,6 +796,22 @@ async def ensure_5_industry_tenants(session: AsyncSession) -> None:
             ).scalars().all()
             for sp_ag in specialist_agents:
                 sp_ag.is_public = False
+            if ag_id is not None:
+                has_cfg = (
+                    await session.execute(
+                        select(AgentScheduleConfig.id).where(AgentScheduleConfig.agent_id == ag_id)
+                    )
+                ).scalar_one_or_none()
+                if has_cfg is None:
+                    session.add(
+                        AgentScheduleConfig(
+                            agent_id=ag_id,
+                            tenant_id=tenant.id,
+                            persona_tone="problem_solver",
+                            persona_goal=f"Deliver accurate {key} solutions, quotes, and bookings using {spec['tenant_name']} RAG & Business APIs.",
+                            guardrails=f"Never fabricate {key} prices, availability, or policies. Always cite verified KB/API results.",
+                        )
+                    )
             await _ensure_tenant_staff_users(
                 session,
                 tenant_id=tenant.id,
@@ -851,12 +868,24 @@ async def ensure_5_industry_tenants(session: AsyncSession) -> None:
             slug=str(spec["agent_slug"]),
             public_slug=str(spec["agent_slug"]),
             industry=key,
-            system_prompt=f"You are {spec['agent_name']} for {spec['tenant_name']}. Help each user role accurately.",
+            system_prompt=str(
+                spec.get("system_prompt")
+                or f"You are {spec['agent_name']}, a trained {key} specialist for {spec['tenant_name']}. Solve user queries end-to-end using verified RAG docs and tools."
+            ),
             is_public=True,
             status="active",
         )
         session.add(agent)
         await session.flush()
+        session.add(
+            AgentScheduleConfig(
+                agent_id=agent.id,
+                tenant_id=tenant.id,
+                persona_tone="problem_solver",
+                persona_goal=f"Deliver accurate {key} solutions, quotes, and bookings using {spec['tenant_name']} RAG & Business APIs.",
+                guardrails=f"Never fabricate {key} prices, availability, or policies. Always cite verified KB/API results.",
+            )
+        )
 
         # 3. Seed Industry Roles
         for r_key, r_name, r_desc in spec["roles"]:

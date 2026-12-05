@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react';
 import AdminCopilotDrawer from './AdminCopilotDrawer';
+import AgentsPage, { StudioAgentItem } from './AgentsPage';
 import ApiEventsModal from './ApiEventsModal';
 import { apiRequest } from './api';
 import BusinessApisPage from './BusinessApisPage';
@@ -327,7 +328,7 @@ export default function App() {
   const [csvHeaders, setCsvHeaders] = useState('Name,Phone,Status');
   const [csvRows, setCsvRows] = useState('Aarav,+919876543210,Qualified\nPriya,+919123456789,Pending');
 
-  const [agents, setAgents] = useState<AgentItem[]>([]);
+  const [agents, setAgents] = useState<StudioAgentItem[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [newAgentName, setNewAgentName] = useState('');
   const [newAgentSlug, setNewAgentSlug] = useState('');
@@ -1528,96 +1529,19 @@ export default function App() {
       )}
 
       {tab === 'agents' && (
-        <div>
-          <div className="page-header">
-            <div>
-              <h2 style={{ margin: 0, fontSize: 20 }}>AI Agents ({agents.length})</h2>
-              <div style={{ fontSize: 12, color: '#64748b' }}>Create agents or provision 1-Click Industry Blueprints</div>
-            </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {['school', 'hospital', 'cab', 'ecommerce', 'hr'].map((ind) => (
-                <button key={ind} onClick={() => provisionBlueprint(ind)}>
-                  + {ind.toUpperCase()} Pack
-                </button>
-              ))}
-              <button
-                type="button"
-                className="btn"
-                onClick={async () => {
-                  try {
-                    const created = await apiRequest<AgentItem[]>('/api/v1/agents/specialist-pack', { method: 'POST' }, token);
-                    setNotice(`Provisioned ${created.length} connected Specialist Agents (Sales, Follow-Up, Support)!`);
-                    if (me) await refreshTenantData(token, me);
-                  } catch (err) {
-                    setNotice(err instanceof Error ? err.message : 'Failed to create specialist pack');
-                  }
-                }}
-              >
-                + 3 Specialist Agents Pack
-              </button>
-              <button className="btn-primary" onClick={() => setShowAddAgentModal(true)}>+ New Agent</button>
-            </div>
-          </div>
-          <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-            <table className="data-table">
-              <thead>
-                <tr><th>Name</th><th>Mode</th><th>Industry</th><th>Public Chat Link / Assigned Task</th><th>Actions</th></tr>
-              </thead>
-              <tbody>
-                {agents.length === 0 ? (
-                  <tr><td colSpan={5} style={{ textAlign: 'center', color: '#64748b', padding: 24 }}>No agents yet. Click &quot;+ New Agent&quot;.</td></tr>
-                ) : agents.map((a) => (
-                  <tr key={a.id}>
-                    <td><strong>{a.name}</strong></td>
-                    <td>
-                      <span className={`badge ${a.is_public !== false ? 'badge-ok' : ''}`}>
-                        {a.is_public !== false ? 'Public Customer Agent' : 'Internal Admin Task'}
-                      </span>
-                    </td>
-                    <td><span className="badge">{a.industry}</span></td>
-                    <td>
-                      {a.is_public !== false ? (
-                        <a href={`http://localhost:5174/?agent=${a.public_slug}`} target="_blank" rel="noreferrer">/chat/{a.public_slug}</a>
-                      ) : (
-                        <span style={{ fontSize: 12, color: '#475569' }}>
-                          {a.system_prompt ? a.system_prompt.slice(0, 80) : 'Internal automated task agent'}
-                        </span>
-                      )}
-                    </td>
-                    <td>
-                      <button onClick={() => { setSelectedAgentId(a.id); setTab('flows'); }}>Flow Builder</button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <Modal title="Create New AI Agent" open={showAddAgentModal} onClose={() => setShowAddAgentModal(false)}>
-            <form onSubmit={async (e) => { await createAgent(e); setShowAddAgentModal(false); }} style={{ display: 'grid', gap: 10 }}>
-              <input value={newAgentName} onChange={(e) => setNewAgentName(e.target.value)} placeholder="Agent Name (e.g. Lead Qualifier)" required />
-              <input value={newAgentSlug} onChange={(e) => setNewAgentSlug(e.target.value)} placeholder="Slug (e.g. lead-qualifier)" required />
-              <select value={newAgentIsPublic ? 'public' : 'internal'} onChange={(e) => setNewAgentIsPublic(e.target.value === 'public')}>
-                <option value="internal">Internal Admin Task Agent (Separate task, not public)</option>
-                <option value="public">Public Customer-Facing Agent (Single public chat bot)</option>
-              </select>
-              <textarea
-                rows={3}
-                value={newAgentPrompt}
-                onChange={(e) => setNewAgentPrompt(e.target.value)}
-                placeholder="Assigned Task / System Prompt (e.g. Qualify today's hot leads and send follow-up emails)"
-              />
-              <select value={selectedModelId} onChange={(e) => setSelectedModelId(e.target.value)}>
-                <option value="">Default Mock / Env Model</option>
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    [{m.scope}] {m.display_name} ({m.provider}/{m.model_id})
-                  </option>
-                ))}
-              </select>
-              <button type="submit" className="btn-primary">Create Agent</button>
-            </form>
-          </Modal>
-        </div>
+        <AgentsPage
+          token={token}
+          agents={agents}
+          models={models}
+          onSelectFlowBuilder={(agentId) => {
+            setSelectedAgentId(agentId);
+            setTab('flows');
+          }}
+          onRefresh={async () => {
+            if (me) await refreshTenantData(token, me);
+          }}
+          onNotice={setNotice}
+        />
       )}
 
       {tab === 'models' && (

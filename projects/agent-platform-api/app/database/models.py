@@ -1035,3 +1035,57 @@ class LeadRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
+
+
+class AgentScheduleConfig(Base):
+    """Per-agent persona, dual-model cost routing, and autonomous background schedule window."""
+
+    __tablename__ = "agent_schedule_configs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    agent_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="CASCADE"), unique=True, nullable=False, index=True
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    persona_tone: Mapped[str] = mapped_column(String(64), default="problem_solver", nullable=False)
+    persona_goal: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    guardrails: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    fast_model_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    deep_model_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    short_query_max_words: Mapped[int] = mapped_column(Integer, default=15, nullable=False)
+    bg_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    schedule_frequency: Mapped[str] = mapped_column(String(32), default="daily", nullable=False)
+    active_start_time: Mapped[str] = mapped_column(String(16), default="15:00", nullable=False)
+    active_end_time: Mapped[str] = mapped_column(String(16), default="17:00", nullable=False)
+    bg_task_prompt: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    is_running: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    total_runs: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_errors: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class AgentRunLog(Base):
+    """Execution history, actions taken, duration, and errors for autonomous/background agent runs."""
+
+    __tablename__ = "agent_run_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    agent_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    trigger_type: Mapped[str] = mapped_column(String(32), default="manual", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="success", nullable=False)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    actions_taken_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    error_detail: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)

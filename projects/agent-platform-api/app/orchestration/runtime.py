@@ -326,10 +326,32 @@ async def run_agent_turn(
             )
     llm_messages.append(ChatMessage(role="user", content=msg.text))
 
+    from app.database.models import AgentScheduleConfig
+
+    sched_cfg = (
+        await db.execute(select(AgentScheduleConfig).where(AgentScheduleConfig.agent_id == agent.id))
+    ).scalar_one_or_none()
+    if sched_cfg is not None:
+        persona_parts = [f"Persona Tone: {sched_cfg.persona_tone}"]
+        if sched_cfg.persona_goal:
+            persona_parts.append(f"Primary Goal: {sched_cfg.persona_goal}")
+        if sched_cfg.guardrails:
+            persona_parts.append(f"Strict Guardrails: {sched_cfg.guardrails}")
+        llm_messages.insert(1, ChatMessage(role="system", content="\n".join(persona_parts)))
+
+    word_count = len(msg.text.strip().split())
+    chosen_model_id = agent.model_config_id
+    if sched_cfg is not None:
+        is_short = word_count <= (sched_cfg.short_query_max_words or 15)
+        if is_short and sched_cfg.fast_model_id is not None:
+            chosen_model_id = sched_cfg.fast_model_id
+        elif not is_short and sched_cfg.deep_model_id is not None:
+            chosen_model_id = sched_cfg.deep_model_id
+
     started = time.perf_counter()
     provider, resolved_model_id, model_scope = await resolve_llm_from_config(
         db,
-        model_config_id=agent.model_config_id,
+        model_config_id=chosen_model_id,
         fallback_provider=agent.llm_provider,
         fallback_model=agent.llm_model,
     )
