@@ -7,8 +7,9 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.redaction import redact_summary
-from app.core.vault import decrypt_secret_dict
+from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
 from app.database.models import McpConnection, McpExecutionLog, SecretVaultEntry
 from app.incidents.service import report_incident, resolve_incident_by_key
 from app.mcp.client import (
@@ -17,6 +18,15 @@ from app.mcp.client import (
     read_mcp_resource,
     render_mcp_prompt,
 )
+from app.tools.ssrf import validate_outbound_url
+
+_mcp_tenant_limiter = SlidingWindowRateLimiter(max_requests=120, window_seconds=60)
+
+
+def mcp_fq_tool_name(server_id: UUID | str, tool_name: str) -> str:
+    """Collision-free federated MCP tool identifier: mcp__<8-char-server-id>__<tool_name>."""
+    short_id = str(server_id).replace("-", "")[:8]
+    return f"mcp__{short_id}__{tool_name}"
 
 
 def redact_sensitive(obj: Any) -> str:
@@ -32,8 +42,38 @@ async def _resolve_mcp_headers(db: AsyncSession, conn: McpConnection) -> dict[st
         return {}
     secrets = decrypt_secret_dict(vault.encrypted_blob)
     headers: dict[str, str] = {}
-    if secrets.get("bearer_token"):
-        headers["Authorization"] = f"Bearer {secrets['bearer_token']}"
+
+    token = (secrets.get("bearer_token") or secrets.get("access_token") or "").strip()
+    expires_at = float(secrets.get("expires_at") or 0)
+    token_url = (secrets.get("token_url") or "").strip()
+    if token_url and (not token or (expires_at > 0 and time.time() >= expires_at - 60)):
+        import httpx
+
+        validate_outbound_url(token_url, allow_private_network=conn.allow_private_network)
+        form_data: dict[str, Any] = {}
+        if secrets.get("refresh_token"):
+            form_data = {"grant_type": "refresh_token", "refresh_token": secrets["refresh_token"]}
+        elif secrets.get("client_id") and secrets.get("client_secret"):
+            form_data = {
+                "grant_type": "client_credentials",
+                "client_id": secrets["client_id"],
+                "client_secret": secrets["client_secret"],
+            }
+        if form_data:
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+                resp = await client.post(token_url, data=form_data)
+                resp.raise_for_status()
+                payload = resp.json()
+            if payload.get("access_token"):
+                token = str(payload["access_token"])
+                secrets["bearer_token"] = token
+                secrets["access_token"] = token
+                secrets["expires_at"] = str(int(time.time()) + int(payload.get("expires_in") or 3600))
+                vault.encrypted_blob = encrypt_secret_dict(secrets)
+                await db.commit()
+
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     if secrets.get("api_key"):
         headers[secrets.get("header_name") or "X-API-Key"] = secrets["api_key"]
     return headers
@@ -160,17 +200,20 @@ async def invoke_mcp_with_governance(
             "error": f"Circuit breaker OPEN for MCP server '{conn.name}'. Run health check to reconnect.",
         }
 
-    if kind == "tool":
-        policy = (conn.tool_policies_json or {}).get(target_name) or {}
-        if policy.get("enabled") is False or policy.get("permission") == "restricted":
-            return {"is_error": True, "error": f"MCP tool '{target_name}' is restricted by policy."}
-        if policy.get("requires_confirmation") and not confirmed:
-            return {
-                "confirmation_required": True,
-                "tool_name": target_name,
-                "server_name": conn.name,
-                "instruction": f"MCP tool '{target_name}' requires human/customer confirmation before execution.",
-            }
+    if conn.tenant_id is not None and not _mcp_tenant_limiter.allow_with_limit(f"mcp:{conn.tenant_id}", 120):
+        return {"is_error": True, "error": "Tenant MCP execution rate limit exceeded (120/min)."}
+
+    policy_key = target_name if kind == "tool" else f"{kind}:{target_name}"
+    policy = (conn.tool_policies_json or {}).get(policy_key) or (conn.tool_policies_json or {}).get(target_name) or {}
+    if policy.get("enabled") is False or policy.get("permission") == "restricted":
+        return {"is_error": True, "error": f"MCP {kind} '{target_name}' is restricted by policy."}
+    if kind == "tool" and policy.get("requires_confirmation") and not confirmed:
+        return {
+            "confirmation_required": True,
+            "tool_name": target_name,
+            "server_name": conn.name,
+            "instruction": f"MCP tool '{target_name}' requires human/customer confirmation before execution.",
+        }
 
     headers = await _resolve_mcp_headers(db, conn)
     started = time.perf_counter()
@@ -286,7 +329,7 @@ async def get_federated_mcp_catalog(db: AsyncSession, *, tenant_id: UUID) -> dic
                 {
                     "server_id": str(c.id),
                     "server_name": c.name,
-                    "fq_name": f"mcp__{t_name}",
+                    "fq_name": mcp_fq_tool_name(c.id, t_name),
                     "name": t_name,
                     "description": t.get("description", ""),
                     "input_schema": t.get("input_schema") or {},

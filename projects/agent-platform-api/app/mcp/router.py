@@ -32,10 +32,16 @@ class CreateMcpServerRequest(BaseModel):
 
 
 class UpdateMcpToolPolicyRequest(BaseModel):
-    tool_name: str = Field(min_length=1, max_length=160)
+    kind: str = Field(default="tool", pattern=r"^(tool|resource|prompt)$")
+    tool_name: str = Field(min_length=1, max_length=500)
     permission: str = Field(default="read", pattern=r"^(read|write|sensitive|restricted)$")
     requires_confirmation: bool = False
     enabled: bool = True
+
+
+class IngestMcpResourceToRagRequest(BaseModel):
+    uri: str = Field(min_length=1, max_length=500)
+    knowledge_base_id: UUID
 
 
 class ReadMcpResourceRequest(BaseModel):
@@ -181,7 +187,9 @@ async def update_mcp_tool_policy(
     if conn is None:
         raise HTTPException(status_code=404, detail="MCP server not found")
     policies = dict(conn.tool_policies_json or {})
-    policies[body.tool_name] = {
+    key = body.tool_name if body.kind == "tool" else f"{body.kind}:{body.tool_name}"
+    policies[key] = {
+        "kind": body.kind,
         "permission": body.permission,
         "requires_confirmation": body.requires_confirmation,
         "enabled": body.enabled,
@@ -189,6 +197,79 @@ async def update_mcp_tool_policy(
     conn.tool_policies_json = policies
     await db.commit()
     return {"server_id": str(conn.id), "tool_policies": conn.tool_policies_json}
+
+
+@router.post("/servers/{server_id}/resources/ingest-rag", status_code=status.HTTP_201_CREATED)
+async def ingest_mcp_resource_to_rag(
+    server_id: UUID,
+    body: IngestMcpResourceToRagRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Read an authorized MCP Resource and ingest its text into a tenant RAG Knowledge Base."""
+    import re
+    from app.database.models import Document, IngestionJob, KnowledgeBase
+    from app.rag.ingestion import run_ingestion_job
+
+    assert auth.tenant is not None
+    conn = (
+        await db.execute(
+            select(McpConnection).where(
+                McpConnection.id == server_id, McpConnection.tenant_id == auth.tenant.id
+            )
+        )
+    ).scalar_one_or_none()
+    if conn is None:
+        raise HTTPException(status_code=404, detail="MCP server not found")
+
+    kb = (
+        await db.execute(
+            select(KnowledgeBase).where(
+                KnowledgeBase.id == body.knowledge_base_id,
+                KnowledgeBase.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if kb is None:
+        raise HTTPException(status_code=404, detail="KnowledgeBase not found")
+
+    res = await invoke_mcp_with_governance(db, conn=conn, kind="resource", target_name=body.uri)
+    if res.get("is_error"):
+        raise HTTPException(status_code=400, detail=str(res.get("error") or "Resource read failed"))
+
+    contents = res.get("contents") or []
+    joined = "\n\n".join(str(c.get("text") or "") for c in contents if c.get("text")).strip()
+    if not joined:
+        raise HTTPException(status_code=422, detail="MCP resource returned empty text")
+
+    safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", f"mcp_{conn.name}_{body.uri}")[:80] + ".txt"
+    doc = Document(
+        tenant_id=auth.tenant.id,
+        knowledge_base_id=kb.id,
+        filename=safe_name,
+        content_type="text/plain",
+        size_bytes=len(joined.encode("utf-8")),
+        status="pending",
+    )
+    db.add(doc)
+    await db.flush()
+    job = IngestionJob(
+        tenant_id=auth.tenant.id,
+        knowledge_base_id=kb.id,
+        document_id=doc.id,
+        status="pending",
+    )
+    db.add(job)
+    await db.commit()
+    await db.refresh(job)
+
+    job = await run_ingestion_job(db, job_id=job.id, file_bytes=joined.encode("utf-8"))
+    return {
+        "document_id": str(doc.id),
+        "job_id": str(job.id),
+        "status": job.status,
+        "chunks_created": job.chunks_created,
+    }
 
 
 @router.post("/servers/{server_id}/resources/read")

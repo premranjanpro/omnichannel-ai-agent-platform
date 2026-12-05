@@ -17,7 +17,7 @@ from app.database.models import (
 )
 from app.integrations.google_oauth import get_valid_google_credentials
 from app.llm.base import ToolSpec
-from app.mcp.hub import invoke_mcp_with_governance
+from app.mcp.hub import invoke_mcp_with_governance, mcp_fq_tool_name
 from app.payments.service import create_dynamic_payment_link
 from app.plugins.registry import get_plugin
 from app.tools.event_hooks import dispatch_api_event_hooks
@@ -115,7 +115,7 @@ async def collect_agent_tools(
             pol = policies.get(t_name) or {}
             if pol.get("enabled") is False or pol.get("permission") == "restricted":
                 continue
-            fq_name = f"mcp__{t_name}"
+            fq_name = mcp_fq_tool_name(mcp_conn.id, t_name)
             bindings[fq_name] = RegisteredToolBinding(
                 spec=ToolSpec(
                     name=fq_name,

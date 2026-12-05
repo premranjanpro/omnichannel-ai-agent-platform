@@ -87,7 +87,13 @@ async def test_mcp_federation_policy_and_circuit_breaker(db_session: AsyncSessio
     # 1. Federated catalog merges Tools, Resources & Prompts across both MCP servers
     cat = await get_federated_mcp_catalog(db_session, tenant_id=tenant.id)
     assert cat["servers_count"] == 2
-    assert {t["fq_name"] for t in cat["tools"]} == {"mcp__search_cabs", "mcp__cancel_all_cabs", "mcp__create_payment_link"}
+    s1 = str(m1.id).replace("-", "")[:8]
+    s2 = str(m2.id).replace("-", "")[:8]
+    assert {t["fq_name"] for t in cat["tools"]} == {
+        f"mcp__{s1}__search_cabs",
+        f"mcp__{s1}__cancel_all_cabs",
+        f"mcp__{s2}__create_payment_link",
+    }
     assert len(cat["resources"]) == 1
     assert len(cat["prompts"]) == 1
 
