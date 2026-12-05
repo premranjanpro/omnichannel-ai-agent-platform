@@ -733,6 +733,7 @@ class PlatformDefaultConfig(Base):
     api_rpm_limit: Mapped[int] = mapped_column(Integer, default=120, nullable=False)
     max_agents: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     max_knowledge_bases: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    default_public_role: Mapped[str] = mapped_column(String(64), default="customer", nullable=False)
     features_json: Mapped[dict[str, bool]] = mapped_column(
         JSON,
         default=lambda: {
@@ -760,6 +761,7 @@ class TenantControlConfig(Base):
     daily_token_limit: Mapped[int] = mapped_column(Integer, default=25_000, nullable=False)
     max_agents: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
     max_knowledge_bases: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
+    default_public_role: Mapped[str] = mapped_column(String(64), default="customer", nullable=False)
     features_json: Mapped[dict[str, bool]] = mapped_column(
         JSON,
         default=lambda: {

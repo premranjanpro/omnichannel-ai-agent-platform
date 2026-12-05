@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import AdminCopilotDrawer from './AdminCopilotDrawer';
 import ApiEventsModal from './ApiEventsModal';
 import { apiRequest } from './api';
+import BusinessApisPage from './BusinessApisPage';
 import CustomersPanel, { CustomerProfileItem } from './CustomersPanel';
 import DashboardPanel from './DashboardPanel';
 import EvalsPanel from './EvalsPanel';
@@ -9,7 +10,8 @@ import FlowBuilder from './FlowBuilder';
 import LiveInbox from './LiveInbox';
 import Modal from './Modal';
 import PaymentsPanel from './PaymentsPanel';
-import PluginsApisPanel from './PluginsApisPanel';
+import { ApiToolItem, MarketplacePluginItem } from './PluginsApisPanel';
+import PluginsPage from './PluginsPage';
 import RagPanel, { RagKBItem } from './RagPanel';
 import ReportsPanel from './ReportsPanel';
 import SettingsPanel from './SettingsPanel';
@@ -190,6 +192,7 @@ type TabKey =
   | 'flows'
   | 'rag'
   | 'plugins'
+  | 'apis'
   | 'wa'
   | 'templates'
   | 'voice'
@@ -206,7 +209,7 @@ type TabKey =
   | 'superadmin';
 
 const VALID_TABS: TabKey[] = [
-  'dashboard', 'agents', 'models', 'flows', 'rag', 'plugins', 'wa', 'templates',
+  'dashboard', 'agents', 'models', 'flows', 'rag', 'plugins', 'apis', 'wa', 'templates',
   'voice', 'roles', 'contacts', 'customers', 'inbox', 'approvals', 'evals',
   'campaigns', 'payments', 'team', 'reports', 'superadmin',
 ];
@@ -382,7 +385,7 @@ export default function App() {
   const [mApiKey, setMApiKey] = useState('');
   const [mIsGlobal, setMIsGlobal] = useState(false);
   const [kbRole, setKbRole] = useState('all');
-  const [rolesList, setRolesList] = useState<{ id: string; role_key: string; display_name: string; industry: string; description: string }[]>([]);
+  const [rolesList, setRolesList] = useState<{ id: string; role_key: string; display_name: string; industry: string; description: string; is_default?: boolean }[]>([]);
   const [newRoleKey, setNewRoleKey] = useState('');
   const [newRoleName, setNewRoleName] = useState('');
   const [newRoleDesc, setNewRoleDesc] = useState('');
@@ -1159,8 +1162,9 @@ export default function App() {
         { key: 'models' as TabKey, label: 'AI Models' },
         { key: 'flows' as TabKey, label: 'Flow Builder' },
         { key: 'rag' as TabKey, label: 'RAG Knowledge' },
-        { key: 'roles' as TabKey, label: 'User Roles' },
-        { key: 'plugins' as TabKey, label: 'Plugins & APIs' },
+        { key: 'roles' as TabKey, label: 'User Types & Roles' },
+        { key: 'plugins' as TabKey, label: 'Plugins' },
+        { key: 'apis' as TabKey, label: 'Business APIs' },
         { key: 'evals' as TabKey, label: 'Evals & Replay' },
       ]).filter((item) => canSeeTab(item.key)),
     },
@@ -1741,9 +1745,22 @@ export default function App() {
       )}
 
       {tab === 'plugins' && (
-        <PluginsApisPanel
-          tools={tools}
-          marketplace={marketplace}
+        <PluginsPage
+          marketplace={marketplace as MarketplacePluginItem[]}
+          onConnectGoogle={connectGoogleWorkspace}
+          installPluginId={installPluginId}
+          setInstallPluginId={setInstallPluginId}
+          pluginCredsJson={pluginCredsJson}
+          setPluginCredsJson={setPluginCredsJson}
+          onInstallPlugin={handleInstallPlugin}
+        />
+      )}
+
+      {tab === 'apis' && (
+        <BusinessApisPage
+          token={token}
+          tools={tools as ApiToolItem[]}
+          rolesList={rolesList}
           oaName={oaName}
           setOaName={setOaName}
           oaBaseUrl={oaBaseUrl}
@@ -1753,12 +1770,10 @@ export default function App() {
           onImportOpenApi={handleImportOpenApi}
           onApproveTool={approveTool}
           onOpenEventsModal={(t) => setEventHookTool(t)}
-          onConnectGoogle={connectGoogleWorkspace}
-          installPluginId={installPluginId}
-          setInstallPluginId={setInstallPluginId}
-          pluginCredsJson={pluginCredsJson}
-          setPluginCredsJson={setPluginCredsJson}
-          onInstallPlugin={handleInstallPlugin}
+          onRefresh={async () => {
+            if (me) await refreshTenantData(token, me);
+          }}
+          onNotice={setNotice}
         />
       )}
 
@@ -1800,14 +1815,47 @@ export default function App() {
           <div className="grid-2">
             <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
               <table className="data-table">
-                <thead><tr><th>Role Key</th><th>Display Name</th><th>Industry</th><th>Description</th></tr></thead>
+                <thead><tr><th>Role Key</th><th>Display Name</th><th>Industry</th><th>Public Default</th><th>Actions</th></tr></thead>
                 <tbody>
                   {rolesList.map((r) => (
                     <tr key={r.id}>
                       <td><code>{r.role_key}</code></td>
-                      <td><strong>{r.display_name}</strong></td>
+                      <td>
+                        <strong>{r.display_name}</strong>
+                        {r.description && <div style={{ fontSize: 11, color: '#64748b' }}>{r.description}</div>}
+                      </td>
                       <td><span className="badge">{r.industry}</span></td>
-                      <td>{r.description}</td>
+                      <td>
+                        {r.is_default ? (
+                          <span className="badge badge-ok">Default Public Signup</span>
+                        ) : (
+                          <button
+                            type="button"
+                            style={{ fontSize: 11, padding: '3px 8px' }}
+                            onClick={async () => {
+                              await apiRequest(`/api/v1/roles/${r.id}/set-default`, { method: 'PUT' }, token);
+                              setNotice(`Set "${r.display_name}" as default public signup User Type.`);
+                              if (me) await refreshTenantData(token, me);
+                            }}
+                          >
+                            Set as Default
+                          </button>
+                        )}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn-danger"
+                          style={{ fontSize: 11, padding: '3px 8px' }}
+                          onClick={async () => {
+                            await apiRequest(`/api/v1/roles/${r.id}`, { method: 'DELETE' }, token);
+                            setNotice(`Deleted User Type "${r.display_name}".`);
+                            if (me) await refreshTenantData(token, me);
+                          }}
+                        >
+                          Delete
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -1853,6 +1901,7 @@ export default function App() {
           token={token}
           hasTenantContext={Boolean(me.active_tenant_id)}
           customers={customerProfiles}
+          rolesList={rolesList}
           onRefresh={() => refreshTenantData(token, me)}
         />
       )}

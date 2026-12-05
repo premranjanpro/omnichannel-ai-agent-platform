@@ -47,13 +47,17 @@ export default function CustomersPanel({
   token,
   hasTenantContext,
   customers,
+  rolesList,
   onRefresh,
 }: {
   token: string;
   hasTenantContext: boolean;
   customers: CustomerProfileItem[];
+  rolesList?: { id: string; role_key: string; display_name: string; is_default?: boolean }[];
   onRefresh: () => Promise<void>;
 }) {
+  const defaultRoleKey =
+    rolesList?.find((r) => r.is_default)?.role_key || rolesList?.[0]?.role_key || 'customer';
   const [notice, setNotice] = useState('');
   const [viewMode, setViewMode] = useState<'customers' | 'leads'>(() => {
     const parts = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
@@ -75,7 +79,7 @@ export default function CustomersPanel({
 
   // Add Customer form
   const [cName, setCName] = useState('');
-  const [cRole, setCRole] = useState('customer');
+  const [cRole, setCRole] = useState(defaultRoleKey);
   const [cPhone, setCPhone] = useState('');
   const [cEmail, setCEmail] = useState('');
   const [cPass, setCPass] = useState('');
@@ -364,7 +368,17 @@ export default function CustomersPanel({
       <Modal title="Add New Customer" open={showAdd} onClose={() => setShowAdd(false)}>
         <form onSubmit={handleAddCustomer} style={{ display: 'grid', gap: 10 }}>
           <input value={cName} onChange={(e) => setCName(e.target.value)} placeholder="Full Name" required />
-          <input value={cRole} onChange={(e) => setCRole(e.target.value)} placeholder="Role (customer, driver, vendor, corporate...)" required />
+          <label style={{ fontSize: 12, fontWeight: 600 }}>User Type / Role</label>
+          <select value={cRole} onChange={(e) => setCRole(e.target.value)}>
+            {(rolesList && rolesList.length > 0
+              ? rolesList
+              : [{ id: 'def', role_key: 'customer', display_name: 'Customer (Default)', is_default: true }]
+            ).map((r) => (
+              <option key={r.id} value={r.role_key}>
+                {r.display_name} ({r.role_key}){r.is_default ? ' ★ Default' : ''}
+              </option>
+            ))}
+          </select>
           <input value={cPhone} onChange={(e) => setCPhone(e.target.value)} placeholder="Mobile Number (e.g. +919876543210)" />
           <input type="email" value={cEmail} onChange={(e) => setCEmail(e.target.value)} placeholder="Email Address" />
           <input type="password" value={cPass} onChange={(e) => setCPass(e.target.value)} placeholder="Initial Password (optional)" />
@@ -377,7 +391,17 @@ export default function CustomersPanel({
       <Modal title={`Edit Customer: ${editTarget?.display_name || ''}`} open={Boolean(editTarget)} onClose={() => setEditTarget(null)}>
         <form onSubmit={handleSaveEdit} style={{ display: 'grid', gap: 10 }}>
           <input value={eName} onChange={(e) => setEName(e.target.value)} placeholder="Display Name" required />
-          <input value={eRole} onChange={(e) => setERole(e.target.value)} placeholder="Role (customer, driver, vendor, corporate...)" required />
+          <label style={{ fontSize: 12, fontWeight: 600 }}>User Type / Role</label>
+          <select value={eRole} onChange={(e) => setERole(e.target.value)}>
+            {(rolesList && rolesList.length > 0
+              ? rolesList
+              : [{ id: 'def', role_key: 'customer', display_name: 'Customer (Default)', is_default: true }]
+            ).map((r) => (
+              <option key={r.id} value={r.role_key}>
+                {r.display_name} ({r.role_key}){r.is_default ? ' ★ Default' : ''}
+              </option>
+            ))}
+          </select>
           <input value={ePhone} onChange={(e) => setEPhone(e.target.value)} placeholder="Phone" />
           <input value={eEmail} onChange={(e) => setEEmail(e.target.value)} placeholder="Email" />
           <label style={{ fontSize: 12, fontWeight: 600 }}>Long-Term Memory (Persistent Across Sessions)</label>

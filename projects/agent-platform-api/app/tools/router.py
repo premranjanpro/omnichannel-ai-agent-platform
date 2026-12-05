@@ -1,5 +1,6 @@
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlparse
 from uuid import UUID
 
 import httpx
@@ -16,6 +17,29 @@ from app.tools.openapi_importer import parse_openapi_spec
 from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
 
 router = APIRouter(prefix="/api/v1", tags=["tools-and-openapi"])
+
+
+class PreviewOpenAPIUrlRequest(BaseModel):
+    spec_url: str = Field(min_length=8, max_length=500)
+    allow_private_network: bool = False
+
+
+class SelectedEndpointItem(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=1000)
+    http_method: str = Field(default="GET", max_length=16)
+    path: str = Field(min_length=1, max_length=500)
+    parameters_schema: dict[str, Any] = Field(default_factory=dict)
+    risk_level: str = Field(default="read", max_length=32)
+
+
+class ImportSelectedOpenAPIRequest(BaseModel):
+    connection_name: str = Field(min_length=2, max_length=120)
+    base_url: str = Field(min_length=8, max_length=500)
+    audience_role: str = Field(default="all", max_length=64)
+    allow_private_network: bool = False
+    auto_approve: bool = True
+    endpoints: list[SelectedEndpointItem] = Field(min_length=1)
 
 
 class ImportOpenAPIRequest(BaseModel):
@@ -140,6 +164,123 @@ async def import_openapi(
             target_type="api_connection",
             target_id=str(conn.id),
             details_json={"count": len(created_tools), "base_url": conn.base_url},
+        )
+    )
+    await db.commit()
+    for t in created_tools:
+        await db.refresh(t)
+
+    return ImportOpenAPIResponse(
+        connection_id=conn.id,
+        tools_imported=len(created_tools),
+        tools=[_to_tool_out(t) for t in created_tools],
+    )
+
+
+@router.post("/tools/preview-openapi-url")
+async def preview_openapi_url(
+    body: PreviewOpenAPIUrlRequest,
+    _auth: AuthContext = Depends(require_tenant),
+) -> dict[str, Any]:
+    """Fetch a Swagger / OpenAPI URL and list all discovered endpoints for selective import."""
+    try:
+        validate_outbound_url(body.spec_url, allow_private_network=body.allow_private_network)
+    except SSRFBlockedError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            resp = await client.get(body.spec_url)
+            resp.raise_for_status()
+            spec = resp.json()
+        parsed_tools = parse_openapi_spec(spec)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Could not parse Swagger/OpenAPI spec: {exc}",
+        ) from exc
+
+    parsed_url = urlparse(body.spec_url)
+    origin = f"{parsed_url.scheme}://{parsed_url.netloc}"
+    servers = spec.get("servers") or []
+    base_url = origin
+    if isinstance(servers, list) and servers and isinstance(servers[0], dict) and servers[0].get("url"):
+        srv = str(servers[0]["url"]).strip()
+        if srv.startswith("http://") or srv.startswith("https://"):
+            base_url = srv.rstrip("/")
+        elif srv.startswith("/"):
+            base_url = f"{origin}{srv}".rstrip("/")
+
+    title = str((spec.get("info") or {}).get("title") or parsed_url.netloc)
+    return {
+        "title": title,
+        "base_url": base_url,
+        "endpoints": [
+            {
+                "name": pt.name,
+                "description": pt.description,
+                "http_method": pt.http_method,
+                "path": pt.path,
+                "parameters_schema": pt.parameters_schema,
+                "risk_level": pt.risk_level,
+            }
+            for pt in parsed_tools
+        ],
+    }
+
+
+@router.post(
+    "/tools/import-selected",
+    response_model=ImportOpenAPIResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_selected_endpoints(
+    body: ImportSelectedOpenAPIRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> ImportOpenAPIResponse:
+    """Import user-selected Swagger/OpenAPI endpoints scoped to a User Role."""
+    assert auth.tenant is not None
+    try:
+        validate_outbound_url(body.base_url, allow_private_network=body.allow_private_network)
+    except SSRFBlockedError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    conn = ApiConnection(
+        tenant_id=auth.tenant.id,
+        name=body.connection_name.strip(),
+        base_url=body.base_url.rstrip("/"),
+        allow_private_network=body.allow_private_network,
+    )
+    db.add(conn)
+    await db.flush()
+
+    created_tools: list[ApiTool] = []
+    for ep in body.endpoints:
+        tool = ApiTool(
+            tenant_id=auth.tenant.id,
+            connection_id=conn.id,
+            name=ep.name.strip(),
+            description=ep.description.strip(),
+            http_method=ep.http_method.upper(),
+            path=ep.path,
+            parameters_schema=ep.parameters_schema,
+            risk_level=ep.risk_level,
+            audience_role=body.audience_role.strip() or "all",
+            status="approved" if body.auto_approve else "pending_review",
+        )
+        db.add(tool)
+        created_tools.append(tool)
+
+    await db.flush()
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="tools.swagger_selected_imported",
+            target_type="api_connection",
+            target_id=str(conn.id),
+            details_json={"count": len(created_tools), "audience_role": body.audience_role},
         )
     )
     await db.commit()

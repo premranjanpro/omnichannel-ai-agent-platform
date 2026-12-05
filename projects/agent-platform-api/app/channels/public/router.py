@@ -274,9 +274,18 @@ async def verify_customer_otp(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired OTP",
         )
+    from app.database.models import TenantControlConfig
+
+    ctrl = (
+        await db.execute(select(TenantControlConfig).where(TenantControlConfig.tenant_id == tenant.id))
+    ).scalar_one_or_none()
+    default_role = ctrl.default_public_role if ctrl else "customer"
+
     profile = await get_or_create_customer_profile(
         db, tenant_id=tenant.id, external_user_id=ident, channel="web_public"
     )
+    if not profile.audience_role or profile.audience_role == "customer":
+        profile.audience_role = default_role
     if body.name.strip():
         profile.display_name = body.name.strip()
     if ident.lstrip("+").isdigit():
@@ -290,6 +299,7 @@ async def verify_customer_otp(
         "customer_token": token,
         "verified_identifier": ident,
         "customer_name": profile.display_name or ident,
+        "audience_role": profile.audience_role,
         "token_type": "bearer",
     }
 
@@ -330,7 +340,29 @@ async def public_chat(
             )
         verified_customer = str(claims.get("sub"))
 
-    metadata = {"verified_customer": verified_customer} if verified_customer else {}
+    from app.database.models import CustomerProfile, TenantControlConfig
+
+    ctrl = (
+        await db.execute(select(TenantControlConfig).where(TenantControlConfig.tenant_id == tenant.id))
+    ).scalar_one_or_none()
+    default_role = ctrl.default_public_role if ctrl else "customer"
+    resolved_role = default_role
+    lookup_ext_id = verified_customer or body.session_id
+    if lookup_ext_id:
+        prof = (
+            await db.execute(
+                select(CustomerProfile).where(
+                    CustomerProfile.tenant_id == tenant.id,
+                    CustomerProfile.external_user_id == lookup_ext_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if prof and prof.audience_role:
+            resolved_role = prof.audience_role
+
+    metadata: dict[str, Any] = {"audience_role": resolved_role}
+    if verified_customer:
+        metadata["verified_customer"] = verified_customer
     try:
         res = await run_agent_turn(
             db,

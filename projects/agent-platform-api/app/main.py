@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from sqlalchemy import text
 
 from app.admin.router import router as admin_router
 from app.agents.router import router as agents_router
@@ -43,6 +44,16 @@ async def lifespan(_app: FastAPI):
     """Best-effort superuser seed on startup when database is reachable."""
     try:
         async with AsyncSessionLocal() as session:
+            try:
+                await session.execute(
+                    text(
+                        "ALTER TABLE tenant_control_configs ADD COLUMN IF NOT EXISTS "
+                        "default_public_role VARCHAR(64) NOT NULL DEFAULT 'customer'"
+                    )
+                )
+                await session.commit()
+            except Exception:
+                await session.rollback()
             sa = await ensure_superadmin(session)
             await ensure_demo_agent(session, sa)
             await ensure_5_industry_tenants(session)

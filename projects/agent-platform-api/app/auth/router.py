@@ -65,7 +65,7 @@ async def register_tenant(
     db.add_all([user, tenant])
     await db.flush()
 
-    from app.database.models import PlatformDefaultConfig, TenantControlConfig, TenantUsageQuota
+    from app.database.models import PlatformDefaultConfig, TenantControlConfig, TenantRole, TenantUsageQuota
 
     default_cfg = (
         await db.execute(select(PlatformDefaultConfig).where(PlatformDefaultConfig.key == "default"))
@@ -103,7 +103,21 @@ async def register_tenant(
         target_id=str(tenant.id),
         details_json={"tenant_slug": tenant.slug, "owner_email": email, "plan": default_plan},
     )
-    db.add_all([membership, quota_row, ctrl_row, audit])
+    default_role_customer = TenantRole(
+        tenant_id=tenant.id,
+        role_key="customer",
+        display_name="Customer (Default Public)",
+        industry="general",
+        description="Default user type for public registration & general inquiries",
+    )
+    default_role_partner = TenantRole(
+        tenant_id=tenant.id,
+        role_key="partner",
+        display_name="Partner / Vendor",
+        industry="general",
+        description="External business partner or vendor",
+    )
+    db.add_all([membership, quota_row, ctrl_row, default_role_customer, default_role_partner, audit])
     await db.commit()
 
     code = email_verify_otp_store.issue(f"verify:{email}")
