@@ -58,7 +58,18 @@ export default function ReportsPanel({
   hasTenantContext: boolean;
   tenants: TenantOption[];
 }) {
-  const [activeTab, setActiveTab] = useState<ReportTab>('requests');
+  const [activeTab, setActiveTab] = useState<ReportTab>(() => {
+    const t = new URLSearchParams(window.location.search).get('tab');
+    return t === 'logins' || t === 'audit' ? t : 'requests';
+  });
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('tab') !== activeTab) {
+      url.searchParams.set('tab', activeTab);
+      window.history.replaceState(null, '', url.toString());
+    }
+  }, [activeTab]);
   const [search, setSearch] = useState('');
   const [tenantFilter, setTenantFilter] = useState('');
   const [methodFilter, setMethodFilter] = useState('');

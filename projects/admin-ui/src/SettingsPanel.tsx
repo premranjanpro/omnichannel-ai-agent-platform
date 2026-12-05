@@ -1,4 +1,4 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 
 const COLOR_SWATCHES = ['#4f46e5', '#0ea5e9', '#10b981', '#f59e0b', '#db2777', '#0f172a'];
 
@@ -65,7 +65,18 @@ export default function SettingsPanel({
   onOpenPassword: () => void;
   onNavigate: (tab: 'models' | 'team' | 'plugins' | 'reports') => void;
 }) {
-  const [subTab, setSubTab] = useState<'branding' | 'workspace' | 'campaigns'>('branding');
+  const [subTab, setSubTab] = useState<'branding' | 'workspace' | 'campaigns'>(() => {
+    const t = new URLSearchParams(window.location.search).get('tab');
+    return t === 'workspace' || t === 'campaigns' ? t : 'branding';
+  });
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('tab') !== subTab) {
+      url.searchParams.set('tab', subTab);
+      window.history.replaceState(null, '', url.toString());
+    }
+  }, [subTab]);
   const [copied, setCopied] = useState(false);
 
   const widgetSnippet = `<script src="http://localhost:5174/widget.js" data-agent="${defaultPublicSlug || 'demo-agent'}" data-color="${brandColor}"></script>`;

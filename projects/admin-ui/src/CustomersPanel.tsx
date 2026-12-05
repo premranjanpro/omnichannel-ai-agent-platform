@@ -55,7 +55,18 @@ export default function CustomersPanel({
   onRefresh: () => Promise<void>;
 }) {
   const [notice, setNotice] = useState('');
-  const [viewMode, setViewMode] = useState<'customers' | 'leads'>('customers');
+  const [viewMode, setViewMode] = useState<'customers' | 'leads'>(() => {
+    const t = new URLSearchParams(window.location.search).get('tab');
+    return t === 'leads' ? 'leads' : 'customers';
+  });
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('tab') !== viewMode) {
+      url.searchParams.set('tab', viewMode);
+      window.history.replaceState(null, '', url.toString());
+    }
+  }, [viewMode]);
   const [leads, setLeads] = useState<LeadItem[]>([]);
   const [showAdd, setShowAdd] = useState(false);
   const [editTarget, setEditTarget] = useState<CustomerProfileItem | null>(null);

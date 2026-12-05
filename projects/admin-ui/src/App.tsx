@@ -4,6 +4,7 @@ import ApiEventsModal from './ApiEventsModal';
 import { apiRequest } from './api';
 import CustomersPanel, { CustomerProfileItem } from './CustomersPanel';
 import DashboardPanel from './DashboardPanel';
+import EvalsPanel from './EvalsPanel';
 import FlowBuilder from './FlowBuilder';
 import LiveInbox from './LiveInbox';
 import Modal from './Modal';
@@ -187,10 +188,40 @@ type TabKey =
   | 'reports'
   | 'superadmin';
 
+const VALID_TABS: TabKey[] = [
+  'dashboard', 'agents', 'models', 'flows', 'rag', 'plugins', 'wa', 'templates',
+  'voice', 'roles', 'contacts', 'customers', 'inbox', 'approvals', 'evals',
+  'campaigns', 'payments', 'team', 'reports', 'superadmin',
+];
+
+function getInitialTabFromUrl(): TabKey {
+  const p = new URLSearchParams(window.location.search).get('page') as TabKey | null;
+  return p && VALID_TABS.includes(p) ? p : 'agents';
+}
+
 export default function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('agentos_token'));
   const [me, setMe] = useState<MeInfo | null>(null);
-  const [tab, setTab] = useState<TabKey>('agents');
+  const [tab, setTab] = useState<TabKey>(getInitialTabFromUrl);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('page') !== tab) {
+      url.searchParams.set('page', tab);
+      if (!['reports', 'campaigns', 'customers'].includes(tab)) {
+        url.searchParams.delete('tab');
+      }
+      window.history.replaceState(null, '', url.toString());
+    }
+  }, [tab]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setTab(getInitialTabFromUrl());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [authMode, setAuthMode] = useState<'login' | 'signup' | 'forgot' | 'reset'>('login');
   const [email, setEmail] = useState('premranjan.pro@gmail.com');
   const [password, setPassword] = useState('');
@@ -313,7 +344,8 @@ export default function App() {
     apiRequest<MeInfo>('/api/v1/auth/me', {}, token)
       .then((info) => {
         setMe(info);
-        if (info.is_superadmin && !info.active_tenant_id) {
+        const urlPage = new URLSearchParams(window.location.search).get('page');
+        if (info.is_superadmin && !info.active_tenant_id && !urlPage) {
           setTab('superadmin');
         } else if (
           !info.is_superadmin &&
@@ -1785,21 +1817,17 @@ export default function App() {
       )}
 
       {tab === 'evals' && (
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>Prompt Shadow Replay &amp; Evals</h3>
-          <form onSubmit={runShadowReplay} style={{ display: 'grid', gap: 10 }}>
-            <label style={{ fontSize: 13, fontWeight: 600 }}>Candidate System Prompt to Replay Against Recent Queries</label>
-            <textarea rows={3} value={evalPrompt} onChange={(e) => setEvalPrompt(e.target.value)} />
-            <button type="submit" className="btn btn-primary" style={{ width: 'fit-content' }}>
-              Run Shadow Replay (Last 5 Chats)
-            </button>
-          </form>
-          {shadowResults && (
-            <pre style={{ background: '#0f172a', color: '#e2e8f0', padding: 12, borderRadius: 8, marginTop: 14, overflowX: 'auto' }}>
-              {shadowResults}
-            </pre>
-          )}
-        </div>
+        <EvalsPanel
+          token={token}
+          agents={agents}
+          selectedAgentId={selectedAgentId}
+          setSelectedAgentId={setSelectedAgentId}
+          evalPrompt={evalPrompt}
+          setEvalPrompt={setEvalPrompt}
+          shadowResults={shadowResults}
+          onRunReplay={runShadowReplay}
+          onNotice={setNotice}
+        />
       )}
 
       {tab === 'campaigns' && (
