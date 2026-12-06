@@ -154,6 +154,15 @@
             </tbody>
           </table>
         </div>
+        <h3>How the Agent Works Internally (Runtime Execution Flow)</h3>
+        <ol>
+          <li><strong>Channel Ingress &amp; Guards</strong>: Every Web Chat, WhatsApp, Voice, or Playground message enters <code>run_agent_turn</code> (<code>app/orchestration/runtime.py</code>), which checks tenant token quotas, pauses if <code>status == "human_assigned"</code>, and runs prompt-injection guardrails.</li>
+          <li><strong>Customer Memory &amp; Visual Flow</strong>: Loads <code>CustomerProfile</code> + <code>audience_role</code> and advances any active Visual Flow (<code>advance_conversation_flow</code>).</li>
+          <li><strong>Role-Scoped RAG Search</strong>: Queries only the agent's attached <code>AgentKnowledgeBase</code>s matching <code>audience_role</code> (<code>run_rag_pipeline</code>) and attaches inline citations. Works 100% even with zero external APIs.</li>
+          <li><strong>Capability Isolation &amp; Smart Tool Selection</strong>: <code>collect_agent_tools</code> filters tools by <code>allowed_tool_names</code>, and <code>discover_relevant_tools</code> ranks tools using <code>capability_group</code> + English/Hinglish intent keywords (<code>search</code>, <code>booking</code>, <code>lookup</code>, <code>cancellation</code>, <code>payment</code>).</li>
+          <li><strong>Dual-Model Routing &amp; Multi-Step Tool Loop</strong>: Routes short queries to <code>fast_model_id</code> and complex/tool queries to <code>deep_model_id</code>. Checks missing required fields first (<code>clarification_needed</code>), enforces confirmation gates, executes API/MCP/Lead/Payment tools with SSRF &amp; Idempotency protection, and prompts post-action lookup verification.</li>
+          <li><strong>Error Handling, Cost Ledger &amp; Live Inbox</strong>: Global LLM failures return <code>GLOBAL_LLM_FALLBACK_ERROR_MESSAGE</code>; Tenant BYOK failures surface the actual provider error. Tokens/costs are logged and broadcast via WebSocket to <strong>Live Inbox</strong>.</li>
+        </ol>
       </section>
 
       <section class="card" id="sec-swagger-mcp">

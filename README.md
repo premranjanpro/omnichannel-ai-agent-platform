@@ -87,6 +87,44 @@ How a new business joins, sets up multiple specialized agents, captures & attrac
 
 ---
 
+## How the Agent Works Internally (Message → Brain → Tools/RAG → Reply)
+
+Every message from **Web Chat (`:5174`)**, **WhatsApp**, **Voice**, or **Agent Playground** goes through the unified runtime in `app/orchestration/runtime.py` (`run_agent_turn`):
+
+```
+Customer Message (Web / WhatsApp / Voice / Playground)
+   │
+   ▼
+1. Quota, Human-Handoff & Prompt-Injection Guard
+   │  (If status == "human_assigned", AI pauses for human operator)
+   ▼
+2. Customer Memory + Role Resolution (`customer`, `driver`, `associate`, etc.)
+   │
+   ▼
+3. Visual Flow (`advance_conversation_flow`) + Role-Scoped RAG (`run_rag_pipeline`)
+   │  (Rewrites follow-up queries, searches AgentKnowledgeBase with citations)
+   ▼
+4. Capability Filtering (`allowed_tool_names`) + Intent-Aware Tool Discovery
+   │  (Matches English/Hinglish intent + `capability_group`: search/booking/lookup/cancel/payment)
+   ▼
+5. Fast vs Deep Model Routing (Groq / Gemini / OpenRouter / OpenAI / Ollama)
+   │
+   ▼
+6. Multi-Step Tool Loop (up to 5 steps):
+   ├── Missing required input? ──► Ask customer clarification (`clarification_needed`)
+   ├── Sensitive action?        ──► Ask customer confirmation (`awaiting_confirmation`)
+   ├── Execute API / MCP / Lead / Payment tool (`execute_unified_tool`)
+   └── Booking/Cancel succeeded? ──► `verification_hint` prompts Lookup verification
+   │
+   ▼
+7. Save Message (with `citations` & `actions_performed`), Cost Ledger & WebSocket Live Inbox
+```
+
+- **Global vs Tenant BYOK Error Handling:** If a Superadmin Global LLM fails, the customer sees `GLOBAL_LLM_FALLBACK_ERROR_MESSAGE`; if a Tenant's own BYOK key fails, the actual LLM provider error is surfaced so the tenant can fix their key/quota.
+- **No-API RAG-Only Mode:** If a tenant connects zero Business APIs and only attaches Knowledge Bases, the agent still answers FAQs/policies with citations, uses `faq_cache` for repeated queries, and captures leads via `capture_and_analyze_lead`.
+
+---
+
 ## Platform Tour & Screenshots
 
 ### 1. Multi-Tenant Auth, RBAC & Superadmin Console
