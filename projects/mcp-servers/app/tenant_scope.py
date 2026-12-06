@@ -1,5 +1,7 @@
-"""Shared multi-tenant DB & validation helpers for the MCP Server."""
+"""Shared multi-tenant DB, RLS & caller-auth helpers for the MCP Server."""
 
+import hmac
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -13,7 +15,7 @@ if str(API_ROOT) not in sys.path:
     sys.path.insert(0, str(API_ROOT))
 
 from app.database.models import Tenant  # noqa: E402
-from app.database.session import AsyncSessionLocal  # noqa: E402
+from app.database.session import AsyncSessionLocal, set_tenant_rls_context  # noqa: E402
 
 _session_factory: Any = None
 
@@ -29,8 +31,24 @@ def get_session() -> AsyncSession:
     return factory()
 
 
-async def require_active_tenant(db: AsyncSession, tenant_id_str: str) -> Tenant:
-    """Validate UUID format and ensure tenant exists and is active."""
+def verify_mcp_caller_secret(auth_token: str | None = None) -> None:
+    """Enforce MCP_SHARED_SECRET when configured so unauthenticated callers cannot spoof tenant_id."""
+    expected = (os.getenv("MCP_SHARED_SECRET") or "").strip()
+    if not expected:
+        return
+    provided = (auth_token or "").strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise PermissionError("Unauthorized MCP caller: invalid or missing auth_token")
+
+
+async def require_active_tenant(
+    db: AsyncSession,
+    tenant_id_str: str,
+    *,
+    auth_token: str | None = None,
+) -> Tenant:
+    """Verify caller auth, validate UUID format, ensure tenant is active, and bind strict PostgreSQL RLS."""
+    verify_mcp_caller_secret(auth_token)
     try:
         tid = UUID(tenant_id_str.strip())
     except ValueError as exc:
@@ -42,4 +60,5 @@ async def require_active_tenant(db: AsyncSession, tenant_id_str: str) -> Tenant:
         raise PermissionError(f"Tenant {tid} not found")
     if tenant.status != "active":
         raise PermissionError(f"Tenant {tenant.slug} is not active (status={tenant.status})")
+    await set_tenant_rls_context(db, tenant_id=tenant.id)
     return tenant

@@ -11,7 +11,7 @@ from app.database.models import (
     WhatsAppChannel,
     WhatsAppTemplate,
 )
-from app.database.session import AsyncSessionLocal
+from app.database.session import AsyncSessionLocal, set_tenant_rls_context
 
 
 async def process_whatsapp_campaign(ctx: dict, campaign_id_str: str) -> dict[str, int | str]:
@@ -20,9 +20,11 @@ async def process_whatsapp_campaign(ctx: dict, campaign_id_str: str) -> dict[str
     sender_fn = ctx.get("send_whatsapp_template_fn") or send_whatsapp_template
 
     async with session_factory() as db:
+        await set_tenant_rls_context(db, tenant_id=None, is_superadmin=True)
         campaign = await db.get(BroadcastCampaign, UUID(campaign_id_str))
         if campaign is None:
             raise ValueError(f"BroadcastCampaign {campaign_id_str} not found")
+        await set_tenant_rls_context(db, tenant_id=campaign.tenant_id)
 
         tpl = await db.get(WhatsAppTemplate, campaign.template_id) if campaign.template_id else None
         channel = await db.get(WhatsAppChannel, tpl.channel_id) if tpl else None
@@ -35,10 +37,12 @@ async def process_whatsapp_campaign(ctx: dict, campaign_id_str: str) -> dict[str
         access_token = decrypt_secret_dict(vault.encrypted_blob)["access_token"]
         sent = 0
         failed = 0
+        errors: list[str] = []
         for rec in campaign.recipients_json or []:
             phone = str(rec.get("phone") or "").strip()
             if not phone:
                 failed += 1
+                errors.append("missing_phone")
                 continue
             try:
                 await sender_fn(
@@ -50,20 +54,27 @@ async def process_whatsapp_campaign(ctx: dict, campaign_id_str: str) -> dict[str
                     components=rec.get("components") or tpl.components_json or None,
                 )
                 sent += 1
-            except Exception:
+            except Exception as exc:
                 failed += 1
+                if len(errors) < 10:
+                    errors.append(f"{phone}: {str(exc)[:120]}")
 
         campaign.sent_count = sent
         campaign.failed_count = failed
-        campaign.status = "completed"
+        if sent == 0 and failed > 0:
+            campaign.status = "failed"
+        elif failed > 0:
+            campaign.status = "partial"
+        else:
+            campaign.status = "completed"
         db.add(
             AuditLog(
                 tenant_id=campaign.tenant_id,
                 action="worker.whatsapp_campaign_completed",
                 target_type="broadcast_campaign",
                 target_id=str(campaign.id),
-                details_json={"sent": sent, "failed": failed},
+                details_json={"status": campaign.status, "sent": sent, "failed": failed, "sample_errors": errors},
             )
         )
         await db.commit()
-        return {"campaign_id": str(campaign.id), "status": "completed", "sent": sent, "failed": failed}
+        return {"campaign_id": str(campaign.id), "status": campaign.status, "sent": sent, "failed": failed}

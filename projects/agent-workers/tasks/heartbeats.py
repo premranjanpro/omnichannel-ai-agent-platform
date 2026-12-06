@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 
 from app.database.models import Agent, AgentRoutine, AgentScheduleConfig
-from app.database.session import AsyncSessionLocal
+from app.database.session import AsyncSessionLocal, set_tenant_rls_context
 from app.heartbeats.service import wake_agent
 from app.incidents.service import report_incident
 
@@ -14,6 +14,7 @@ async def run_scheduled_heartbeats(_ctx: dict) -> dict[str, int]:
     woken = 0
     errors = 0
     async with AsyncSessionLocal() as db:
+        await set_tenant_rls_context(db, tenant_id=None, is_superadmin=True)
         cfgs = (
             await db.execute(
                 select(AgentScheduleConfig).where(AgentScheduleConfig.heartbeat_interval_minutes > 0)

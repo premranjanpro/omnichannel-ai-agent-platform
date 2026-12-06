@@ -5,6 +5,7 @@ inspection, Agent listing, API Tool execution, CSV/PDF report generation, and
 Quota telemetry over MCP Streamable HTTP.
 """
 
+import os
 from typing import Any
 from uuid import UUID
 
@@ -20,13 +21,14 @@ from app.core.storage import storage_backend  # noqa: E402
 from app.database.models import (  # noqa: E402
     Agent,
     ApiTool,
+    AuditLog,
     GeneratedFile,
     KnowledgeBase,
     TenantUsageQuota,
     ToolExecution,
 )
 from app.files.router import _render_minimal_pdf, _sign_download_token  # noqa: E402
-from app.rag.retriever import hybrid_search  # noqa: E402
+from app.rag.pipeline import RagPipelineConfig, run_rag_pipeline, sanitize_retrieved_content  # noqa: E402
 
 mcp_server = MCPServer("AgentOSMultiTenantMCP")
 
@@ -87,10 +89,11 @@ async def rag_search_knowledge_base(
     query: str,
     audience_role: str = "all",
     top_k: int = 4,
+    auth_token: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Run role-scoped hybrid RAG search (BM25 + pgvector HNSW + RRF) with citations."""
+    """Run role-scoped RAG pipeline (calibrated confidence gate + injection sanitization + citations)."""
     async with get_session() as db:
-        tenant = await require_active_tenant(db, tenant_id)
+        tenant = await require_active_tenant(db, tenant_id, auth_token=auth_token)
         kb_uuid = UUID(knowledge_base_id.strip())
         kb_res = await db.execute(
             select(KnowledgeBase).where(
@@ -103,13 +106,15 @@ async def rag_search_knowledge_base(
         if kb.audience_role not in {"all", audience_role}:
             raise PermissionError(f"Role '{audience_role}' cannot access '{kb.audience_role}' knowledge base")
 
-        hits = await hybrid_search(
+        pipe = await run_rag_pipeline(
             db,
             tenant_id=tenant.id,
             knowledge_base_ids=[kb_uuid],
             query=query,
-            top_k=max(1, min(top_k, 12)),
+            config=RagPipelineConfig(top_k=max(1, min(top_k, 12))),
         )
+        if pipe.low_confidence:
+            return []
         return [
             {
                 "filename": h.filename,
@@ -118,9 +123,10 @@ async def rag_search_knowledge_base(
                 "hybrid_score": h.hybrid_score,
                 "lexical_score": h.lexical_score,
                 "semantic_score": h.semantic_score,
-                "content": h.content,
+                "confidence": pipe.confidence,
+                "content": sanitize_retrieved_content(h.content),
             }
-            for h in hits
+            for h in pipe.hits
         ]
 
 
@@ -147,6 +153,16 @@ async def capture_lead_tool(
             status="new",
         )
         db.add(lead)
+        await db.flush()
+        db.add(
+            AuditLog(
+                tenant_id=tenant.id,
+                action="mcp.lead_captured",
+                target_type="lead_record",
+                target_id=str(lead.id),
+                details_json={"ai_score": lead.ai_score},
+            )
+        )
         await db.commit()
         await db.refresh(lead)
         return {"id": str(lead.id), "status": "captured", "ai_score": lead.ai_score}
@@ -283,5 +299,44 @@ async def get_tenant_quota_status(tenant_id: str) -> dict[str, Any]:
         }
 
 
+@mcp_server.resource("tenant://{tenant_id}/overview")
+async def get_tenant_overview_resource(tenant_id: str) -> str:
+    """MCP Resource primitive returning a concise JSON overview of the tenant's active agents & KBs."""
+    import json
+
+    async with get_session() as db:
+        tenant = await require_active_tenant(db, tenant_id)
+        agents = (
+            await db.execute(select(Agent.name, Agent.slug).where(Agent.tenant_id == tenant.id, Agent.status == "active"))
+        ).all()
+        kbs = (
+            await db.execute(select(KnowledgeBase.name, KnowledgeBase.audience_role).where(KnowledgeBase.tenant_id == tenant.id))
+        ).all()
+        return json.dumps(
+            {
+                "tenant_slug": tenant.slug,
+                "industry": tenant.industry,
+                "agents": [{"name": a[0], "slug": a[1]} for a in agents],
+                "knowledge_bases": [{"name": k[0], "audience_role": k[1]} for k in kbs],
+            }
+        )
+
+
+@mcp_server.prompt()
+def customer_support_prompt(industry: str = "general", language: str = "en") -> str:
+    """MCP Prompt primitive for grounded multi-tenant customer support."""
+    return (
+        f"You are a verified {industry} assistant (language={language}). "
+        "Always check RAG knowledge bases before quoting prices or policies, "
+        "ask for missing required booking parameters, and never fabricate facts."
+    )
+
+
 if __name__ == "__main__":
-    mcp_server.run(transport="streamable-http")
+    import uvicorn
+
+    uvicorn.run(
+        mcp_server.streamable_http_app(),
+        host=os.getenv("MCP_SERVER_HOST", "0.0.0.0"),
+        port=int(os.getenv("MCP_SERVER_PORT", "8002")),
+    )
