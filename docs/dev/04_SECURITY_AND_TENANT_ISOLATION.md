@@ -35,3 +35,18 @@
 | `secret_vault_entries` | Nullable | `NULL` reserved for platform-wide LLM/SMTP defaults; tenant-scoped vault entries require `tenant_id = app.current_tenant_id` |
 | `ai_model_configs` | Nullable | `NULL` represents platform Fast/Deep baseline models shared across tenants; tenant-custom models are strictly tenant-scoped |
 | `audit_logs` & `api_request_logs` | Nullable | Platform-level auth/superadmin actions have `tenant_id = NULL`; tenant audit queries enforce strict `tenant_id` match |
+
+---
+
+## Complete Tenant-Owned Table Inventory (RLS Enforced via `0022` + `0024`)
+
+| Category | Tables | `tenant_id` Policy |
+| :--- | :--- | :--- |
+| **Tenancy & RBAC** | `tenant_memberships`, `tenant_usage_quotas`, `tenant_control_configs`, `tenant_roles`, `login_logs` | `FORCE ROW LEVEL SECURITY` (`0022` / `0024`) |
+| **Agents & Orchestration** | `agents`, `agent_schedule_configs`, `agent_routines`, `agent_delegation_rules`, `agent_execution_runs`, `agent_execution_steps`, `agent_run_logs`, `flows`, `flow_runs`, `approval_requests` | `FORCE ROW LEVEL SECURITY` (`0022` / `0024`) |
+| **RAG & Knowledge** | `knowledge_bases`, `agent_knowledge_bases`, `documents`, `document_chunks`, `ingestion_jobs` | `FORCE ROW LEVEL SECURITY` (`0022` / `0024`) |
+| **Conversations & CRM** | `conversations`, `messages`, `customer_profiles`, `customer_memories`, `lead_records`, `contacts`, `email_drafts`, `generated_files`, `broadcast_campaigns`, `eval_suites` | `FORCE ROW LEVEL SECURITY` (`0022` / `0024`) |
+| **Tools & MCP** | `api_connections`, `api_tools`, `agent_tools`, `tool_executions`, `tool_idempotency_records`, `mcp_connections`, `mcp_execution_logs`, `tenant_plugins` | `FORCE ROW LEVEL SECURITY` (`0022` / `0024`) |
+| **Channels & Outbox** | `whatsapp_channels`, `whatsapp_sessions`, `whatsapp_templates`, `voice_channels`, `voice_calls`, `channel_outbox` | `FORCE ROW LEVEL SECURITY` (`0022` / `0024`) |
+| **Billing & Ops** | `cost_ledger_entries`, `payment_gateway_configs`, `wallet_accounts`, `wallet_ledger`, `payment_links`, `payment_transactions`, `platform_incidents` | `FORCE ROW LEVEL SECURITY` (`0022` / `0024`) |
+| **Global Platform Tables** | `tenants`, `users`, `platform_default_configs` | Intentionally global (no `tenant_id`; guarded by `require_superadmin` / `require_tenant`) |

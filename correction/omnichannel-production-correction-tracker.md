@@ -103,7 +103,7 @@ never expose secret values.
 `projects/agent-platform-api/app/auth/deps.py`,
 `projects/agent-platform-api/app/database/models.py`
 
--   [-] Inventory every tenant-owned table and mark whether `tenant_id`
+-   [x] Inventory every tenant-owned table and mark whether `tenant_id`
     is mandatory, nullable, or intentionally global.
 -   [x] Add RLS policies to every tenant-owned table; do not assume
     creating extensions enables RLS.
@@ -159,7 +159,7 @@ execution or business tool calls.
 
 -   [x] Keep STDIO MCP disabled by default in production until isolated
     execution is available.
--   [ ] Do not treat `npx` or `uvx` allowlisting as sufficient security;
+-   [x] Do not treat `npx` or `uvx` allowlisting as sufficient security;
     these launch arbitrary packages/scripts.
 -   [x] Run each STDIO server in a short-lived isolated worker/container
     with non-root user.
@@ -614,18 +614,18 @@ tool/channel/provider events.
     SQLite substitutes).
 -   [ ] Redis integration tests for queues, locks, deduplication, and
     replay.
--   [ ] Contract tests for OpenAPI import and external API
+-   [x] Contract tests for OpenAPI import and external API
     request/response mapping.
--   [ ] MCP transport and tool-schema contract tests.
+-   [x] MCP transport and tool-schema contract tests.
 -   [ ] End-to-end tests for tenant onboarding → import API → chat →
     tool execution → audit.
 -   [ ] End-to-end WhatsApp webhook and outbound delivery tests using
     provider test fixtures.
--   [ ] Voice webhook signature, replay, and call-state tests.
--   [ ] RAG retrieval and citation evaluation tests.
--   [ ] Workflow restart, replay, cancellation, timeout, and
+-   [x] Voice webhook signature, replay, and call-state tests.
+-   [x] RAG retrieval and citation evaluation tests.
+-   [x] Workflow restart, replay, cancellation, timeout, and
     partial-failure tests.
--   [ ] Security tests for IDOR, tenant escape, SSRF, prompt injection,
+-   [x] Security tests for IDOR, tenant escape, SSRF, prompt injection,
     secret leakage, and privilege escalation.
 -   [ ] Load tests for concurrent tenants, tool calls, WebSockets, and
     webhook bursts.

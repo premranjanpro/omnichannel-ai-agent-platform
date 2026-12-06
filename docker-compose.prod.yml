@@ -79,7 +79,13 @@ services:
       PREVIOUS_ENCRYPTION_KEY: ${PREVIOUS_ENCRYPTION_KEY:-}
       SUPERADMIN_BOOTSTRAP_TOKEN: ${SUPERADMIN_BOOTSTRAP_TOKEN:?SUPERADMIN_BOOTSTRAP_TOKEN required}
       MCP_STDIO_SANDBOX_ENABLED: "false"
+      MCP_STDIO_STRICT_BINARY_ONLY: "true"
+      MCP_STDIO_REQUIRE_PINNED: "true"
       CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS required}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     networks:
       - edge
       - internal

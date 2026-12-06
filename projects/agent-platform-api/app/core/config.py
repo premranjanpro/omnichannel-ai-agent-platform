@@ -63,6 +63,7 @@ class Settings(BaseSettings):
 
     mcp_stdio_sandbox_enabled: bool = False
     mcp_stdio_require_pinned: bool = False
+    mcp_stdio_strict_binary_only: bool = False
     mcp_stdio_docker_image: str = "node:20-alpine"
 
     meta_app_id: str = ""

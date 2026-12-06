@@ -60,6 +60,8 @@ def validate_stdio_command(command_str: str) -> tuple[str, list[str]]:
 
         settings = get_settings()
         is_prod = (settings.app_env or "development").strip().lower() == "production"
+        if is_prod and getattr(settings, "mcp_stdio_strict_binary_only", False):
+            raise ValueError(f"STDIO runner '{binary}' is disabled under strict binary-only policy")
         pkg_args = [a for a in parts[1:] if not a.startswith("-")]
         if not pkg_args:
             raise ValueError(f"{binary} STDIO command must specify an explicit package")
