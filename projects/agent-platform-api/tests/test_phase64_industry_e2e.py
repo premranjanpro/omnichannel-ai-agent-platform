@@ -81,7 +81,7 @@ async def test_three_industry_business_api_flows_and_failures():
 
 @pytest.mark.asyncio
 async def test_platform_template_provisioning_for_all_three_industries(client: AsyncClient):
-    for tpl_key in ("cab", "hospital", "ecommerce"):
+    for tpl_key in ("cab", "hospital", "ecommerce", "salon"):
         reg = await client.post(
             "/api/v1/auth/register-tenant",
             json={

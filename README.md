@@ -138,7 +138,7 @@ How a new business joins, sets up multiple specialized agents, captures & attrac
 - **RBAC, Correlation IDs, Cost Ledger & GDPR**: Resource/action RBAC (`require_action`), `X-Correlation-ID` propagation into `AuditLog` and `CostLedgerEntry` (with `provider`, `channel`, `correlation_id`, and DB `idempotency_key`), audited superadmin cross-tenant reads, and audited GDPR export/delete (`GET /api/v1/tenants/me/export`, `DELETE /api/v1/tenants/me/data?confirm=DELETE`).
 - **Admin UI Operations & Production Compose**: `SettingsPanel.tsx` includes TOTP MFA setup/verify and an **Operations & Health** tab (`/health/ready`, WhatsApp delivery logs, onboarding checklist); `docker-compose.prod.yml` provides Caddy TLS, internal-only DB/Redis network, Redis AOF persistence, and CPU/memory limits.
 
-> **Production Readiness Status**: P0 security gates and core P1 hardening (config/bootstrap/MFA, vault rotation, strict RLS + `agentos_app`, fail-closed voice/WhatsApp webhooks, durable tool idempotency, STDIO pinning/sandbox, SSRF IP pinning, OpenAPI policy gate, RAG soft-delete, production compose & runbooks) are implemented and tested. Remaining items (CI/CD pipeline gates, live cloud load/chaos tests, and external observability collectors) are tracked in [omnichannel-production-correction-tracker.md](correction/omnichannel-production-correction-tracker.md).
+> **Production Readiness Status**: P0 security gates and core P1 hardening (config/bootstrap/MFA, vault rotation, strict RLS + `agentos_app`, fail-closed voice/WhatsApp webhooks, durable tool idempotency, STDIO pinning/sandbox, SSRF IP pinning, OpenAPI policy gate, RAG soft-delete, production compose & runbooks) are implemented and tested. See [docs/FUTURE_FEATURES.md](docs/FUTURE_FEATURES.md) for the remaining roadmap.
 
 ---
 
@@ -176,7 +176,7 @@ Latest verified test suite result: **`130 passed, 1 skipped`** (unit/API integra
 
 ## Documentation
 
-- **[Production Correction Tracker](correction/omnichannel-production-correction-tracker.md)** — Full P0/P1 production-readiness audit checklist and verified completion status.
+- **[Future Features & Known Issues](docs/FUTURE_FEATURES.md)** — Honest audit of current gaps and the upcoming enterprise roadmap.
 - **[Production Runbooks & Env Matrix](docs/PRODUCTION_RUNBOOKS.md)** — Dev/staging/prod environment variables, deployment/rollback, encryption key-rotation, and backup/DR runbooks.
 - **[Architecture Decision Records (ADRs)](docs/ARCHITECTURE_DECISIONS.md)** — Current-state Mermaid architecture diagram and ADRs (001–004).
 

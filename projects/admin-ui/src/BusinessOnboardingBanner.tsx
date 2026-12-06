@@ -83,10 +83,10 @@ export default function BusinessOnboardingBanner({
     }
   }
 
-  async function applyTemplate(key: 'cab' | 'hospital' | 'ecommerce') {
+  async function applyTemplate(key: 'cab' | 'hospital' | 'ecommerce' | 'salon' | 'hotel' | 'school') {
     setApplyingTpl(key);
     try {
-      await apiRequest('/api/v1/tenants/me/apply-template', { method: 'POST', body: JSON.stringify({ template_key: key }) }, token);
+      await apiRequest('/api/v1/tenants/me/apply-template', { method: 'POST', body: JSON.stringify({ template_key: key, switch_public_agent: true }) }, token);
       onNotice(`Applied ${key.toUpperCase()} starter template (Agent + Knowledge Base + Roles created)`);
       await loadProfile();
       await onApplied();
@@ -102,7 +102,7 @@ export default function BusinessOnboardingBanner({
 
   return (
     <>
-      {!profile.onboarding_completed && (
+      {!profile.onboarding_completed ? (
         <div
           style={{
             display: 'flex',
@@ -119,13 +119,19 @@ export default function BusinessOnboardingBanner({
           }}
         >
           <div>
-            <strong>Welcome to {profile.name}!</strong> Complete your business profile or apply a 1-click industry template (Cab, Hospital, E-commerce).
+            <strong>Welcome to {profile.name}!</strong> Complete your business profile or apply a 1-click industry template (Cab, Hospital, E-commerce, Salon, Hotel, School).
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" className="btn btn-primary" style={{ padding: '5px 12px', fontSize: 12 }} onClick={() => setModalOpen(true)}>
               Setup Business Wizard
             </button>
           </div>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
+          <button type="button" className="btn" style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => setModalOpen(true)}>
+            Business: <strong style={{ textTransform: 'capitalize', marginLeft: 4 }}>{profile.industry || 'general'}</strong> • Switch Industry / Template
+          </button>
         </div>
       )}
 
@@ -137,7 +143,7 @@ export default function BusinessOnboardingBanner({
               Instantly provisions a starter Public Agent, Knowledge Base policy document, and Customer Roles.
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {(['cab', 'hospital', 'ecommerce'] as const).map((tpl) => (
+              {(['cab', 'hospital', 'ecommerce', 'salon', 'hotel', 'school'] as const).map((tpl) => (
                 <button
                   key={tpl}
                   type="button"
@@ -146,7 +152,7 @@ export default function BusinessOnboardingBanner({
                   onClick={() => void applyTemplate(tpl)}
                   style={{ fontSize: 12, padding: '5px 10px' }}
                 >
-                  {applyingTpl === tpl ? 'Applying...' : `Apply ${tpl.charAt(0).toUpperCase() + tpl.slice(1)} Template`}
+                  {applyingTpl === tpl ? 'Applying...' : `Switch to ${tpl.charAt(0).toUpperCase() + tpl.slice(1)}`}
                 </button>
               ))}
             </div>
@@ -165,6 +171,8 @@ export default function BusinessOnboardingBanner({
                   <option value="cab">Cab / Mobility</option>
                   <option value="hospital">Hospital / Clinic</option>
                   <option value="ecommerce">E-Commerce</option>
+                  <option value="salon">Salon &amp; Spa</option>
+                  <option value="hotel">Hotel &amp; Hospitality</option>
                   <option value="travel">Travel</option>
                   <option value="school">School / EdTech</option>
                 </select>

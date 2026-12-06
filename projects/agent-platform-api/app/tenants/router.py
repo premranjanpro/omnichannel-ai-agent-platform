@@ -1024,7 +1024,8 @@ class UpdateTenantProfileRequest(BaseModel):
 
 
 class ApplyTemplateRequest(BaseModel):
-    template_key: str = Field(pattern=r"^(cab|hospital|ecommerce)$")
+    template_key: str = Field(pattern=r"^(cab|hospital|ecommerce|salon|hotel|school)$")
+    switch_public_agent: bool = True
 
 
 _INDUSTRY_TEMPLATES: dict[str, dict[str, Any]] = {
@@ -1083,6 +1084,63 @@ _INDUSTRY_TEMPLATES: dict[str, dict[str, Any]] = {
         "roles": [
             ("customer", "Shopper", "Tracks orders, requests cancellations & refunds"),
             ("associate", "Support Operator", "Handles escalations and refunds"),
+        ],
+    },
+    "salon": {
+        "industry": "salon",
+        "agent_name": "Salon & Spa Concierge AI",
+        "agent_slug": "salon-assistant",
+        "system_prompt": (
+            "You are a warm, stylish salon & spa concierge AI. Help clients explore hair/skin treatments, "
+            "check stylist availability, book appointments, and answer service pricing & cancellation questions."
+        ),
+        "kb_name": "Salon Services, Pricing & Booking Policy",
+        "kb_doc_title": "salon_policy.txt",
+        "kb_doc_text": (
+            "Salon Policy: Open 10:00 AM to 8:30 PM daily. HydraFacial is INR 2999, Hair Spa is INR 1499, "
+            "Haircut & Styling starts at INR 699. Free rescheduling up to 3 hours before appointment."
+        ),
+        "roles": [
+            ("customer", "Client", "Books salon services and checks pricing"),
+            ("stylist", "Stylist / Therapist", "Checks daily roster and client bookings"),
+        ],
+    },
+    "hotel": {
+        "industry": "hotel",
+        "agent_name": "Hotel Front-Desk AI",
+        "agent_slug": "hotel-assistant",
+        "system_prompt": (
+            "You are a courteous hotel concierge AI. Help guests check room rates, book stays, "
+            "request early check-in, and answer hotel policy questions."
+        ),
+        "kb_name": "Hotel Rooms & Check-in Policy",
+        "kb_doc_title": "hotel_policy.txt",
+        "kb_doc_text": (
+            "Hotel Policy: Deluxe Room is INR 4500/night, Suite is INR 8500/night. Check-in 2:00 PM, Check-out 11:00 AM. "
+            "Free cancellation up to 24 hours before check-in."
+        ),
+        "roles": [
+            ("customer", "Guest", "Books rooms and requests concierge services"),
+            ("staff", "Housekeeping / Desk", "Manages room readiness and guest requests"),
+        ],
+    },
+    "school": {
+        "industry": "school",
+        "agent_name": "School Admissions & Parent AI",
+        "agent_slug": "school-assistant",
+        "system_prompt": (
+            "You are a helpful school admissions & parent support AI. Answer fee structure, "
+            "admission process, and campus timing questions accurately."
+        ),
+        "kb_name": "School Prospectus & Fee Policy",
+        "kb_doc_title": "school_policy.txt",
+        "kb_doc_text": (
+            "School Policy: Nursery admission fee is INR 12000, monthly tuition INR 3500. "
+            "Class 1 admission fee is INR 15000, monthly tuition INR 4200. Campus hours 8:00 AM to 2:30 PM."
+        ),
+        "roles": [
+            ("customer", "Parent / Applicant", "Checks fees, admissions, and school timings"),
+            ("associate", "Admissions Counselor", "Follows up on admission inquiries"),
         ],
     },
 }
@@ -1170,7 +1228,15 @@ async def apply_industry_template(
         if existing_role is None:
             db.add(TenantRole(tenant_id=tid, role_key=role_key, display_name=display_name, description=desc))
 
-    # 2. Starter Agent
+    # 2. Starter Agent (optionally switch active public agent to the new industry)
+    if body.switch_public_agent:
+        existing_public = (
+            await db.execute(select(Agent).where(Agent.tenant_id == tid, Agent.is_public.is_(True)))
+        ).scalars().all()
+        for pub_ag in existing_public:
+            if pub_ag.slug != tpl["agent_slug"]:
+                pub_ag.is_public = False
+
     ag_slug = tpl["agent_slug"]
     agent = (
         await db.execute(select(Agent).where(Agent.tenant_id == tid, Agent.slug == ag_slug))
@@ -1196,6 +1262,8 @@ async def apply_industry_template(
                 persona_goal=f"Help {tpl['industry']} customers end-to-end.",
             )
         )
+    elif body.switch_public_agent:
+        agent.is_public = True
 
     # 3. Starter Knowledge Base + Policy Chunk
     kb = (

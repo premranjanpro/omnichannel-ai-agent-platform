@@ -110,7 +110,6 @@
       <h4>Engineering &amp; Design</h4>
       <a class="nav-link" href="#sec-devdocs">6. 10 Developer &amp; Design Docs</a>
       <a class="nav-link" href="#sec-issues">7. Production Audit &amp; Known Issues</a>
-      <a class="nav-link" href="./correction/omnichannel-production-correction-tracker.md">↳ Production Tracker (MD)</a>
       <a class="nav-link" href="#sec-future">8. Future Features Roadmap</a>
       <a class="nav-link" href="#sec-quickstart">9. Docker &amp; Testing</a>
     </aside>
@@ -225,7 +224,6 @@
         <h2>7. Production Audit &amp; Known Issues (Honest Status)</h2>
         <div class="callout">
           <strong>P0/P1 Hardening Implemented:</strong> Production startup secret validation, Vault <code>v1:</code> key rotation, Strict PostgreSQL RLS, fail-closed Voice webhook auth + terminal state machine, durable PostgreSQL Tool Idempotency + crash recovery, containerized STDIO MCP sandbox option + server quarantine, OpenAPI external <code>$ref</code> rejection, RAG prompt-injection sanitization, resource/action RBAC, <code>X-Correlation-ID</code> audit tracing, and hard token quotas.
-          See <a href="./correction/omnichannel-production-correction-tracker.md">omnichannel-production-correction-tracker.md</a> for the full checklist.
         </div>
         <ol>
           <li><strong>MCP STDIO Isolation</strong>: STDIO transport is disabled by default; per-request containerized STDIO sandboxing is still pending (use Streamable HTTP for production).</li>
