@@ -252,6 +252,7 @@ async def authorize_and_execute_capability(
     server_approved: bool = False,
     approval_request_id: UUID | None = None,
     idempotency_key: str | None = None,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Central authorization, rate-limit, approval, and audit boundary for ALL capability types."""
     from app.core.rate_limit import check_scoped_rate_limit
@@ -304,6 +305,25 @@ async def authorize_and_execute_capability(
                 "tool_name": binding.raw_tool_name,
                 "error": f"Capability '{binding.raw_tool_name}' requires server-verified approval",
             }
+
+    if dry_run:
+        schema = binding.spec.parameters_schema if getattr(binding, "spec", None) else None
+        if isinstance(schema, dict) and schema.get("properties"):
+            try:
+                import jsonschema
+                jsonschema.validate(instance=clean_args, schema=schema)
+            except ImportError:
+                pass
+            except Exception as exc:
+                return {"dry_run": True, "error": f"Schema validation failed: {exc}"}
+        return {
+            "dry_run": True,
+            "simulated": True,
+            "status": "simulated_ok",
+            "tool_name": binding.raw_tool_name,
+            "kind": binding.kind,
+            "validated_arguments": clean_args,
+        }
 
     if binding.kind == "workflow_action" and binding.flow_id:
         await record_audit_event(
@@ -434,6 +454,7 @@ async def execute_unified_tool(
     server_approved: bool = False,
     approval_request_id: UUID | None = None,
     idempotency_key: str | None = None,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Execute any capability through the central authorize_and_execute_capability boundary."""
     return await authorize_and_execute_capability(
@@ -447,4 +468,5 @@ async def execute_unified_tool(
         server_approved=server_approved,
         approval_request_id=approval_request_id,
         idempotency_key=idempotency_key,
+        dry_run=dry_run,
     )

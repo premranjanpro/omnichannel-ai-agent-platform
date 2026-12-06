@@ -123,28 +123,36 @@ def _resolve_ref(
         return _resolve_ref(spec, target, seen, depth + 1)
 
     if "allOf" in node and isinstance(node["allOf"], list):
+        _LOWER_BOUNDS = ("minLength", "minimum", "exclusiveMinimum", "minItems", "minProperties")
+        _UPPER_BOUNDS = ("maxLength", "maximum", "exclusiveMaximum", "maxItems", "maxProperties")
         _CONSTRAINT_KEYS = (
-            "minLength",
-            "maxLength",
-            "minimum",
-            "maximum",
-            "exclusiveMinimum",
-            "exclusiveMaximum",
+            *_LOWER_BOUNDS,
+            *_UPPER_BOUNDS,
             "multipleOf",
             "pattern",
             "enum",
             "format",
             "default",
-            "minItems",
-            "maxItems",
             "uniqueItems",
-            "minProperties",
-            "maxProperties",
             "additionalProperties",
             "nullable",
             "readOnly",
             "writeOnly",
         )
+
+        def _merge_constraint_dict(dst: dict[str, Any], src: dict[str, Any]) -> dict[str, Any]:
+            out = dict(dst)
+            for k, v in src.items():
+                if k in _LOWER_BOUNDS and k in out and isinstance(out[k], (int, float)) and isinstance(v, (int, float)):
+                    out[k] = max(out[k], v)
+                elif k in _UPPER_BOUNDS and k in out and isinstance(out[k], (int, float)) and isinstance(v, (int, float)):
+                    out[k] = min(out[k], v)
+                elif k == "enum" and k in out and isinstance(out[k], list) and isinstance(v, list):
+                    out[k] = [item for item in out[k] if item in v]
+                else:
+                    out[k] = v
+            return out
+
         merged_props: dict[str, Any] = {}
         merged_req: list[str] = []
         merged_desc = node.get("description", "")
@@ -161,7 +169,7 @@ def _resolve_ref(
                         and isinstance(merged_props[prop_name], dict)
                         and isinstance(prop_schema, dict)
                     ):
-                        merged_props[prop_name] = {**merged_props[prop_name], **prop_schema}
+                        merged_props[prop_name] = _merge_constraint_dict(merged_props[prop_name], prop_schema)
                     else:
                         merged_props[prop_name] = prop_schema
                 for r in resolved_sub.get("required") or []:
@@ -169,9 +177,8 @@ def _resolve_ref(
                         merged_req.append(r)
                 if not merged_desc and resolved_sub.get("description"):
                     merged_desc = resolved_sub["description"]
-                for k in _CONSTRAINT_KEYS:
-                    if k in resolved_sub:
-                        extra_meta[k] = resolved_sub[k]
+                sub_meta = {k: resolved_sub[k] for k in _CONSTRAINT_KEYS if k in resolved_sub}
+                extra_meta = _merge_constraint_dict(extra_meta, sub_meta)
         result: dict[str, Any] = {
             "type": merged_type or "object",
             "description": _normalize_description(str(merged_desc)),

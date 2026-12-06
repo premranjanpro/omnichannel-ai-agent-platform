@@ -109,6 +109,53 @@ _FIELD_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
+async def extract_entities_with_llm_fallback(
+    db: AsyncSession,
+    *,
+    agent: Agent | None,
+    user_request: str,
+    tool_schemas: dict[str, dict[str, Any]] | None = None,
+    initial_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Use the configured LLM for schema-aligned entity extraction (supporting Hinglish/relative dates), with regex fallback."""
+    base = extract_entities_from_text(user_request, initial_context)
+    if agent is None:
+        return base
+    try:
+        provider, model_id, _ = await resolve_llm_from_config(
+            db,
+            model_config_id=agent.model_config_id,
+            fallback_provider=agent.llm_provider,
+            fallback_model=agent.llm_model,
+        )
+        if provider.provider_name == "mock":
+            return base
+        all_fields: set[str] = set()
+        for sch in (tool_schemas or {}).values():
+            all_fields.update((sch.get("properties") or {}).keys())
+        if not all_fields:
+            return base
+        prompt = (
+            "Extract any matching fields from the user message (may be English, Hindi, or Hinglish) as a flat JSON object. "
+            f"Allowed keys: {sorted(all_fields)}. Omit unknown fields. Return ONLY JSON.\n"
+            f"Message: {user_request}"
+        )
+        res = await provider.generate_with_tools(
+            [ChatMessage(role="user", content=prompt)],
+            tools=[],
+            model=model_id,
+            temperature=0.0,
+        )
+        parsed = json.loads(res.content.strip())
+        if isinstance(parsed, dict):
+            for k, v in parsed.items():
+                if k in all_fields and v not in (None, ""):
+                    base[k] = v
+    except Exception as exc:
+        logger.debug("LLM entity extraction fallback to regex: %s", exc)
+    return base
+
+
 def _populate_step_arguments(
     schema: dict[str, Any] | None,
     entities: dict[str, Any],
@@ -582,7 +629,10 @@ async def _run_step_executor(
     binding = bindings.get(step.tool_name)
     if binding is None:
         return {"error": f"Tool '{step.tool_name}' not available for agent"}
-    is_server_approved = bool(not step.requires_confirmation or step.approval_status == "approved")
+    step_meta = next((p for p in (run.plan_json or []) if p.get("step_key") == step.step_key), {})
+    needs_confirm = bool(step_meta.get("requires_confirmation") or binding.requires_confirmation)
+    is_approved_in_ctx = bool((run.context_json or {}).get(f"{step.step_key}_approved"))
+    is_server_approved = bool((not needs_confirm) or is_approved_in_ctx)
     return await execute_unified_tool(
         db,
         tenant_id=run.tenant_id,
@@ -592,6 +642,7 @@ async def _run_step_executor(
         arguments=dict(resolved_args),
         server_approved=is_server_approved,
         idempotency_key=f"{run.id}:{step.step_key}",
+        dry_run=bool((run.context_json or {}).get("dry_run")),
     )
 
 
@@ -635,6 +686,13 @@ async def create_and_run_orchestration(
             .all()
         )
         if agent_obj is not None:
+            enriched_context = await extract_entities_with_llm_fallback(
+                db,
+                agent=agent_obj,
+                user_request=user_request,
+                tool_schemas=tool_schemas,
+                initial_context=initial_context,
+            )
             detected_intent, planned_steps = await build_structured_llm_plan(
                 db,
                 agent=agent_obj,
@@ -642,7 +700,7 @@ async def create_and_run_orchestration(
                 available_tool_names=[s.name for s in relevant_specs],
                 specialist_slugs=specialists,
                 tool_schemas=tool_schemas,
-                initial_context=initial_context,
+                initial_context=enriched_context,
                 missing_fields_out=missing_fields,
                 diagnostics=diagnostics,
             )
@@ -721,7 +779,12 @@ async def create_and_run_orchestration(
             for f in fields:
                 if f not in all_missing:
                     all_missing.append(f)
-        run.status = "WAITING_APPROVAL"
+        ctx_upd = dict(run.context_json or {})
+        ctx_upd["clarification_requested_at"] = int(time.time())
+        ctx_upd.setdefault("clarification_ttl_sec", 1800)
+        run.context_json = ctx_upd
+        flag_modified(run, "context_json")
+        run.status = "WAITING_INPUT"
         run.final_response = (
             f"Before I proceed with this workflow, could you please provide: {', '.join(all_missing)}?"
         )

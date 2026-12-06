@@ -107,6 +107,155 @@ class CanonicalResponse:
     flow_state: dict[str, Any] = field(default_factory=dict)
 
 
+async def _handle_dag_turn(
+    db: AsyncSession,
+    *,
+    msg: CanonicalMessage,
+    agent: Agent,
+    conversation_id: UUID,
+    tool_bindings: dict[str, Any],
+    customer_profile: Any,
+    history_user_texts: list[str],
+    is_dry_run: bool,
+    actions_performed: list[dict[str, Any]],
+) -> tuple[bool, str]:
+    """Modular DAG orchestration stage: handles paused WAITING_INPUT/WAITING_APPROVAL resume, TTL expiry, and compound routing."""
+    if msg.channel == "eval":
+        return False, ""
+    try:
+        from sqlalchemy.orm.attributes import flag_modified
+        from app.database.models import AgentExecutionRun, AgentExecutionStep
+        from app.orchestration.planner import (
+            _populate_step_arguments,
+            create_and_run_orchestration,
+            extract_entities_from_text,
+            resume_orchestration_run,
+        )
+
+        paused_run = (
+            await db.execute(
+                select(AgentExecutionRun)
+                .where(
+                    AgentExecutionRun.tenant_id == msg.tenant_id,
+                    AgentExecutionRun.conversation_id == conversation_id,
+                    AgentExecutionRun.status.in_(["WAITING_INPUT", "WAITING_APPROVAL"]),
+                )
+                .order_by(AgentExecutionRun.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        dag_run: AgentExecutionRun | None = None
+        if paused_run is not None:
+            p_ctx = dict(paused_run.context_json or {})
+            now_ts = int(time.time())
+            if paused_run.status == "WAITING_INPUT":
+                req_ts = p_ctx.get("clarification_requested_at")
+                ttl_sec = int(p_ctx.get("clarification_ttl_sec") or 1800)
+                if isinstance(req_ts, (int, float)) and (now_ts - int(req_ts)) > ttl_sec:
+                    paused_run.status = "CANCELLED"
+                    paused_run.final_response = "Clarification timed out."
+                    await db.commit()
+                    paused_run = None
+
+        if paused_run is not None:
+            low_text = (msg.text or "").strip().lower()
+            is_confirm = low_text in {"yes", "y", "confirm", "confirmed", "approve", "ok", "okay", "proceed", "haan", "ha"}
+            is_reject = low_text in {"no", "n", "cancel", "reject", "stop", "nahi", "na"}
+            p_ctx = dict(paused_run.context_json or {})
+            if is_reject:
+                dag_run = await resume_orchestration_run(db, run=paused_run, reject_waiting=True)
+            elif paused_run.status == "WAITING_INPUT" or p_ctx.get("needs_clarification"):
+                new_entities = extract_entities_from_text(msg.text, {})
+                missing_map: dict[str, list[str]] = p_ctx.get("missing_arguments") or {}
+                flat_missing = {f.lower() for fields in missing_map.values() for f in fields}
+                looks_relevant = bool(new_entities) or (len(flat_missing) == 1 and len(low_text.split()) <= 5 and "?" not in low_text)
+                if looks_relevant:
+                    if not new_entities and len(flat_missing) == 1:
+                        only_field = next(iter(flat_missing))
+                        new_entities[only_field] = (msg.text or "").strip()
+                    p_ctx.update(new_entities)
+                    p_steps = (
+                        await db.execute(
+                            select(AgentExecutionStep)
+                            .where(AgentExecutionStep.run_id == paused_run.id)
+                            .order_by(AgentExecutionStep.step_order)
+                        )
+                    ).scalars().all()
+                    still_missing: list[str] = []
+                    for st in p_steps:
+                        b = tool_bindings.get(st.tool_name or "")
+                        schema = b.spec.parameters_schema if (b and getattr(b, "spec", None) and isinstance(b.spec.parameters_schema, dict)) else {}
+                        pop_args, miss = _populate_step_arguments(schema, p_ctx)
+                        merged_in = dict(st.input_json or {})
+                        for k, v in pop_args.items():
+                            if k not in merged_in or merged_in[k] in (None, ""):
+                                merged_in[k] = v
+                        st.input_json = merged_in
+                        flag_modified(st, "input_json")
+                        for mf in miss:
+                            if mf not in merged_in and mf not in still_missing:
+                                still_missing.append(mf)
+                    if still_missing:
+                        paused_run.context_json = p_ctx
+                        flag_modified(paused_run, "context_json")
+                        paused_run.final_response = f"Thanks! I still need: {', '.join(still_missing)}."
+                        await db.commit()
+                        dag_run = paused_run
+                    else:
+                        p_ctx["needs_clarification"] = False
+                        p_ctx.pop("missing_arguments", None)
+                        paused_run.context_json = p_ctx
+                        flag_modified(paused_run, "context_json")
+                        await db.commit()
+                        dag_run = await resume_orchestration_run(db, run=paused_run, approve_waiting=True)
+            elif is_confirm:
+                dag_run = await resume_orchestration_run(db, run=paused_run, approve_waiting=True)
+
+        if dag_run is None and _is_compound_multi_step_request(msg.text, tool_bindings):
+            init_ctx: dict[str, Any] = {
+                "dry_run": is_dry_run,
+                "customer_name": getattr(customer_profile, "display_name", None) or getattr(customer_profile, "name", None) if customer_profile else None,
+                "customer_phone": getattr(customer_profile, "phone", None) if customer_profile else None,
+                "customer_email": getattr(customer_profile, "email", None) if customer_profile else None,
+                "recent_history": history_user_texts[-3:] if history_user_texts else [],
+            }
+            dag_run = await create_and_run_orchestration(
+                db,
+                tenant_id=msg.tenant_id,
+                agent_id=agent.id,
+                user_request=msg.text,
+                channel=msg.channel,
+                conversation_id=conversation_id,
+                intent="compound_multi_step",
+                initial_context=init_ctx,
+            )
+
+        if dag_run is not None:
+            step_rows = (
+                await db.execute(
+                    select(AgentExecutionStep)
+                    .where(AgentExecutionStep.run_id == dag_run.id)
+                    .order_by(AgentExecutionStep.step_order)
+                )
+            ).scalars().all()
+            if step_rows:
+                for sr in step_rows:
+                    actions_performed.append(
+                        {
+                            "tool_name": sr.tool_name or sr.step_key,
+                            "status": sr.status.lower(),
+                            "execution_run_id": str(dag_run.id),
+                        }
+                    )
+                reply = dag_run.final_response or f"Completed {len(step_rows)} workflow step(s) (Run {dag_run.status})."
+                return True, reply
+    except Exception as dag_exc:
+        logger.warning("Durable orchestration path failed; falling back to tool loop: %s", dag_exc)
+        actions_performed.append({"tool_name": "orchestration_fallback", "status": "error", "error": str(dag_exc)[:200]})
+    return False, ""
+
+
 class QuotaExceededError(ValueError):
     """Raised when a tenant exceeds its configured token quota."""
 
@@ -461,121 +610,20 @@ async def run_agent_turn(
     final_reply = ""
     final_model = resolved_model_id
     llm_error_occurred = False
-    dag_handled = False
-
-    if msg.channel != "eval":
-        try:
-            from sqlalchemy.orm.attributes import flag_modified
-            from app.database.models import AgentExecutionRun, AgentExecutionStep
-            from app.orchestration.planner import (
-                _populate_step_arguments,
-                create_and_run_orchestration,
-                extract_entities_from_text,
-                resume_orchestration_run,
-            )
-
-            paused_run = (
-                await db.execute(
-                    select(AgentExecutionRun)
-                    .where(
-                        AgentExecutionRun.tenant_id == msg.tenant_id,
-                        AgentExecutionRun.conversation_id == conversation.id,
-                        AgentExecutionRun.status == "WAITING_APPROVAL",
-                    )
-                    .order_by(AgentExecutionRun.created_at.desc())
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
-
-            dag_run: AgentExecutionRun | None = None
-            if paused_run is not None:
-                low_text = (msg.text or "").strip().lower()
-                is_confirm = low_text in {"yes", "y", "confirm", "confirmed", "approve", "ok", "okay", "proceed", "haan", "ha"}
-                is_reject = low_text in {"no", "n", "cancel", "reject", "stop", "nahi", "na"}
-                p_ctx = dict(paused_run.context_json or {})
-                if is_reject:
-                    dag_run = await resume_orchestration_run(db, run=paused_run, reject_waiting=True)
-                elif p_ctx.get("needs_clarification"):
-                    new_entities = extract_entities_from_text(msg.text, p_ctx)
-                    p_ctx.update(new_entities)
-                    p_steps = (
-                        await db.execute(
-                            select(AgentExecutionStep)
-                            .where(AgentExecutionStep.run_id == paused_run.id)
-                            .order_by(AgentExecutionStep.step_order)
-                        )
-                    ).scalars().all()
-                    still_missing: list[str] = []
-                    for st in p_steps:
-                        b = tool_bindings.get(st.tool_name or "")
-                        schema = b.spec.parameters_schema if (b and getattr(b, "spec", None) and isinstance(b.spec.parameters_schema, dict)) else {}
-                        pop_args, miss = _populate_step_arguments(schema, p_ctx)
-                        merged_in = dict(st.input_json or {})
-                        for k, v in pop_args.items():
-                            if k not in merged_in or merged_in[k] in (None, ""):
-                                merged_in[k] = v
-                        st.input_json = merged_in
-                        flag_modified(st, "input_json")
-                        for mf in miss:
-                            if mf not in merged_in and mf not in still_missing:
-                                still_missing.append(mf)
-                    if still_missing:
-                        paused_run.context_json = p_ctx
-                        flag_modified(paused_run, "context_json")
-                        paused_run.final_response = f"Thanks! I still need: {', '.join(still_missing)}."
-                        await db.commit()
-                        dag_run = paused_run
-                    else:
-                        p_ctx["needs_clarification"] = False
-                        p_ctx.pop("missing_arguments", None)
-                        paused_run.context_json = p_ctx
-                        flag_modified(paused_run, "context_json")
-                        await db.commit()
-                        dag_run = await resume_orchestration_run(db, run=paused_run, approve_waiting=True)
-                elif is_confirm:
-                    dag_run = await resume_orchestration_run(db, run=paused_run, approve_waiting=True)
-
-            if dag_run is None and _is_compound_multi_step_request(msg.text, tool_bindings):
-                init_ctx: dict[str, Any] = {
-                    "customer_name": getattr(customer_profile, "display_name", None) or getattr(customer_profile, "name", None) if customer_profile else None,
-                    "customer_phone": getattr(customer_profile, "phone", None) if customer_profile else None,
-                    "customer_email": getattr(customer_profile, "email", None) if customer_profile else None,
-                    "recent_history": history_user_texts[-3:] if history_user_texts else [],
-                }
-                dag_run = await create_and_run_orchestration(
-                    db,
-                    tenant_id=msg.tenant_id,
-                    agent_id=agent.id,
-                    user_request=msg.text,
-                    channel=msg.channel,
-                    conversation_id=conversation.id,
-                    intent="compound_multi_step",
-                    initial_context=init_ctx,
-                )
-
-            if dag_run is not None:
-                step_rows = (
-                    await db.execute(
-                        select(AgentExecutionStep)
-                        .where(AgentExecutionStep.run_id == dag_run.id)
-                        .order_by(AgentExecutionStep.step_order)
-                    )
-                ).scalars().all()
-                if step_rows:
-                    for sr in step_rows:
-                        actions_performed.append(
-                            {
-                                "tool_name": sr.tool_name or sr.step_key,
-                                "status": sr.status.lower(),
-                                "execution_run_id": str(dag_run.id),
-                            }
-                        )
-                    final_reply = dag_run.final_response or f"Completed {len(step_rows)} workflow step(s) (Run {dag_run.status})."
-                    dag_handled = True
-        except Exception as dag_exc:
-            logger.warning("Durable orchestration path failed; falling back to tool loop: %s", dag_exc)
-            actions_performed.append({"tool_name": "orchestration_fallback", "status": "error", "error": str(dag_exc)[:200]})
-            dag_handled = False
+    is_dry_run = (msg.channel == "playground") or bool((msg.metadata or {}).get("dry_run"))
+    dag_handled, dag_reply = await _handle_dag_turn(
+        db,
+        msg=msg,
+        agent=agent,
+        conversation_id=conversation.id,
+        tool_bindings=tool_bindings,
+        customer_profile=customer_profile,
+        history_user_texts=history_user_texts,
+        is_dry_run=is_dry_run,
+        actions_performed=actions_performed,
+    )
+    if dag_handled:
+        final_reply = dag_reply
 
     from app.incidents.service import report_incident, resolve_incident_by_key
 
@@ -705,6 +753,7 @@ async def run_agent_turn(
                                 binding=binding,
                                 arguments=args_dict,
                                 server_approved=bool((msg.metadata or {}).get("confirmed_action")),
+                                dry_run=is_dry_run,
                             )
                             if (
                                 binding.api_tool is not None

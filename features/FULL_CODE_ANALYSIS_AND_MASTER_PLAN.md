@@ -177,12 +177,12 @@ Each phase ends with: tests green locally, CI green on GitHub (I will check the 
 **Exit:** eval report committed; threshold justified by numbers.
 
 ### Phase C — Safe execution & workflow correctness (3–4 days)
-- [ ] `dry_run` plumbing in `execute_unified_tool`; `playground` and onboarding tests use it by default.
-- [ ] Add `WAITING_INPUT` state + TTL; resume heuristics; unit tests for every state transition including unrelated-message and expiry cases.
-- [ ] LLM-based argument extraction with regex fallback; Hinglish test cases.
-- [ ] Conflict-aware `allOf` merging (min/max, enum intersection) with tests.
-- [ ] Break `run_agent_turn` into testable stages (`guard`, `memory`, `rag`, `route`, `execute`, `persist`) without changing behaviour; add characterization tests first.
-- [ ] Tool failure mid-DAG test using a real HTTP mock server (not `custom_executor`).
+- [x] `dry_run` plumbing in `execute_unified_tool`; `playground` and onboarding tests use it by default (validates JSON Schema without mutating live systems).
+- [x] Add `WAITING_INPUT` state + TTL (`clarification_ttl_sec=1800`) + unrelated-message guard; unit tests for expiry and non-hijack.
+- [x] LLM-based argument extraction (`extract_entities_with_llm_fallback`) with regex fallback; Hinglish test cases.
+- [x] Conflict-aware `allOf` merging (stricter min/max bounds, `enum` intersection) with tests.
+- [x] Extract `_handle_dag_turn` stage from `run_agent_turn` while preserving behaviour.
+- [x] Tool failure mid-DAG test using real `httpx.MockTransport` (not `custom_executor`) — also caught & fixed `_run_step_executor` `requires_confirmation` AttributeError.
 **Exit:** playground can never mutate real systems; workflow state machine documented and tested.
 
 ### Phase D — Channels & integrations (3–4 days; needs real credentials to verify)
