@@ -85,6 +85,13 @@ async def get_current_auth(
             allow_read_only_auth=(request.url.path.endswith("/auth/logout")),
         )
 
+        # Bind RLS context BEFORE querying TenantMembership so default-deny RLS does not block auth lookup
+        await set_tenant_rls_context(
+            db,
+            tenant_id=tenant.id,
+            is_superadmin=bool(user.is_superadmin),
+        )
+
         if impersonated_by is None and not user.is_superadmin:
             membership_res = await db.execute(
                 select(TenantMembership).where(

@@ -131,21 +131,29 @@ def _build_request_parts(
     return full_url, query_params, header_params, cookie_params, body_mode, body_payload
 
 
+class CredentialResolutionError(RuntimeError):
+    """Raised when configured outbound credentials are missing, mismatched, or undecryptable."""
+
+
 async def _resolve_connection_auth(
     db: AsyncSession,
     connection: ApiConnection,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[dict[str, str], dict[str, Any]]:
-    """Decrypt per-tenant credentials into outbound headers/query params without logging secrets."""
+    """Decrypt per-tenant credentials into outbound headers/query params (fail-closed if configured auth is missing)."""
     headers: dict[str, str] = {}
     query_auth: dict[str, Any] = {}
-    if not connection.vault_entry_id or connection.auth_type == "none":
+    auth_type = (connection.auth_type or "none").lower()
+    if auth_type == "none":
         return headers, query_auth
+
+    if not connection.vault_entry_id:
+        raise CredentialResolutionError(f"Connection '{connection.name}' requires '{auth_type}' auth but has no vault_entry_id")
 
     vault = await db.get(SecretVaultEntry, connection.vault_entry_id)
     if vault is None or vault.tenant_id != connection.tenant_id:
-        return headers, query_auth
+        raise CredentialResolutionError(f"Vault entry missing or tenant mismatch for connection '{connection.name}'")
 
     secrets = decrypt_secret_dict(vault.encrypted_blob)
     auth_type = (connection.auth_type or "none").lower()
@@ -445,7 +453,26 @@ async def execute_api_tool(
                         latency_ms=0,
                     )
 
-    auth_headers, auth_query = await _resolve_connection_auth(db, connection, transport=transport)
+    try:
+        auth_headers, auth_query = await _resolve_connection_auth(db, connection, transport=transport)
+    except CredentialResolutionError as cred_exc:
+        await _log_execution(
+            db,
+            tenant_id=tenant_id,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            tool=tool,
+            arguments=arguments,
+            status="error",
+            summary=str(cred_exc),
+            latency_ms=0,
+        )
+        return ToolRunResult(
+            status="error",
+            http_status=401,
+            data={"error": str(cred_exc)},
+            latency_ms=0,
+        )
     if header_params:
         auth_headers = {**header_params, **auth_headers}
     if auth_query:
@@ -482,14 +509,18 @@ async def execute_api_tool(
         else:
             req_kwargs["json"] = body_payload
 
-    # Pin resolved IP on HTTP requests when no custom test transport is injected (mitigates DNS rebinding/TOCTOU)
-    if transport is None and pinned_ip and full_url.startswith("http://") and orig_host:
+    # Pin resolved IP on both HTTP and HTTPS requests when no custom test transport is injected (prevents DNS rebinding/TOCTOU)
+    if transport is None and pinned_ip and orig_host:
         from urllib.parse import urlparse, urlunparse
 
         p = urlparse(full_url)
-        netloc = f"{pinned_ip}:{p.port}" if p.port else pinned_ip
+        ip_host = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+        netloc = f"{ip_host}:{p.port}" if p.port else ip_host
         req_kwargs["url"] = urlunparse((p.scheme, netloc, p.path, p.params, p.query, p.fragment))
-        req_headers["Host"] = orig_host
+        auth_headers["Host"] = orig_host
+        req_kwargs["headers"] = auth_headers
+        if p.scheme == "https":
+            req_kwargs["extensions"] = {"sni_hostname": orig_host}
 
     _HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=10.0, write=10.0, pool=5.0)
     for attempt in range(max_attempts):
@@ -501,7 +532,7 @@ async def execute_api_tool(
                 transport=transport,
             ) as client:
                 resp = await client.request(**req_kwargs)
-            if resp.status_code in _RETRYABLE_STATUSES and attempt < max_attempts - 1:
+            if (not is_mutating or bool(computed_idem_key)) and resp.status_code in _RETRYABLE_STATUSES and attempt < max_attempts - 1:
                 await asyncio.sleep(0.2 * (attempt + 1))
                 continue
             break

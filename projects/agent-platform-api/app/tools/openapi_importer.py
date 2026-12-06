@@ -126,6 +126,7 @@ def _resolve_ref(
         merged_props: dict[str, Any] = {}
         merged_req: list[str] = []
         merged_desc = node.get("description", "")
+        extra_meta: dict[str, Any] = {}
         for sub in node["allOf"]:
             resolved_sub = _resolve_ref(spec, sub, seen, depth + 1)
             if isinstance(resolved_sub, dict):
@@ -135,11 +136,14 @@ def _resolve_ref(
                         merged_req.append(r)
                 if not merged_desc and resolved_sub.get("description"):
                     merged_desc = resolved_sub["description"]
+                if "additionalProperties" in resolved_sub:
+                    extra_meta["additionalProperties"] = resolved_sub["additionalProperties"]
         return {
             "type": "object",
             "description": _normalize_description(str(merged_desc)),
             "properties": merged_props,
             "required": merged_req,
+            **extra_meta,
         }
 
     for composite_key in ("oneOf", "anyOf"):
@@ -180,9 +184,7 @@ def _normalize_prop_schema(prop_def: Any, location: str) -> dict[str, Any]:
         entry["anyOf"] = prop_def["anyOf"]
     else:
         p_type = prop_def.get("type", "string")
-        if isinstance(p_type, list):
-            non_null = [t for t in p_type if t != "null"]
-            p_type = non_null[0] if non_null else "string"
+        # Preserve OpenAPI 3.1 union type arrays (e.g. ["string", "null"])
         entry["type"] = p_type
     if prop_def.get("format"):
         entry["format"] = prop_def["format"]

@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import shlex
+import threading
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
@@ -23,23 +24,56 @@ APPROVED_STDIO_PACKAGES = {
 _DISALLOWED_SHELL_TOKENS = {";", "&&", "||", "|", "`", "$(", ">", "<"}
 MAX_STDIO_PER_TENANT = 2
 _TENANT_STDIO_ACTIVE: dict[str, int] = {}
+_STDIO_LOCK = threading.Lock()
 
 
 def acquire_stdio_slot(tenant_id: str) -> None:
-    """Enforce per-tenant concurrent STDIO process quota."""
-    cur = _TENANT_STDIO_ACTIVE.get(tenant_id, 0)
-    if cur >= MAX_STDIO_PER_TENANT:
-        raise ValueError(f"Tenant STDIO concurrency quota exceeded ({MAX_STDIO_PER_TENANT})")
-    _TENANT_STDIO_ACTIVE[tenant_id] = cur + 1
+    """Enforce per-tenant concurrent STDIO process quota atomically (Redis lease with locked fallback)."""
+    from app.core.redis_client import get_sync_redis
+
+    r = get_sync_redis()
+    if r is not None:
+        key = f"agentos:mcp:stdio:{tenant_id}"
+        try:
+            count = int(r.incr(key))
+            r.expire(key, 120)
+            if count > MAX_STDIO_PER_TENANT:
+                r.decr(key)
+                raise ValueError(f"Tenant STDIO concurrency quota exceeded ({MAX_STDIO_PER_TENANT})")
+            return
+        except ValueError:
+            raise
+        except Exception:
+            pass
+
+    with _STDIO_LOCK:
+        cur = _TENANT_STDIO_ACTIVE.get(tenant_id, 0)
+        if cur >= MAX_STDIO_PER_TENANT:
+            raise ValueError(f"Tenant STDIO concurrency quota exceeded ({MAX_STDIO_PER_TENANT})")
+        _TENANT_STDIO_ACTIVE[tenant_id] = cur + 1
 
 
 def release_stdio_slot(tenant_id: str) -> None:
-    """Release a tenant STDIO concurrency slot."""
-    cur = _TENANT_STDIO_ACTIVE.get(tenant_id, 0)
-    if cur <= 1:
-        _TENANT_STDIO_ACTIVE.pop(tenant_id, None)
-    else:
-        _TENANT_STDIO_ACTIVE[tenant_id] = cur - 1
+    """Release a tenant STDIO concurrency slot atomically."""
+    from app.core.redis_client import get_sync_redis
+
+    r = get_sync_redis()
+    if r is not None:
+        key = f"agentos:mcp:stdio:{tenant_id}"
+        try:
+            val = int(r.decr(key))
+            if val <= 0:
+                r.delete(key)
+            return
+        except Exception:
+            pass
+
+    with _STDIO_LOCK:
+        cur = _TENANT_STDIO_ACTIVE.get(tenant_id, 0)
+        if cur <= 1:
+            _TENANT_STDIO_ACTIVE.pop(tenant_id, None)
+        else:
+            _TENANT_STDIO_ACTIVE[tenant_id] = cur - 1
 
 
 def validate_stdio_command(command_str: str) -> tuple[str, list[str]]:

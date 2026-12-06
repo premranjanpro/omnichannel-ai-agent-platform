@@ -219,7 +219,7 @@ async def collect_agent_tools(
     return bindings
 
 
-async def execute_unified_tool(
+async def authorize_and_execute_capability(
     db: AsyncSession,
     *,
     tenant_id: UUID,
@@ -227,30 +227,100 @@ async def execute_unified_tool(
     conversation_id: UUID,
     binding: RegisteredToolBinding,
     arguments: dict[str, Any],
+    caller_role: str = "operator",
+    server_approved: bool = False,
+    approval_request_id: UUID | None = None,
+    idempotency_key: str | None = None,
 ) -> dict[str, Any]:
-    """Execute a Plugin, OpenAPI, MCP, or Workflow Action tool with strict tenant-scoped credentials."""
+    """Central authorization, rate-limit, approval, and audit boundary for ALL capability types."""
+    from app.core.rate_limit import check_scoped_rate_limit
+    from app.core.rbac import record_audit_event
+    from app.database.models import ApprovalRequest
+    from app.tools.policy import compute_approval_payload_hash, evaluate_tool_policy
+
+    if not check_scoped_rate_limit(
+        scope="tool",
+        identifier=f"{tenant_id}:{binding.raw_tool_name}",
+        max_requests=120,
+    ):
+        return {"error": f"Rate limit exceeded for capability '{binding.raw_tool_name}'"}
+
+    clean_args = {k: v for k, v in (arguments or {}).items() if k != "_confirmed"}
+    effective_confirmed = bool(server_approved)
+    if approval_request_id is not None:
+        appr = (
+            await db.execute(
+                select(ApprovalRequest).where(
+                    ApprovalRequest.id == approval_request_id,
+                    ApprovalRequest.tenant_id == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if appr is None or appr.status != "approved":
+            return {"error": "Approval request missing, already consumed, or not approved"}
+        expected_hash = compute_approval_payload_hash(binding.raw_tool_name, clean_args)
+        if appr.payload_hash != expected_hash:
+            return {"error": "Approval payload hash mismatch"}
+        appr.status = "consumed"
+        await db.flush()
+        effective_confirmed = True
+
+    if binding.kind != "openapi":
+        inferred_method = "POST" if binding.risk_level in {"write", "write_confirm", "sensitive", "restricted"} else "GET"
+        decision = evaluate_tool_policy(
+            http_method=inferred_method,
+            tool_name=binding.raw_tool_name,
+            risk_level=binding.risk_level,
+            requires_confirmation=binding.requires_confirmation,
+            user_role=caller_role,
+            approved=effective_confirmed,
+        )
+        if not decision.allowed and decision.category in {"restricted", "rbac_denied"}:
+            return {"error": decision.reason}
+        if binding.requires_confirmation and not effective_confirmed:
+            return {
+                "confirmation_required": True,
+                "tool_name": binding.raw_tool_name,
+                "error": f"Capability '{binding.raw_tool_name}' requires server-verified approval",
+            }
+
     if binding.kind == "workflow_action" and binding.flow_id:
+        await record_audit_event(
+            db,
+            tenant_id=tenant_id,
+            actor_user_id=None,
+            action="capability.workflow_triggered",
+            target_type="flow",
+            target_id=str(binding.flow_id),
+        )
         return {
             "status": "workflow_triggered",
             "flow_id": str(binding.flow_id),
             "flow_name": binding.raw_tool_name,
-            "input": arguments,
+            "input": clean_args,
         }
 
     if binding.kind == "plugin" and binding.plugin_id and binding.vault_entry_id:
         plugin = get_plugin(binding.plugin_id)
         vault = await db.get(SecretVaultEntry, binding.vault_entry_id)
-        if plugin is None or vault is None:
+        if plugin is None or vault is None or vault.tenant_id != tenant_id:
             return {"error": "Plugin or credentials missing"}
         if binding.plugin_id in {"google-calendar", "gmail"}:
             creds = await get_valid_google_credentials(db, vault)
         else:
             creds = decrypt_secret_dict(vault.encrypted_blob)
-        res = await plugin.execute_tool(binding.raw_tool_name, arguments, creds)
+        res = await plugin.execute_tool(binding.raw_tool_name, clean_args, creds)
+        await record_audit_event(
+            db,
+            tenant_id=tenant_id,
+            actor_user_id=None,
+            action="capability.plugin_executed",
+            target_type="plugin",
+            target_id=f"{binding.plugin_id}:{binding.raw_tool_name}",
+        )
         return {"plugin_id": binding.plugin_id, "tool_name": binding.raw_tool_name, "result": res}
 
     if binding.kind == "openapi" and binding.api_tool and binding.api_conn:
-        clean_args = {k: v for k, v in (arguments or {}).items() if k != "_confirmed"}
         run = await execute_api_tool(
             db,
             tenant_id=tenant_id,
@@ -259,7 +329,8 @@ async def execute_unified_tool(
             arguments=clean_args,
             agent_id=agent_id,
             conversation_id=conversation_id,
-            confirmed=bool((arguments or {}).get("_confirmed")),
+            confirmed=effective_confirmed,
+            idempotency_key=idempotency_key,
         )
         outcome_key = "on_success" if run.status == "success" else "on_failure"
         hook_ctx = {
@@ -298,8 +369,8 @@ async def execute_unified_tool(
             conn=binding.mcp_conn,
             kind="tool",
             target_name=binding.raw_tool_name,
-            arguments=arguments,
-            confirmed=bool(arguments.get("_confirmed")),
+            arguments=clean_args,
+            confirmed=effective_confirmed,
         )
         return {"mcp_server": binding.mcp_conn.name, "tool_name": binding.raw_tool_name, "result": res}
 
@@ -328,3 +399,31 @@ async def execute_unified_tool(
         }
 
     return {"error": "Unsupported tool binding"}
+
+
+async def execute_unified_tool(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    agent_id: UUID,
+    conversation_id: UUID,
+    binding: RegisteredToolBinding,
+    arguments: dict[str, Any],
+    caller_role: str = "operator",
+    server_approved: bool = False,
+    approval_request_id: UUID | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Execute any capability through the central authorize_and_execute_capability boundary."""
+    return await authorize_and_execute_capability(
+        db,
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        conversation_id=conversation_id,
+        binding=binding,
+        arguments=arguments,
+        caller_role=caller_role,
+        server_approved=server_approved,
+        approval_request_id=approval_request_id,
+        idempotency_key=idempotency_key,
+    )

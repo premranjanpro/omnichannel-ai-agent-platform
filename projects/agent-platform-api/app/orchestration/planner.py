@@ -34,6 +34,7 @@ class PlanStepSchema(BaseModel):
     condition: dict[str, Any] | None = None
     requires_confirmation: bool = False
     verify_tool_name: str = ""
+    verify_arguments: dict[str, Any] = Field(default_factory=dict)
     compensation_tool_name: str = ""
     compensation_policy: str = "pending_payment"
 
@@ -116,8 +117,15 @@ def validate_execution_plan(
         for dep in s.depends_on:
             if dep not in by_key:
                 raise ValueError(f"Step '{s.step_key}' depends on unknown step '{dep}'")
-        if allowed_tool_names is not None and s.tool_name and s.tool_name not in allowed_tool_names:
-            raise ValueError(f"Step '{s.step_key}' references unknown/unauthorized tool '{s.tool_name}'")
+        for t_field, t_val in (
+            ("tool_name", s.tool_name),
+            ("verify_tool_name", s.verify_tool_name),
+            ("compensation_tool_name", s.compensation_tool_name),
+        ):
+            if allowed_tool_names is not None and t_val and t_val not in allowed_tool_names:
+                raise ValueError(
+                    f"Step '{s.step_key}' {t_field} references unknown/unauthorized tool '{t_val}'"
+                )
 
     # Kahn's / DFS cycle detection
     state: dict[str, int] = {}  # 0=unvisited, 1=visiting, 2=done
@@ -137,28 +145,39 @@ def validate_execution_plan(
         _visit(k)
 
 
+class UnresolvedWorkflowVariable(ValueError):
+    """Raised when a required $.step.field reference cannot be resolved from workflow context."""
+
+
+_MISSING = object()
+
+
 def _lookup_jsonpath(ctx: dict[str, Any], path: str) -> Any:
     cur: Any = ctx
     for part in path.split("."):
         if isinstance(cur, dict) and part in cur:
             cur = cur[part]
         else:
-            return None
+            return _MISSING
     return cur
 
 
-def resolve_step_inputs(raw_inputs: Any, ctx: dict[str, Any]) -> Any:
+def resolve_step_inputs(raw_inputs: Any, ctx: dict[str, Any], *, strict: bool = False) -> Any:
     """Resolve JSONPath expressions like '$.s1_search.cab_id' from prior step outputs."""
     if isinstance(raw_inputs, str):
         m = _JSONPATH_RE.match(raw_inputs.strip())
         if m:
             found = _lookup_jsonpath(ctx, m.group(1))
-            return found if found is not None else raw_inputs
+            if found is _MISSING:
+                if strict:
+                    raise UnresolvedWorkflowVariable(f"Unresolved workflow variable '{raw_inputs.strip()}'")
+                return raw_inputs
+            return found
         return raw_inputs
     if isinstance(raw_inputs, dict):
-        return {k: resolve_step_inputs(v, ctx) for k, v in raw_inputs.items()}
+        return {k: resolve_step_inputs(v, ctx, strict=strict) for k, v in raw_inputs.items()}
     if isinstance(raw_inputs, list):
-        return [resolve_step_inputs(i, ctx) for i in raw_inputs]
+        return [resolve_step_inputs(i, ctx, strict=strict) for i in raw_inputs]
     return raw_inputs
 
 
@@ -169,6 +188,8 @@ def _evaluate_step_condition(cond: dict[str, Any] | None, context: dict[str, Any
     op = str(cond.get("operator", "exists"))
     expected = cond.get("value")
     actual = _lookup_jsonpath(context, var[2:]) if var.startswith("$.") else _lookup_jsonpath(context, var)
+    if actual is _MISSING:
+        actual = None
     if op == "gt":
         try:
             return float(actual) > float(expected)
@@ -379,17 +400,16 @@ async def _run_step_executor(
     binding = bindings.get(step.tool_name)
     if binding is None:
         return {"error": f"Tool '{step.tool_name}' not available for agent"}
-    args_with_approval = dict(resolved_args)
-    args_with_approval.setdefault("_idempotency_key", f"{run.id}:{step.step_key}")
-    if not step.requires_confirmation or step.approval_status == "approved":
-        args_with_approval["_confirmed"] = True
+    is_server_approved = bool(not step.requires_confirmation or step.approval_status == "approved")
     return await execute_unified_tool(
         db,
         tenant_id=run.tenant_id,
         agent_id=run.agent_id or run.tenant_id,
         conversation_id=run.conversation_id or run.id,
         binding=binding,
-        arguments=args_with_approval,
+        arguments=dict(resolved_args),
+        server_approved=is_server_approved,
+        idempotency_key=f"{run.id}:{step.step_key}",
     )
 
 
@@ -638,8 +658,11 @@ async def resume_orchestration_run(
 
         # Isolated AsyncSession per parallel task (never share one AsyncSession across concurrent coroutines)
         async def _exec_one(st: AgentExecutionStep) -> tuple[AgentExecutionStep, dict[str, Any], int]:
-            resolved_args = resolve_step_inputs(st.input_json or {}, ctx)
             t0 = time.perf_counter()
+            try:
+                resolved_args = resolve_step_inputs(st.input_json or {}, ctx, strict=True)
+            except UnresolvedWorkflowVariable as u_exc:
+                return st, {"error": str(u_exc)}, int((time.perf_counter() - t0) * 1000)
             out: dict[str, Any] = {"error": "Step failed"}
             for attempt in range(2):  # bounded 1 retry on transient error/timeout
                 try:
@@ -776,6 +799,19 @@ async def resume_orchestration_run(
         flag_modified(run, "context_json")
         await db.commit()
         if failed_any:
+            failed_keys_now = {s.step_key for s in steps if s.status == "FAILED"}
+            changed_skip = True
+            while changed_skip:
+                changed_skip = False
+                for st_rem in steps:
+                    if st_rem.status == "PENDING" and any(
+                        dep in failed_keys_now for dep in (st_rem.depends_on_json or [])
+                    ):
+                        st_rem.status = "SKIPPED"
+                        st_rem.error_message = "Skipped due to upstream dependency failure"
+                        failed_keys_now.add(st_rem.step_key)
+                        changed_skip = True
+            await db.commit()
             await db.refresh(run)
             return run
 

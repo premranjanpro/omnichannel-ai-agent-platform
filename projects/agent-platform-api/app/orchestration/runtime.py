@@ -505,7 +505,6 @@ async def run_agent_turn(
                     binding.api_tool is not None
                     and requires_tool_confirmation(binding.api_tool)
                     and not bool((msg.metadata or {}).get("confirmed_action"))
-                    and not bool((tc.arguments or {}).get("_confirmed"))
                 ):
                     tool_out = {
                         "confirmation_required": True,
@@ -526,6 +525,7 @@ async def run_agent_turn(
                             conversation_id=conversation.id,
                             binding=binding,
                             arguments=tc.arguments,
+                            server_approved=bool((msg.metadata or {}).get("confirmed_action")),
                         )
                         actions_performed.append(tool_out)
                     except Exception as exc:
