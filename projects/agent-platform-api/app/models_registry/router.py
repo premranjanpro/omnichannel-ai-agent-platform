@@ -28,6 +28,18 @@ class CreateModelConfigRequest(BaseModel):
     base_url: str = Field(default="", max_length=500)
     api_key: str = Field(default="", max_length=1024)
     is_default: bool = False
+    is_public: bool = False
+
+
+class UpdateGlobalModelRequest(BaseModel):
+    is_active: bool | None = None
+    is_public: bool | None = None
+    is_default: bool | None = None
+
+
+class UpdateTenantModelRequest(BaseModel):
+    is_active: bool | None = None
+    is_default: bool | None = None
 
 
 class ModelConfigOut(BaseModel):
@@ -40,6 +52,7 @@ class ModelConfigOut(BaseModel):
     has_api_key: bool
     is_default: bool
     is_active: bool
+    is_public: bool = False
     created_at: datetime
 
 
@@ -59,6 +72,7 @@ def _to_out(m: AIModelConfig) -> ModelConfigOut:
         has_api_key=m.vault_entry_id is not None,
         is_default=m.is_default,
         is_active=m.is_active,
+        is_public=bool(getattr(m, "is_public", False)),
         created_at=m.created_at,
     )
 
@@ -95,6 +109,7 @@ async def _create_model_entry(
         vault_entry_id=vault_id,
         is_default=body.is_default,
         is_active=True,
+        is_public=(body.is_public if tenant_id is None else False),
     )
     db.add(cfg)
     db.add(
@@ -138,6 +153,35 @@ async def list_global_models(
     return [_to_out(m) for m in res.scalars().all()]
 
 
+@router.patch("/admin/models/{model_config_id}", response_model=ModelConfigOut)
+async def update_global_model(
+    model_config_id: UUID,
+    body: UpdateGlobalModelRequest,
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> ModelConfigOut:
+    """Superadmin toggles Active/Deactive or Public/Private visibility on a Global model."""
+    cfg = (
+        await db.execute(
+            select(AIModelConfig).where(
+                AIModelConfig.id == model_config_id,
+                AIModelConfig.tenant_id.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if cfg is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Global model config not found")
+    if body.is_active is not None:
+        cfg.is_active = body.is_active
+    if body.is_public is not None:
+        cfg.is_public = body.is_public
+    if body.is_default is not None:
+        cfg.is_default = body.is_default
+    await db.commit()
+    await db.refresh(cfg)
+    return _to_out(cfg)
+
+
 @router.post("/models", response_model=ModelConfigOut, status_code=status.HTTP_201_CREATED)
 async def create_tenant_model(
     body: CreateModelConfigRequest,
@@ -152,20 +196,53 @@ async def create_tenant_model(
     return _to_out(cfg)
 
 
+@router.patch("/models/{model_config_id}", response_model=ModelConfigOut)
+async def update_tenant_model(
+    model_config_id: UUID,
+    body: UpdateTenantModelRequest,
+    auth: AuthContext = Depends(require_permission("models", "edit")),
+    db: AsyncSession = Depends(get_db),
+) -> ModelConfigOut:
+    """Tenant toggles Active/Deactive on their own BYOK model (cannot set public)."""
+    assert auth.tenant is not None
+    cfg = (
+        await db.execute(
+            select(AIModelConfig).where(
+                AIModelConfig.id == model_config_id,
+                AIModelConfig.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if cfg is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant model config not found")
+    if body.is_active is not None:
+        cfg.is_active = body.is_active
+    if body.is_default is not None:
+        cfg.is_default = body.is_default
+    await db.commit()
+    await db.refresh(cfg)
+    return _to_out(cfg)
+
+
 @router.get("/models", response_model=list[ModelConfigOut])
 async def list_available_models(
     auth: AuthContext = Depends(require_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> list[ModelConfigOut]:
-    """List all Global platform models + this tenant's own configured models."""
+    """List Public+Active Global platform models + this tenant's own configured models."""
+    from sqlalchemy import and_
+
     assert auth.tenant is not None
     res = await db.execute(
         select(AIModelConfig)
         .where(
-            AIModelConfig.is_active.is_(True),
             or_(
-                AIModelConfig.tenant_id.is_(None),
                 AIModelConfig.tenant_id == auth.tenant.id,
+                and_(
+                    AIModelConfig.tenant_id.is_(None),
+                    AIModelConfig.is_active.is_(True),
+                    AIModelConfig.is_public.is_(True),
+                ),
             ),
         )
         .order_by(desc(AIModelConfig.created_at))

@@ -383,7 +383,7 @@ export default function App() {
   // Conditional WhatsApp CRM + Multi-Model AI Studio state
   const [waConnected, setWaConnected] = useState(false);
   const [contacts, setContacts] = useState<{ id: string; channel: string; display_name: string; phone_e164?: string; last_message_preview: string; unread_count: number }[]>([]);
-  const [models, setModels] = useState<{ id: string; scope: string; display_name: string; provider: string; model_id: string; base_url: string }[]>([]);
+  const [models, setModels] = useState<{ id: string; scope: string; display_name: string; provider: string; model_id: string; base_url: string; is_active?: boolean; is_public?: boolean }[]>([]);
   const [selectedModelId, setSelectedModelId] = useState('');
   const [mDisplayName, setMDisplayName] = useState('Groq Llama 3.3 70B');
   const [mProvider, setMProvider] = useState('groq');
@@ -391,6 +391,7 @@ export default function App() {
   const [mBaseUrl, setMBaseUrl] = useState('https://api.groq.com/openai/v1');
   const [mApiKey, setMApiKey] = useState('');
   const [mIsGlobal, setMIsGlobal] = useState(false);
+  const [mIsPublic, setMIsPublic] = useState(true);
   const [kbRole, setKbRole] = useState('all');
   const [rolesList, setRolesList] = useState<{ id: string; role_key: string; display_name: string; industry: string; description: string; is_default?: boolean }[]>([]);
   const [newRoleKey, setNewRoleKey] = useState('');
@@ -438,7 +439,7 @@ export default function App() {
         apiRequest<{ id: string; name: string; category: string; body_text: string }[]>('/api/v1/channels/whatsapp/templates', {}, tok).catch(() => []),
         apiRequest<{ whatsapp_connected: boolean }>('/api/v1/channels/status', {}, tok).catch(() => ({ whatsapp_connected: false })),
         apiRequest<{ id: string; channel: string; display_name: string; phone_e164?: string; last_message_preview: string; unread_count: number }[]>('/api/v1/contacts', {}, tok).catch(() => []),
-        apiRequest<{ id: string; scope: string; display_name: string; provider: string; model_id: string; base_url: string }[]>('/api/v1/models', {}, tok).catch(() => []),
+        apiRequest<{ id: string; scope: string; display_name: string; provider: string; model_id: string; base_url: string; is_active?: boolean; is_public?: boolean }[]>('/api/v1/models', {}, tok).catch(() => []),
       ]);
       setAgents(agList);
       if (agList[0] && !selectedAgentId) setSelectedAgentId(agList[0].id);
@@ -798,6 +799,7 @@ export default function App() {
           model_id: mModelId,
           base_url: mBaseUrl,
           api_key: mApiKey,
+          ...(mIsGlobal && me?.is_superadmin ? { is_public: mIsPublic } : {}),
         }),
       },
       token
@@ -1582,26 +1584,55 @@ export default function App() {
                     <td><code>{m.model_id}</code></td>
                     <td><code>{m.base_url || 'Default'}</code></td>
                     <td style={{ textAlign: 'right' }}>
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        style={{ padding: '4px 10px', fontSize: 12 }}
-                        onClick={async () => {
-                          try {
-                            const res = await apiRequest<{ updated_agents: number; model_id: string }>(
-                              `/api/v1/models/${m.id}/set-default`,
-                              { method: 'POST' },
-                              token,
-                            );
-                            setNotice(`Activated ${res.model_id} across ${res.updated_agents} agent(s)!`);
-                            if (me) await refreshTenantData(token, me);
-                          } catch (err) {
-                            setNotice(err instanceof Error ? err.message : 'Failed to activate model');
-                          }
-                        }}
-                      >
-                        Set Active Default
-                      </button>
+                      <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        {me.is_superadmin && m.scope === 'global' && (
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '4px 8px', fontSize: 11.5 }}
+                            onClick={async () => {
+                              await apiRequest(`/api/v1/admin/models/${m.id}`, { method: 'PATCH', body: JSON.stringify({ is_public: !m.is_public }) }, token);
+                              if (me) await refreshTenantData(token, me);
+                            }}
+                          >
+                            {m.is_public ? 'Public ✓' : 'Private'}
+                          </button>
+                        )}
+                        {(me.is_superadmin && m.scope === 'global' || m.scope === 'tenant_byok') && (
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '4px 8px', fontSize: 11.5 }}
+                            onClick={async () => {
+                              const url = me.is_superadmin && m.scope === 'global' ? `/api/v1/admin/models/${m.id}` : `/api/v1/models/${m.id}`;
+                              await apiRequest(url, { method: 'PATCH', body: JSON.stringify({ is_active: !(m.is_active ?? true) }) }, token);
+                              if (me) await refreshTenantData(token, me);
+                            }}
+                          >
+                            {(m.is_active ?? true) ? 'Active' : 'Inactive'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ padding: '4px 10px', fontSize: 12 }}
+                          onClick={async () => {
+                            try {
+                              const res = await apiRequest<{ updated_agents: number; model_id: string }>(
+                                `/api/v1/models/${m.id}/set-default`,
+                                { method: 'POST' },
+                                token,
+                              );
+                              setNotice(`Activated ${res.model_id} across ${res.updated_agents} agent(s)!`);
+                              if (me) await refreshTenantData(token, me);
+                            } catch (err) {
+                              setNotice(err instanceof Error ? err.message : 'Failed to activate model');
+                            }
+                          }}
+                        >
+                          Set Active Default
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1658,9 +1689,16 @@ export default function App() {
               <label style={{ fontSize: 12, fontWeight: 600 }}>5. Paste API Key (Encrypted in Vault)</label>
               <input type="password" value={mApiKey} onChange={(e) => setMApiKey(e.target.value)} placeholder="Paste provider API key (optional for local Ollama)" />
               {me.is_superadmin && (
-                <label style={{ fontSize: 13, display: 'flex', gap: 6, alignItems: 'center' }}>
-                  <input type="checkbox" checked={mIsGlobal} onChange={(e) => setMIsGlobal(e.target.checked)} /> Save as Global Platform Model
-                </label>
+                <div style={{ display: 'grid', gap: 6 }}>
+                  <label style={{ fontSize: 13, display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <input type="checkbox" checked={mIsGlobal} onChange={(e) => setMIsGlobal(e.target.checked)} /> Save as Global Platform Model
+                  </label>
+                  {mIsGlobal && (
+                    <label style={{ fontSize: 12.5, display: 'flex', gap: 6, alignItems: 'center', marginLeft: 18 }}>
+                      <input type="checkbox" checked={mIsPublic} onChange={(e) => setMIsPublic(e.target.checked)} /> Make Public for All Tenants
+                    </label>
+                  )}
+                </div>
               )}
               <button type="submit" className="btn-primary">Save AI Model</button>
             </form>

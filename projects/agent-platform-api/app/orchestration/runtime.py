@@ -34,6 +34,33 @@ from app.tools.policy import requires_tool_confirmation
 from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
 from app.workflows.conversational_flow import advance_conversation_flow
 
+# Customizable fallback message when a Global/Superadmin LLM key fails.
+# Tenant BYOK models show the direct LLM provider error message instead.
+GLOBAL_LLM_FALLBACK_ERROR_MESSAGE = (
+    "I am experiencing a temporary AI model service interruption. "
+    "Our team has been notified automatically — please try again shortly or request a human agent."
+)
+
+
+def _extract_llm_provider_error(exc: Exception) -> str:
+    """Extract a readable error message from an LLM provider exception."""
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        try:
+            data = resp.json()
+            if isinstance(data, dict):
+                err = data.get("error")
+                if isinstance(err, dict) and err.get("message"):
+                    return str(err["message"])[:500]
+                if data.get("message"):
+                    return str(data["message"])[:500]
+        except Exception:
+            pass
+        text = getattr(resp, "text", "")
+        if text:
+            return str(text)[:500]
+    return str(exc)[:500]
+
 
 @dataclass
 class CanonicalMessage:
@@ -421,6 +448,7 @@ async def run_agent_turn(
     total_out = 0
     final_reply = ""
     final_model = resolved_model_id
+    llm_error_occurred = False
 
     from app.incidents.service import report_incident, resolve_incident_by_key
 
@@ -439,8 +467,8 @@ async def run_agent_turn(
                 fingerprint_key=f"{provider.provider_name}:{resolved_model_id}",
             )
         except Exception as exc:
-            err_str = str(exc)
-            is_rate = "429" in err_str or "rate" in err_str.lower() or "limit" in err_str.lower()
+            err_str = _extract_llm_provider_error(exc)
+            is_rate = "429" in err_str or "rate" in err_str.lower() or "limit" in err_str.lower() or "quota" in err_str.lower()
             is_auth = "401" in err_str or "403" in err_str or "key" in err_str.lower() or "auth" in err_str.lower()
             title = (
                 f"{provider.provider_name.upper()} Rate Limit Exceeded ({resolved_model_id})"
@@ -459,10 +487,11 @@ async def run_agent_turn(
                 severity="critical",
                 fingerprint_key=f"{provider.provider_name}:{resolved_model_id}",
             )
-            final_reply = (
-                "I am experiencing a temporary AI model service interruption. "
-                "Our team has been notified automatically — please try again shortly or request a human agent."
-            )
+            if model_scope == "tenant_byok":
+                final_reply = f"{provider.provider_name.upper()} ({resolved_model_id}) error: {err_str}"
+            else:
+                final_reply = GLOBAL_LLM_FALLBACK_ERROR_MESSAGE
+            llm_error_occurred = True
             break
         total_in += llm_res.input_tokens
         total_out += llm_res.output_tokens
@@ -652,7 +681,7 @@ async def run_agent_turn(
     )
     if quota is not None:
         quota.tokens_used += total_in + total_out
-    if msg.channel != "eval" and not citations and not has_external_tools:
+    if msg.channel != "eval" and not citations and not has_external_tools and not llm_error_occurred:
         faq_cache.set(msg.tenant_id, agent.id, msg.text, final_reply)
     await db.commit()
     await db.refresh(assistant_msg)

@@ -643,6 +643,7 @@ class AIModelConfig(Base):
     )
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     input_cost_per_1k_usd: Mapped[float] = mapped_column(Float, default=0.0005, nullable=False)
     output_cost_per_1k_usd: Mapped[float] = mapped_column(Float, default=0.0015, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -896,6 +897,7 @@ class PaymentGatewayConfig(Base):
     mode: Mapped[str] = mapped_column(String(16), default="test", nullable=False)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     vault_entry_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("secret_vault_entries.id", ondelete="CASCADE"), nullable=False
     )
