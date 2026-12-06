@@ -112,6 +112,8 @@ class Agent(Base):
     )
     temperature: Mapped[float] = mapped_column(Float, default=0.3, nullable=False)
     is_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    template_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    template_meta_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
     published_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     published_snapshot_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)

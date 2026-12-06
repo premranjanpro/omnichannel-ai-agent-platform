@@ -3,12 +3,12 @@ import time
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import AuthContext, require_tenant
+from app.auth.deps import AuthContext, require_superadmin, require_tenant
 from app.database.models import (
     Agent,
     AgentRunLog,
@@ -293,6 +293,175 @@ async def list_agents(
     return [_to_out(a, cfgs.get(a.id)) for a in agents]
 
 
+@router.get("/admin/global-templates")
+async def list_admin_global_templates(
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Superadmin lists all Global Agent Templates across all industries."""
+    rows = (
+        await db.execute(
+            select(Agent).where(Agent.tenant_id.is_(None)).order_by(Agent.industry, Agent.name)
+        )
+    ).scalars().all()
+    return [
+        {
+            "id": str(a.id),
+            "name": a.name,
+            "slug": a.slug,
+            "industry": a.industry,
+            "system_prompt": a.system_prompt,
+            "template_public": bool(a.template_public),
+            "status": a.status,
+            "persona_tone": (a.template_meta_json or {}).get("persona_tone", "problem_solver"),
+            "persona_goal": (a.template_meta_json or {}).get("persona_goal", ""),
+            "guardrails": (a.template_meta_json or {}).get("guardrails", ""),
+        }
+        for a in rows
+    ]
+
+
+class GlobalTemplatePatchRequest(BaseModel):
+    template_public: bool | None = None
+    status: str | None = Field(default=None, pattern=r"^(active|paused)$")
+    name: str | None = None
+    system_prompt: str | None = None
+
+
+@router.patch("/admin/global-templates/{template_id}")
+async def update_admin_global_template(
+    template_id: UUID,
+    body: GlobalTemplatePatchRequest,
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Superadmin toggles Public/Private or Active/Paused on a Global Agent Template."""
+    tpl = (
+        await db.execute(select(Agent).where(Agent.id == template_id, Agent.tenant_id.is_(None)))
+    ).scalar_one_or_none()
+    if tpl is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Global template not found")
+    if body.template_public is not None:
+        tpl.template_public = body.template_public
+    if body.status is not None:
+        tpl.status = body.status
+    if body.name is not None:
+        tpl.name = body.name.strip()
+    if body.system_prompt is not None:
+        tpl.system_prompt = body.system_prompt.strip()
+    await db.commit()
+    return {
+        "id": str(tpl.id),
+        "name": tpl.name,
+        "industry": tpl.industry,
+        "template_public": tpl.template_public,
+        "status": tpl.status,
+    }
+
+
+@router.get("/global-templates")
+async def list_tenant_global_templates(
+    industry: str | None = Query(default=None),
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """List Public+Active Global Agent Templates for the tenant's selected industry, with {{business_name}} replaced."""
+    from app.core.global_agent_templates import render_template_text
+
+    assert auth.tenant is not None
+    target_industry = (industry or auth.tenant.industry or "general").strip().lower()
+    stmt = select(Agent).where(
+        Agent.tenant_id.is_(None),
+        Agent.template_public.is_(True),
+        Agent.status == "active",
+    )
+    if target_industry and target_industry != "general":
+        stmt = stmt.where(Agent.industry == target_industry)
+    else:
+        # When tenant hasn't picked a specific industry yet, show 1 concise starter set (max 6)
+        stmt = stmt.limit(6)
+
+    rows = (await db.execute(stmt.order_by(Agent.name))).scalars().all()
+    b_name = auth.tenant.name
+    return [
+        {
+            "id": str(a.id),
+            "name": render_template_text(a.name, business_name=b_name, industry=a.industry),
+            "slug": a.slug,
+            "industry": a.industry,
+            "system_prompt": render_template_text(a.system_prompt, business_name=b_name, industry=a.industry),
+            "persona_tone": (a.template_meta_json or {}).get("persona_tone", "problem_solver"),
+            "persona_goal": render_template_text(
+                str((a.template_meta_json or {}).get("persona_goal", "")),
+                business_name=b_name,
+                industry=a.industry,
+            ),
+            "guardrails": render_template_text(
+                str((a.template_meta_json or {}).get("guardrails", "")),
+                business_name=b_name,
+                industry=a.industry,
+            ),
+        }
+        for a in rows
+    ]
+
+
+@router.post("/global-templates/{template_id}/clone", response_model=AgentOut, status_code=status.HTTP_201_CREATED)
+async def clone_global_template_to_tenant(
+    template_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> AgentOut:
+    """Copy a Superadmin Global Agent Template into the tenant's own account with {{business_name}} replaced."""
+    from uuid import uuid4
+    from app.core.global_agent_templates import render_template_text
+
+    assert auth.tenant is not None
+    tpl = (
+        await db.execute(
+            select(Agent).where(
+                Agent.id == template_id,
+                Agent.tenant_id.is_(None),
+                Agent.template_public.is_(True),
+                Agent.status == "active",
+            )
+        )
+    ).scalar_one_or_none()
+    if tpl is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Global agent template not found or not public")
+
+    b_name = auth.tenant.name
+    meta = tpl.template_meta_json or {}
+    short_suffix = uuid4().hex[:5]
+    new_slug = f"{tpl.slug.replace('tpl-', '')}-{short_suffix}"[:80]
+
+    cloned = Agent(
+        tenant_id=auth.tenant.id,
+        name=render_template_text(tpl.name, business_name=b_name, industry=tpl.industry),
+        slug=new_slug,
+        public_slug=f"{auth.tenant.slug}-{new_slug}"[:140],
+        industry=tpl.industry,
+        system_prompt=render_template_text(tpl.system_prompt, business_name=b_name, industry=tpl.industry),
+        is_public=False,
+        template_public=False,
+        status="active",
+    )
+    db.add(cloned)
+    await db.flush()
+
+    cfg = AgentScheduleConfig(
+        agent_id=cloned.id,
+        tenant_id=auth.tenant.id,
+        persona_tone=str(meta.get("persona_tone") or "problem_solver"),
+        persona_goal=render_template_text(str(meta.get("persona_goal") or ""), business_name=b_name, industry=tpl.industry),
+        guardrails=render_template_text(str(meta.get("guardrails") or ""), business_name=b_name, industry=tpl.industry),
+    )
+    db.add(cfg)
+    await db.commit()
+    await db.refresh(cloned)
+    return _to_out(cloned, cfg)
+
+
 @router.get("/channel-map")
 async def get_agent_channel_map(
     auth: AuthContext = Depends(require_tenant),
@@ -430,6 +599,24 @@ async def update_agent(
     await db.refresh(agent)
     await db.refresh(cfg)
     return _to_out(agent, cfg)
+
+
+@router.delete("/{agent_id}")
+async def delete_tenant_agent(
+    agent_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """Delete an agent owned by the current tenant (cannot delete Global Superadmin templates)."""
+    assert auth.tenant is not None
+    agent = (
+        await db.execute(select(Agent).where(Agent.id == agent_id, Agent.tenant_id == auth.tenant.id))
+    ).scalar_one_or_none()
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found for this tenant")
+    await db.delete(agent)
+    await db.commit()
+    return {"status": "deleted", "agent_id": str(agent_id)}
 
 
 @router.post("/{agent_id}/run-now")

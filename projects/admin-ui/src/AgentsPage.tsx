@@ -46,6 +46,17 @@ interface CapabilityOption {
   risk_level: string;
 }
 
+interface GlobalTemplateItem {
+  id: string;
+  name: string;
+  slug: string;
+  industry: string;
+  system_prompt: string;
+  persona_tone: string;
+  persona_goal: string;
+  guardrails: string;
+}
+
 interface AgentChannelMapItem {
   agent_id: string;
   web_chat: { enabled: boolean; path: string };
@@ -120,6 +131,8 @@ export default function AgentsPage({
 
   // Omnichannel mapping state
   const [channelMap, setChannelMap] = useState<Record<string, AgentChannelMapItem>>({});
+  const [globalTemplates, setGlobalTemplates] = useState<GlobalTemplateItem[]>([]);
+  const [cloningId, setCloningId] = useState<string | null>(null);
 
   useEffect(() => {
     void apiRequest<AgentChannelMapItem[]>('/api/v1/agents/channel-map', {}, token)
@@ -131,6 +144,9 @@ export default function AgentsPage({
         setChannelMap(m);
       })
       .catch(() => null);
+    void apiRequest<GlobalTemplateItem[]>('/api/v1/agents/global-templates', {}, token)
+      .then((rows) => setGlobalTemplates(rows))
+      .catch(() => setGlobalTemplates([]));
   }, [token, agents.length]);
 
   // Capabilities & Knowledge Base assignment state
@@ -325,6 +341,30 @@ export default function AgentsPage({
     }
   }
 
+  async function cloneTemplate(tpl: GlobalTemplateItem) {
+    setCloningId(tpl.id);
+    try {
+      await apiRequest(`/api/v1/agents/global-templates/${tpl.id}/clone`, { method: 'POST' }, token);
+      onNotice(`Added "${tpl.name}" to your account! You can now edit or customize it.`);
+      await onRefresh();
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Failed to clone template');
+    } finally {
+      setCloningId(null);
+    }
+  }
+
+  async function deleteAgent(a: StudioAgentItem) {
+    if (!window.confirm(`Delete agent "${a.name}"?`)) return;
+    try {
+      await apiRequest(`/api/v1/agents/${a.id}`, { method: 'DELETE' }, token);
+      onNotice(`Deleted agent "${a.name}"`);
+      await onRefresh();
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Failed to delete agent');
+    }
+  }
+
   async function publishAgent(a: StudioAgentItem) {
     try {
       await apiRequest(`/api/v1/agents/${a.id}/publish`, { method: 'POST' }, token);
@@ -453,6 +493,40 @@ export default function AgentsPage({
         </button>
       </div>
 
+      {globalTemplates.length > 0 && (
+        <div className="card" style={{ padding: 14, display: 'grid', gap: 10, background: '#f8fafc' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <div>
+              <strong style={{ fontSize: 13.5 }}>Ready-Made Platform Agent Templates (For Your Industry)</strong>
+              <div style={{ fontSize: 11.5, color: '#64748b' }}>
+                Pre-configured with your business name. Copy any template into your account to customize or edit it.
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 10 }}>
+            {globalTemplates.map((tpl) => (
+              <div key={tpl.id} style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: 8, padding: 12, display: 'grid', gap: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <strong style={{ fontSize: 13 }}>{tpl.name}</strong>
+                  <span className="badge" style={{ fontSize: 10, textTransform: 'capitalize' }}>{tpl.industry}</span>
+                </div>
+                <div style={{ fontSize: 11.5, color: '#475569' }}>{tpl.persona_goal || tpl.system_prompt}</div>
+                <div style={{ fontSize: 11, color: '#64748b' }}>Tone: {tpl.persona_tone}</div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ padding: '5px 10px', fontSize: 12, marginTop: 2 }}
+                  disabled={cloningId === tpl.id}
+                  onClick={() => void cloneTemplate(tpl)}
+                >
+                  {cloningId === tpl.id ? 'Copying...' : '+ Copy & Add to Account'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
         <table className="data-table">
           <thead>
@@ -563,6 +637,9 @@ export default function AgentsPage({
                         </button>
                         <button type="button" style={{ padding: '4px 9px', fontSize: 12 }} onClick={() => onSelectFlowBuilder(a.id)}>
                           Flow
+                        </button>
+                        <button type="button" style={{ padding: '4px 9px', fontSize: 12, color: '#dc2626' }} onClick={() => void deleteAgent(a)}>
+                          Delete
                         </button>
                       </div>
                     </td>

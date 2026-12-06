@@ -29,6 +29,7 @@ from app.core.governance import extract_client_ip, mask_sensitive_payload
 from app.core.industry_seed import ensure_5_industry_tenants
 from app.core.redis_client import get_async_redis
 from app.core.security import decode_access_token
+from app.core.global_agent_templates import ensure_global_agent_templates
 from app.core.seed import ensure_demo_agent, ensure_superadmin
 from app.database.models import ApiRequestLog, Base
 from app.database.session import AsyncSessionLocal, engine, get_db
@@ -144,6 +145,7 @@ async def lifespan(_app: FastAPI):
             sa = await ensure_superadmin(session)
             await ensure_demo_agent(session, sa)
             await ensure_5_industry_tenants(session)
+            await ensure_global_agent_templates(session)
     except Exception:
         # Allow app import / health checks even if DB is started separately
         pass
