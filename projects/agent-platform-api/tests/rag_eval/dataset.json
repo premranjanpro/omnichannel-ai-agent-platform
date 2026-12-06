@@ -47,6 +47,24 @@
     {
       "filename": "cab_hindi_rules.txt",
       "content": "पिकअप से 2 घंटे पहले तक कैब बुकिंग मुफ्त में रद्द की जा सकती है। 2 घंटे के भीतर रद्द करने पर 200 रुपये का शुल्क लगेगा। रात 11 बजे से सुबह 5 बजे तक 250 रुपये नाइट चार्ज लागू होता है।"
+    },
+    {
+      "filename": "cab_airport_rates_v1_old.txt",
+      "version": 1,
+      "superseded": true,
+      "content": "OLD 2024 RATE: Airport Sedan fare from Noida to IGI Airport Terminal 3 was 850 INR."
+    },
+    {
+      "filename": "salon_services_pricing.txt",
+      "content": "Haircut and blow-dry costs 600 INR for men and 1200 INR for women. Keratin hair spa treatment is 3500 INR and takes 90 minutes. Bridal makeup package starts at 15000 INR with prior 30 percent advance deposit."
+    },
+    {
+      "filename": "realestate_project_faq.txt",
+      "content": "Skyline Greens Sector 150 Noida offers 2BHK apartments at 85 Lakh INR and 3BHK apartments at 1.25 Crore INR. Possession starts December 2027. RERA registration number is UPRERAPRJ10452. Booking token amount is 2 Lakh INR."
+    },
+    {
+      "filename": "school_admissions_hindi.txt",
+      "content": "नर्सरी से कक्षा 8 तक प्रवेश के लिए पंजीकरण शुल्क 1000 रुपये है। वार्षिक ट्यूशन फीस 48000 रुपये प्रति वर्ष है जिसे त्रैमासिक किस्तों में जमा किया जा सकता है। स्कूल बस सुविधा सेक्टर 15 से 62 तक उपलब्ध है।"
     }
   ],
   "queries": [
@@ -116,6 +134,22 @@
     {"id": "un_17", "lang": "hi", "query": "सौरमंडल में सबसे बड़ा ग्रह कौन सा है?", "expected_doc": null, "answerable": false},
     {"id": "un_18", "lang": "hi", "query": "शेयर बाजार में निफ्टी 50 आज कितने अंक चढ़ा?", "expected_doc": null, "answerable": false},
     {"id": "un_19", "lang": "hi", "query": "ताजमहल का निर्माण किस वर्ष में पूरा हुआ था?", "expected_doc": null, "answerable": false},
-    {"id": "un_20", "lang": "hi", "query": "कंप्यूटर में क्वांटम प्रोसेसर कैसे काम करता है?", "expected_doc": null, "answerable": false}
+    {"id": "un_20", "lang": "hi", "query": "कंप्यूटर में क्वांटम प्रोसेसर कैसे काम करता है?", "expected_doc": null, "answerable": false},
+    {"id": "ind_01", "lang": "en", "query": "What is the keratin hair spa price and duration?", "expected_doc": "salon_services_pricing.txt", "answerable": true},
+    {"id": "ind_02", "lang": "en", "query": "How much advance deposit is required for bridal makeup package?", "expected_doc": "salon_services_pricing.txt", "answerable": true},
+    {"id": "ind_03", "lang": "en", "query": "What is the price of 3BHK apartment in Skyline Greens Sector 150?", "expected_doc": "realestate_project_faq.txt", "answerable": true},
+    {"id": "ind_04", "lang": "en", "query": "What is the RERA registration number and possession date?", "expected_doc": "realestate_project_faq.txt", "answerable": true},
+    {"id": "ind_05", "lang": "hi", "query": "स्कूल में नर्सरी से कक्षा 8 तक वार्षिक ट्यूशन फीस कितनी है?", "expected_doc": "school_admissions_hindi.txt", "answerable": true},
+    {"id": "ind_06", "lang": "hi", "query": "क्या स्कूल बस सेक्टर 15 से 62 तक उपलब्ध है?", "expected_doc": "school_admissions_hindi.txt", "answerable": true},
+    {"id": "ind_07", "lang": "hinglish", "query": "Skyline Greens me 2BHK flat ka booking token amount kitna hai?", "expected_doc": "realestate_project_faq.txt", "answerable": true},
+    {"id": "ind_08", "lang": "hinglish", "query": "Salon me men haircut aur blow-dry kitne ka hai?", "expected_doc": "salon_services_pricing.txt", "answerable": true},
+    {"id": "ver_01", "lang": "en", "query": "What is the current Noida to IGI Airport Terminal 3 sedan fare?", "expected_doc": "cab_airport_rates.txt", "answerable": true},
+    {"id": "ver_02", "lang": "hinglish", "query": "Noida se Terminal 3 airport sedan transfer ka latest kiraya kya hai?", "expected_doc": "cab_airport_rates.txt", "answerable": true},
+    {"id": "conv_01", "lang": "hinglish", "query": "iska kitna charge lagta hai?", "history": ["Tell me about Airport Sedan fare from Noida to IGI Airport"], "expected_doc": "cab_airport_rates.txt", "answerable": true},
+    {"id": "conv_02", "lang": "en", "query": "what is its duration and price?", "history": ["Do you offer Keratin hair spa treatment?"], "expected_doc": "salon_services_pricing.txt", "answerable": true},
+    {"id": "conv_03", "lang": "en", "query": "when does possession start?", "history": ["Tell me about Skyline Greens Sector 150 3BHK"], "expected_doc": "realestate_project_faq.txt", "answerable": true},
+    {"id": "conv_04", "lang": "hinglish", "query": "aur refund kitne din me milega?", "history": ["Cab booking cancel karne par kya rules hain?"], "expected_doc": "cab_cancellation_rules.txt", "answerable": true},
+    {"id": "conv_05", "lang": "en", "query": "are water immersion and physical damage covered?", "history": ["Tell me about smartwatch warranty support"], "expected_doc": "ecom_warranty_support.txt", "answerable": true},
+    {"id": "conv_06", "lang": "hi", "query": "और इसका पंजीकरण शुल्क कितना है?", "history": ["नर्सरी से कक्षा 8 तक प्रवेश और वार्षिक ट्यूशन फीस के बारे में बताएं"], "expected_doc": "school_admissions_hindi.txt", "answerable": true}
   ]
 }

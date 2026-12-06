@@ -475,25 +475,94 @@ async def authorize_and_execute_capability(
         return {"mcp_server": binding.mcp_conn.name, "tool_name": binding.raw_tool_name, "result": res}
 
     if binding.kind == "builtin_payment":
-        amount_inr = float(arguments.get("amount_inr") or 100)
+        from app.core.config import get_settings
+        from app.database.models import CustomerProfile, PaymentLink
+
+        raw_amount = arguments.get("amount_inr")
+        if raw_amount is None or raw_amount == "":
+            return {"error": "Payment amount_inr is required and must be greater than 0."}
+        try:
+            amount_inr = float(raw_amount)
+        except (TypeError, ValueError):
+            return {"error": "Payment amount_inr must be a valid positive number."}
+        if amount_inr <= 0:
+            return {"error": "Payment amount_inr must be greater than 0."}
+
+        max_amount = float(getattr(get_settings(), "max_payment_amount_inr", 500000.0))
+        if amount_inr > max_amount:
+            return {"error": f"Payment amount_inr exceeds configured maximum ({max_amount})."}
+
+        currency = str(arguments.get("currency") or "INR").strip().upper()
+        if currency not in {"INR", "USD", "EUR", "GBP"}:
+            return {"error": f"Unsupported payment currency '{currency}'."}
+
+        purpose = str(arguments.get("purpose") or "custom").strip()
+        entity_type = str(arguments.get("entity_type") or "customer").strip()
+        entity_id = str(arguments.get("entity_id") or "").strip()
+
+        if (purpose == "booking" or entity_type == "booking") and not entity_id:
+            return {"error": "entity_id is required for booking payments."}
+        if entity_type == "customer" and entity_id:
+            try:
+                cust_uuid = UUID(entity_id)
+                cust = await db.get(CustomerProfile, cust_uuid)
+                if cust is None or cust.tenant_id != tenant_id:
+                    return {"error": f"Customer entity '{entity_id}' not found for tenant."}
+            except ValueError:
+                pass  # non-UUID external customer identifier allowed
+
+        final_entity_id = entity_id or str(conversation_id)
+        amount_minor = int(round(amount_inr * 100))
+
+        # Prevent duplicate active payment links for the same entity, purpose, and amount
+        existing_link = (
+            await db.execute(
+                select(PaymentLink).where(
+                    PaymentLink.tenant_id == tenant_id,
+                    PaymentLink.purpose == purpose,
+                    PaymentLink.entity_type == entity_type,
+                    PaymentLink.entity_id == final_entity_id,
+                    PaymentLink.amount_minor == amount_minor,
+                    PaymentLink.currency == currency,
+                    PaymentLink.status.in_(["active", "pending"]),
+                ).limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing_link is not None:
+            return {
+                "plugin_id": "payments",
+                "tool_name": "create_payment_link",
+                "deduplicated": True,
+                "result": {
+                    "short_code": existing_link.short_code,
+                    "payment_link": f"/pay/{existing_link.short_code}",
+                    "amount_inr": amount_inr,
+                    "currency": currency,
+                    "status": existing_link.status,
+                },
+            }
+
         link = await create_dynamic_payment_link(
             db,
             scope="tenant",
             tenant_id=tenant_id,
-            purpose=str(arguments.get("purpose") or "custom"),
-            entity_type=str(arguments.get("entity_type") or "customer"),
-            entity_id=str(arguments.get("entity_id") or str(conversation_id)),
-            amount_minor=max(100, int(round(amount_inr * 100))),
+            purpose=purpose,
+            entity_type=entity_type,
+            entity_id=final_entity_id,
+            amount_minor=amount_minor,
+            currency=currency,
             description=str(arguments.get("description") or "AI Generated Payment Link"),
             created_by="ai_agent",
         )
         return {
             "plugin_id": "payments",
             "tool_name": "create_payment_link",
+            "deduplicated": False,
             "result": {
                 "short_code": link.short_code,
                 "payment_link": f"/pay/{link.short_code}",
                 "amount_inr": amount_inr,
+                "currency": currency,
                 "status": link.status,
             },
         }

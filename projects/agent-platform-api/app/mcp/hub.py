@@ -278,10 +278,33 @@ async def invoke_mcp_with_governance(
             return {"is_error": True, "error": f"Unsupported MCP primitive kind '{kind}'"}
 
         latency_ms = int((time.perf_counter() - started) * 1000)
-        conn.consecutive_failures = 0
-        conn.circuit_state = "closed"
-        conn.health_status = "healthy"
-        conn.avg_latency_ms = latency_ms
+        is_err = bool(res.get("is_error"))
+        err_text = str(res.get("error") or "").lower()
+        is_infra_err = is_err and (
+            res.get("error_category") == "infra_error"
+            or any(
+                tok in err_text
+                for tok in (
+                    "timeout", "timed out", "connection", "unreachable", "502", "503",
+                    "504", "500", "internal server", "transport", "eof", "broken pipe", "refused",
+                )
+            )
+        )
+
+        if is_infra_err:
+            conn.consecutive_failures = (conn.consecutive_failures or 0) + 1
+            conn.avg_latency_ms = latency_ms
+            if conn.consecutive_failures >= 3:
+                conn.circuit_state = "open"
+                conn.health_status = "quarantined"
+            res = {**res, "error_category": "infra_error"}
+        else:
+            conn.consecutive_failures = 0
+            conn.circuit_state = "closed"
+            conn.health_status = "healthy"
+            conn.avg_latency_ms = latency_ms
+            if is_err:
+                res = {**res, "error_category": "tool_error"}
 
         if conn.tenant_id is not None:
             db.add(
@@ -296,21 +319,23 @@ async def invoke_mcp_with_governance(
                             "server_id": str(conn.id),
                             "transport": conn.transport_type,
                             "server_version": conn.server_version or "1.0",
-                            "exit_status": 1 if res.get("is_error") else 0,
+                            "exit_status": 1 if is_err else 0,
+                            "error_category": res.get("error_category"),
                             "result": res,
                         }
                     ),
-                    status="error" if res.get("is_error") else "success",
+                    status="error" if is_err else "success",
                     latency_ms=latency_ms,
                     cost_inr=round(0.01 + (latency_ms / 10000.0), 4),
                 )
             )
-            await resolve_incident_by_key(
-                db,
-                tenant_id=conn.tenant_id,
-                source="mcp_server",
-                fingerprint_key=f"mcp:{conn.id}",
-            )
+            if not is_infra_err:
+                await resolve_incident_by_key(
+                    db,
+                    tenant_id=conn.tenant_id,
+                    source="mcp_server",
+                    fingerprint_key=f"mcp:{conn.id}",
+                )
         await db.commit()
         return res
     except Exception as exc:

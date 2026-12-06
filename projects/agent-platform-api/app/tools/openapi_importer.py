@@ -248,6 +248,18 @@ def _normalize_prop_schema(prop_def: Any, location: str) -> dict[str, Any]:
         "maxLength",
         "minimum",
         "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minItems",
+        "maxItems",
+        "uniqueItems",
+        "minProperties",
+        "maxProperties",
+        "default",
+        "nullable",
+        "readOnly",
+        "writeOnly",
     ):
         if constraint_key in prop_def:
             entry[constraint_key] = prop_def[constraint_key]
@@ -461,13 +473,13 @@ def parse_openapi_bundle(raw_spec: str | dict[str, Any]) -> ParsedOpenAPISpec:
 
                 if p_in == "formdata":
                     content_type = "multipart/form-data"
-                    p_schema = _resolve_ref(spec, param.get("schema") or {"type": param.get("type", "string")})
+                    p_schema = _resolve_ref(spec, param.get("schema") or param)
                     properties[p_name] = _normalize_prop_schema(p_schema, "multipart")
                     if param.get("required") and p_name not in required:
                         required.append(p_name)
                     continue
 
-                p_schema = _resolve_ref(spec, param.get("schema") or {"type": param.get("type", "string")})
+                p_schema = _resolve_ref(spec, param.get("schema") or param)
                 prop_entry = _normalize_prop_schema(p_schema, p_in)
                 if param.get("description") and not prop_entry.get("description"):
                     prop_entry["description"] = _normalize_description(str(param["description"]))

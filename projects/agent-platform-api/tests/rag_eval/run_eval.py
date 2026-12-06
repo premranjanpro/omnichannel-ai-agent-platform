@@ -56,6 +56,7 @@ async def evaluate_rag_dataset(
                 filename=doc_spec["filename"],
                 storage_path=f"eval://{doc_spec['filename']}",
                 status="queued",
+                version=int(doc_spec.get("version", 1)),
             )
             db.add(doc)
             await db.flush()
@@ -73,17 +74,27 @@ async def evaluate_rag_dataset(
                 file_bytes=doc_spec["content"].encode("utf-8"),
             )
             assert res_job.status == "completed", res_job.error_message
+            if doc_spec.get("superseded"):
+                doc.status = "superseded"
+                await db.commit()
 
-        # Run each query once with gate disabled at 0.0 to capture raw confidence & rank
+        # Run each query once with gate disabled at 0.0 to capture raw confidence, rank & citations
         for q in data["queries"]:
+            hist = q.get("history") or []
             res = await run_rag_pipeline(
                 db,
                 tenant_id=tenant.id,
                 knowledge_base_ids=[kb.id],
                 query=q["query"],
-                config=RagPipelineConfig(top_k=top_k, min_confidence=0.0, enable_query_rewrite=False),
+                history_user_texts=hist,
+                config=RagPipelineConfig(
+                    top_k=top_k,
+                    min_confidence=0.0,
+                    enable_query_rewrite=bool(hist),
+                ),
             )
             hit_files = [h.filename for h in res.hits]
+            cit_files = [c["filename"] for c in res.citations]
             exp = q.get("expected_doc")
             rank = (hit_files.index(exp) + 1) if (exp and exp in hit_files) else None
             per_query.append(
@@ -93,6 +104,7 @@ async def evaluate_rag_dataset(
                     "answerable": bool(q["answerable"]),
                     "expected_doc": exp,
                     "top_hit": hit_files[0] if hit_files else None,
+                    "citation_match": bool(exp and exp in cit_files),
                     "rank": rank,
                     "confidence": float(res.confidence),
                 }
@@ -105,6 +117,7 @@ async def evaluate_rag_dataset(
     recall_at_1 = sum(1 for r in answerable if r["rank"] == 1) / max(1, len(answerable))
     recall_at_k = sum(1 for r in answerable if r["rank"] is not None) / max(1, len(answerable))
     mrr = sum((1.0 / r["rank"]) for r in answerable if r["rank"] is not None) / max(1, len(answerable))
+    citation_accuracy = sum(1 for r in answerable if r["citation_match"]) / max(1, len(answerable))
 
     sweep: list[dict[str, Any]] = []
     for thr in thresholds:
@@ -135,6 +148,7 @@ async def evaluate_rag_dataset(
         "recall_at_1": round(recall_at_1, 4),
         "recall_at_k": round(recall_at_k, 4),
         "mrr": round(mrr, 4),
+        "citation_accuracy": round(citation_accuracy, 4),
         "threshold_sweep": sweep,
         "per_query": per_query,
     }
