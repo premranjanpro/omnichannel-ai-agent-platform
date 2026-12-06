@@ -32,7 +32,7 @@ UPLOAD_ROOT = Path("./var/uploads")
 class CreateKBRequest(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     description: str = Field(default="", max_length=1000)
-    embedding_provider: str = Field(default="mock", max_length=64)
+    embedding_provider: str = Field(default="auto", max_length=64)
     embedding_model: str = Field(default="text-embedding-3-small", max_length=120)
     embedding_dimensions: int = Field(default=128, ge=16, le=4096)
     audience_role: str = Field(default="all", max_length=64)
@@ -101,13 +101,21 @@ async def create_knowledge_base(
     db: AsyncSession = Depends(get_db),
 ) -> KBOut:
     assert auth.tenant is not None
+    emb_provider = body.embedding_provider
+    emb_model = body.embedding_model
+    emb_dims = body.embedding_dimensions
+    if emb_provider == "auto":
+        from app.embeddings.factory import resolve_default_embedding_config
+
+        emb_provider, emb_model, emb_dims = await resolve_default_embedding_config(db, auth.tenant.id)
+
     kb = KnowledgeBase(
         tenant_id=auth.tenant.id,
         name=body.name.strip(),
         description=body.description.strip(),
-        embedding_provider=body.embedding_provider,
-        embedding_model=body.embedding_model,
-        embedding_dimensions=body.embedding_dimensions,
+        embedding_provider=emb_provider,
+        embedding_model=emb_model,
+        embedding_dimensions=emb_dims,
         audience_role=body.audience_role.strip().lower() or "all",
     )
     db.add(kb)
@@ -252,6 +260,29 @@ async def clone_global_kb_template(
         audience_role=cloned_kb.audience_role,
         created_at=cloned_kb.created_at,
     )
+
+
+@router.get("/knowledge-bases/admin/global-templates")
+async def list_admin_global_kb_templates(
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, object]]:
+    rows = (
+        await db.execute(
+            select(KnowledgeBase).where(KnowledgeBase.tenant_id.is_(None)).order_by(KnowledgeBase.industry, KnowledgeBase.name)
+        )
+    ).scalars().all()
+    return [
+        {
+            "id": str(kb.id),
+            "name": kb.name,
+            "description": kb.description,
+            "industry": kb.industry,
+            "audience_role": kb.audience_role,
+            "template_public": bool(kb.template_public),
+        }
+        for kb in rows
+    ]
 
 
 @router.patch("/knowledge-bases/admin/global-templates/{kb_id}")

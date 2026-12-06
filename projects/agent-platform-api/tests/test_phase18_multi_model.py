@@ -28,6 +28,7 @@ async def test_global_and_tenant_multi_model_registry_and_reason_logs(
             "provider": "mock",
             "model_id": "global-gemini-flash",
             "is_default": True,
+            "is_public": True,
         },
     )
     assert g1.status_code == 201
@@ -41,6 +42,7 @@ async def test_global_and_tenant_multi_model_registry_and_reason_logs(
             "provider": "ollama",
             "model_id": "qwen2.5:14b",
             "base_url": "http://localhost:11434/v1",
+            "is_public": True,
         },
     )
     assert g_local.status_code == 201

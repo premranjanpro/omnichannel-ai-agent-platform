@@ -29,7 +29,7 @@ from app.llm.factory import resolve_llm_from_config
 from app.orchestration.planner import classify_intent_route
 from app.rag.pipeline import run_rag_pipeline
 from app.realtime.ws_manager import realtime_hub
-from app.tools.discovery import discover_relevant_tools, search_tools_catalog
+from app.tools.discovery import _tokenize, discover_relevant_tools, infer_intent_groups, search_tools_catalog
 from app.tools.policy import requires_tool_confirmation
 from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
 from app.workflows.conversational_flow import advance_conversation_flow
@@ -40,6 +40,15 @@ GLOBAL_LLM_FALLBACK_ERROR_MESSAGE = (
     "I am experiencing a temporary AI model service interruption. "
     "Our team has been notified automatically — please try again shortly or request a human agent."
 )
+
+
+def _is_compound_multi_step_request(text: str, tool_bindings: dict[str, Any]) -> bool:
+    """Detect compound multi-action requests (e.g. estimate + book + pay) that benefit from DAG planning."""
+    external_count = sum(1 for b in tool_bindings.values() if b.kind != "builtin_lifecycle")
+    if external_count < 2:
+        return False
+    groups = infer_intent_groups(_tokenize(text))
+    return len(groups) >= 2
 
 
 def _extract_llm_provider_error(exc: Exception) -> str:
@@ -449,10 +458,46 @@ async def run_agent_turn(
     final_reply = ""
     final_model = resolved_model_id
     llm_error_occurred = False
+    dag_handled = False
+
+    if msg.channel != "eval" and _is_compound_multi_step_request(msg.text, tool_bindings):
+        try:
+            from app.database.models import AgentExecutionStep
+            from app.orchestration.planner import create_and_run_orchestration
+
+            dag_run = await create_and_run_orchestration(
+                db,
+                tenant_id=msg.tenant_id,
+                agent_id=agent.id,
+                user_request=msg.text,
+                channel=msg.channel,
+                conversation_id=conversation.id,
+                intent="compound_multi_step",
+            )
+            step_rows = (
+                await db.execute(
+                    select(AgentExecutionStep)
+                    .where(AgentExecutionStep.run_id == dag_run.id)
+                    .order_by(AgentExecutionStep.step_order)
+                )
+            ).scalars().all()
+            if step_rows:
+                for sr in step_rows:
+                    actions_performed.append(
+                        {
+                            "tool_name": sr.tool_name or sr.step_key,
+                            "status": sr.status.lower(),
+                            "execution_run_id": str(dag_run.id),
+                        }
+                    )
+                final_reply = dag_run.final_response or f"Completed {len(step_rows)} workflow step(s) (Run {dag_run.status})."
+                dag_handled = True
+        except Exception:
+            dag_handled = False
 
     from app.incidents.service import report_incident, resolve_incident_by_key
 
-    for _step in range(max_tool_steps):
+    for _step in ([] if dag_handled else range(max_tool_steps)):
         try:
             llm_res = await provider.generate_with_tools(
                 llm_messages,
@@ -616,7 +661,8 @@ async def run_agent_turn(
                 )
             )
     else:
-        final_reply = "I have processed your request and escalated any remaining steps to our team so nothing is missed."
+        if not dag_handled:
+            final_reply = "I have processed your request and escalated any remaining steps to our team so nothing is missed."
 
     used_cfg = await db.get(AIModelConfig, chosen_model_id) if chosen_model_id else None
     deep_cfg = await db.get(AIModelConfig, sched_cfg.deep_model_id) if (sched_cfg and sched_cfg.deep_model_id) else None

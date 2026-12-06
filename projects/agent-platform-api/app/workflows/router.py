@@ -199,6 +199,27 @@ async def clone_global_flow_template(
     )
 
 
+@router.get("/flows/admin/global-templates")
+async def list_admin_global_flow_templates(
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(select(Flow).where(Flow.tenant_id.is_(None)).order_by(Flow.industry, Flow.name))
+    ).scalars().all()
+    return [
+        {
+            "id": str(f.id),
+            "name": f.name,
+            "description": f.description,
+            "industry": f.industry,
+            "template_public": bool(f.template_public),
+            "is_active": bool(f.is_active),
+        }
+        for f in rows
+    ]
+
+
 @router.patch("/flows/admin/global-templates/{flow_id}")
 async def update_admin_global_flow_template(
     flow_id: UUID,

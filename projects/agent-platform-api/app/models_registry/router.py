@@ -56,6 +56,21 @@ class ModelConfigOut(BaseModel):
     created_at: datetime
 
 
+async def get_default_public_global_model(db: AsyncSession) -> AIModelConfig | None:
+    """Return the Superadmin's default active+public global model (or latest active+public)."""
+    res = await db.execute(
+        select(AIModelConfig)
+        .where(
+            AIModelConfig.tenant_id.is_(None),
+            AIModelConfig.is_active.is_(True),
+            AIModelConfig.is_public.is_(True),
+        )
+        .order_by(desc(AIModelConfig.is_default), desc(AIModelConfig.created_at))
+        .limit(1)
+    )
+    return res.scalar_one_or_none()
+
+
 def _to_out(m: AIModelConfig) -> ModelConfigOut:
     scope = (
         "local_hosted"
@@ -99,6 +114,13 @@ async def _create_model_entry(
         db.add(vault)
         await db.flush()
         vault_id = vault.id
+
+    if body.is_default and tenant_id is None:
+        prev_globals = (
+            await db.execute(select(AIModelConfig).where(AIModelConfig.tenant_id.is_(None)))
+        ).scalars().all()
+        for pm in prev_globals:
+            pm.is_default = False
 
     cfg = AIModelConfig(
         tenant_id=tenant_id,
@@ -176,6 +198,12 @@ async def update_global_model(
     if body.is_public is not None:
         cfg.is_public = body.is_public
     if body.is_default is not None:
+        if body.is_default:
+            prev_globals = (
+                await db.execute(select(AIModelConfig).where(AIModelConfig.tenant_id.is_(None), AIModelConfig.id != cfg.id))
+            ).scalars().all()
+            for pm in prev_globals:
+                pm.is_default = False
         cfg.is_default = body.is_default
     await db.commit()
     await db.refresh(cfg)
@@ -218,6 +246,12 @@ async def update_tenant_model(
     if body.is_active is not None:
         cfg.is_active = body.is_active
     if body.is_default is not None:
+        if body.is_default:
+            prev_globals = (
+                await db.execute(select(AIModelConfig).where(AIModelConfig.tenant_id.is_(None), AIModelConfig.id != cfg.id))
+            ).scalars().all()
+            for pm in prev_globals:
+                pm.is_default = False
         cfg.is_default = body.is_default
     await db.commit()
     await db.refresh(cfg)

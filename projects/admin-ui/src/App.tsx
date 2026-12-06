@@ -9,6 +9,7 @@ import CustomersPanel, { CustomerProfileItem } from './CustomersPanel';
 import DashboardPanel from './DashboardPanel';
 import EvalsPanel from './EvalsPanel';
 import FlowBuilder from './FlowBuilder';
+import HelpCenterPage from './HelpCenterPage';
 import LiveInbox from './LiveInbox';
 import Modal from './Modal';
 import PaymentsPanel from './PaymentsPanel';
@@ -19,6 +20,7 @@ import ReportsPanel from './ReportsPanel';
 import SettingsPanel from './SettingsPanel';
 import SetupCoachBar from './SetupCoachBar';
 import { DefaultQuotaModal, TenantQuotaModal } from './SuperadminQuotaModal';
+import SuperadminTemplatesPanel from './SuperadminTemplatesPanel';
 import TeamPanel from './TeamPanel';
 import TemplatesPanel from './TemplatesPanel';
 import VoicePanel from './VoicePanel';
@@ -209,12 +211,13 @@ type TabKey =
   | 'payments'
   | 'team'
   | 'reports'
-  | 'superadmin';
+  | 'superadmin'
+  | 'help';
 
 const VALID_TABS: TabKey[] = [
   'dashboard', 'agents', 'models', 'flows', 'rag', 'plugins', 'apis', 'wa', 'templates',
   'voice', 'roles', 'contacts', 'customers', 'inbox', 'approvals', 'evals',
-  'campaigns', 'payments', 'team', 'reports', 'superadmin',
+  'campaigns', 'payments', 'team', 'reports', 'superadmin', 'help',
 ];
 
 function getInitialTabFromUrl(): TabKey {
@@ -1395,6 +1398,13 @@ export default function App() {
             </div>
           );
         })}
+        <button
+          className={`top-nav-btn ${tab === 'help' ? 'active' : ''}`}
+          style={{ marginLeft: 'auto' }}
+          onClick={() => { setTab('help'); setOpenNavGroup(null); }}
+        >
+          ? Help
+        </button>
       </nav>
 
       <main className="main-content">
@@ -1533,6 +1543,7 @@ export default function App() {
               if (me) void refreshTenantData(token, me);
             }}
           />
+          <SuperadminTemplatesPanel token={token} onNotice={setNotice} />
           <div className="card">
             <h3 style={{ marginTop: 0 }}>Global Q&amp;A Audit Logs ({adminLogs.length})</h3>
             <table className="data-table">
@@ -1553,6 +1564,10 @@ export default function App() {
             </table>
           </div>
         </div>
+      )}
+
+      {tab === 'help' && (
+        <HelpCenterPage onNavigate={(p) => setTab(p as TabKey)} />
       )}
 
       {tab === 'agents' && (

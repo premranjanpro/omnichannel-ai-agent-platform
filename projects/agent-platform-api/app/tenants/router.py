@@ -1229,6 +1229,9 @@ async def apply_industry_template(
             db.add(TenantRole(tenant_id=tid, role_key=role_key, display_name=display_name, description=desc))
 
     # 2. Starter Agent (optionally switch active public agent to the new industry)
+    from app.models_registry.router import get_default_public_global_model
+
+    default_global = await get_default_public_global_model(db)
     if body.switch_public_agent:
         existing_public = (
             await db.execute(select(Agent).where(Agent.tenant_id == tid, Agent.is_public.is_(True)))
@@ -1249,6 +1252,9 @@ async def apply_industry_template(
             public_slug=f"{auth.tenant.slug}-{ag_slug}",
             industry=tpl["industry"],
             system_prompt=tpl["system_prompt"],
+            llm_provider=default_global.provider if default_global else "mock",
+            llm_model=default_global.model_id if default_global else "mock-gpt-4o",
+            model_config_id=default_global.id if default_global else None,
             is_public=True,
             status="active",
         )
@@ -1260,6 +1266,8 @@ async def apply_industry_template(
                 tenant_id=tid,
                 persona_tone="friendly_concierge",
                 persona_goal=f"Help {tpl['industry']} customers end-to-end.",
+                fast_model_id=default_global.id if default_global else None,
+                deep_model_id=default_global.id if default_global else None,
             )
         )
     elif body.switch_public_agent:

@@ -214,6 +214,23 @@ async def create_agent(
                 detail="Model config not found for this tenant",
             )
 
+    from app.models_registry.router import get_default_public_global_model
+
+    chosen_model_config_id = body.model_config_id
+    chosen_provider = body.llm_provider
+    chosen_model = body.llm_model
+    chosen_fast_id = body.fast_model_id
+    chosen_deep_id = body.deep_model_id
+
+    if chosen_model_config_id is None and chosen_provider == "mock":
+        default_global = await get_default_public_global_model(db)
+        if default_global is not None:
+            chosen_model_config_id = default_global.id
+            chosen_provider = default_global.provider
+            chosen_model = default_global.model_id
+            chosen_fast_id = chosen_fast_id or default_global.id
+            chosen_deep_id = chosen_deep_id or default_global.id
+
     public_slug = f"{auth.tenant.slug}-{body.slug}"
     agent = Agent(
         tenant_id=auth.tenant.id,
@@ -222,9 +239,9 @@ async def create_agent(
         public_slug=public_slug,
         industry=body.industry,
         system_prompt=body.system_prompt,
-        llm_provider=body.llm_provider,
-        llm_model=body.llm_model,
-        model_config_id=body.model_config_id,
+        llm_provider=chosen_provider,
+        llm_model=chosen_model,
+        model_config_id=chosen_model_config_id,
         temperature=body.temperature,
         is_public=body.is_public,
         status="active",
@@ -237,8 +254,8 @@ async def create_agent(
         persona_tone=body.persona_tone,
         persona_goal=body.persona_goal.strip(),
         guardrails=body.guardrails.strip(),
-        fast_model_id=body.fast_model_id,
-        deep_model_id=body.deep_model_id,
+        fast_model_id=chosen_fast_id,
+        deep_model_id=chosen_deep_id,
         short_query_max_words=body.short_query_max_words,
         bg_enabled=body.bg_enabled,
         schedule_frequency=body.schedule_frequency,
@@ -430,6 +447,9 @@ async def clone_global_template_to_tenant(
     if tpl is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Global agent template not found or not public")
 
+    from app.models_registry.router import get_default_public_global_model
+
+    default_global = await get_default_public_global_model(db)
     b_name = auth.tenant.name
     meta = tpl.template_meta_json or {}
     short_suffix = uuid4().hex[:5]
@@ -442,6 +462,9 @@ async def clone_global_template_to_tenant(
         public_slug=f"{auth.tenant.slug}-{new_slug}"[:140],
         industry=tpl.industry,
         system_prompt=render_template_text(tpl.system_prompt, business_name=b_name, industry=tpl.industry),
+        llm_provider=default_global.provider if default_global else "mock",
+        llm_model=default_global.model_id if default_global else "mock-gpt-4o",
+        model_config_id=default_global.id if default_global else None,
         is_public=False,
         template_public=False,
         status="active",
@@ -455,6 +478,8 @@ async def clone_global_template_to_tenant(
         persona_tone=str(meta.get("persona_tone") or "problem_solver"),
         persona_goal=render_template_text(str(meta.get("persona_goal") or ""), business_name=b_name, industry=tpl.industry),
         guardrails=render_template_text(str(meta.get("guardrails") or ""), business_name=b_name, industry=tpl.industry),
+        fast_model_id=default_global.id if default_global else None,
+        deep_model_id=default_global.id if default_global else None,
     )
     db.add(cfg)
     await db.commit()

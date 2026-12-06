@@ -11,7 +11,12 @@ DEFAULT_EMBED_BASE_URLS = {
 }
 
 
-def get_embedding_provider(provider_name: str | None = None) -> EmbeddingProvider:
+def get_embedding_provider(
+    provider_name: str | None = None,
+    *,
+    api_key_override: str | None = None,
+    base_url_override: str | None = None,
+) -> EmbeddingProvider:
     settings = get_settings()
     selected = (provider_name or settings.embedding_provider or "mock").strip().lower()
     if selected == "mock":
@@ -21,8 +26,8 @@ def get_embedding_provider(provider_name: str | None = None) -> EmbeddingProvide
             )
         return MockEmbeddingProvider()
 
-    base_url = settings.llm_base_url or DEFAULT_EMBED_BASE_URLS.get(selected, "")
-    api_key = settings.llm_api_key
+    base_url = base_url_override or settings.llm_base_url or DEFAULT_EMBED_BASE_URLS.get(selected, "")
+    api_key = api_key_override or settings.llm_api_key
     if not base_url:
         raise ValueError(f"Unsupported embedding provider '{selected}'")
     return OpenAICompatibleEmbeddingProvider(
@@ -30,3 +35,32 @@ def get_embedding_provider(provider_name: str | None = None) -> EmbeddingProvide
         api_key=api_key,
         base_url=base_url,
     )
+
+
+async def resolve_default_embedding_config(db, tenant_id) -> tuple[str, str, int]:
+    """Pick a live embedding provider (Gemini/OpenAI) if configured for tenant or public global, else mock."""
+    import uuid
+    from sqlalchemy import desc, or_, select
+    from app.database.models import AIModelConfig
+
+    tid = uuid.UUID(str(tenant_id)) if tenant_id and not isinstance(tenant_id, uuid.UUID) else tenant_id
+    res = await db.execute(
+        select(AIModelConfig)
+        .where(
+            AIModelConfig.provider.in_(["gemini", "openai"]),
+            AIModelConfig.is_active.is_(True),
+            AIModelConfig.vault_entry_id.is_not(None),
+            or_(
+                AIModelConfig.tenant_id == tid,
+                AIModelConfig.tenant_id.is_(None) & AIModelConfig.is_public.is_(True),
+            ),
+        )
+        .order_by(desc(AIModelConfig.tenant_id.is_not(None)), desc(AIModelConfig.is_default))
+        .limit(1)
+    )
+    cfg = res.scalar_one_or_none()
+    if cfg is not None:
+        if cfg.provider == "gemini":
+            return "gemini", "gemini-embedding-001", 128
+        return "openai", "text-embedding-3-small", 128
+    return "mock", "text-embedding-3-small", 128
