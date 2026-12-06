@@ -838,16 +838,61 @@ async def playground_chat_with_agent(
 @router.post("/{agent_id}/publish", response_model=AgentOut)
 async def publish_agent(
     agent_id: UUID,
+    enforce_eval_gate: bool = False,
     auth: AuthContext = Depends(require_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> AgentOut:
-    """Publish current agent configuration as a versioned snapshot."""
+    """Publish current agent configuration as a versioned snapshot (with optional EvalSuite regression gate)."""
     assert auth.tenant is not None
     agent = (
         await db.execute(select(Agent).where(Agent.id == agent_id, Agent.tenant_id == auth.tenant.id))
     ).scalar_one_or_none()
     if agent is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    if enforce_eval_gate:
+        from app.database.models import EvalSuite
+        from app.orchestration.runtime import CanonicalMessage, run_agent_turn
+
+        suite = (
+            await db.execute(
+                select(EvalSuite)
+                .where(EvalSuite.tenant_id == auth.tenant.id, EvalSuite.agent_id == agent.id)
+                .order_by(EvalSuite.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if suite is not None and suite.test_cases_json:
+            passed = 0
+            cases = list(suite.test_cases_json)
+            for tc in cases:
+                prompt = str(tc.get("prompt") or tc.get("query") or "").strip()
+                if not prompt:
+                    continue
+                turn = await run_agent_turn(
+                    db,
+                    msg=CanonicalMessage(
+                        tenant_id=auth.tenant.id,
+                        agent_id=agent.id,
+                        channel="playground",
+                        text=prompt,
+                        external_user_id=f"eval-gate-{agent.id}",
+                    ),
+                )
+                expected_kw = [str(k).lower() for k in (tc.get("expected_keywords") or [])]
+                reply_low = (turn.reply or "").lower()
+                if turn.reply and all(k in reply_low for k in expected_kw):
+                    passed += 1
+            pass_rate = passed / max(1, len(cases))
+            suite.last_pass_rate = round(pass_rate, 4)
+            suite.last_passed = pass_rate >= suite.min_pass_rate
+            await db.commit()
+            if not suite.last_passed:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Publish blocked by EvalSuite gate: pass_rate={pass_rate:.2f} < min_pass_rate={suite.min_pass_rate:.2f}",
+                )
+
     cfg = (
         await db.execute(select(AgentScheduleConfig).where(AgentScheduleConfig.agent_id == agent.id))
     ).scalar_one_or_none()

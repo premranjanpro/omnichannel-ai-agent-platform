@@ -201,7 +201,10 @@ Each phase ends with: tests green locally, CI green on GitHub (I will check the 
 **Exit:** every Phase 3–5 backend endpoint is reachable from the UI and has at least one test.
 
 ### Phase F — Product differentiators (ongoing)
-Agent regression suites (item 8), Capability Engine v2, Contract Intelligence v2, retrieval upgrades, observability, multi-language UX, voice media worker, billing.
+- [x] Agent Regression Gate on Publish (`enforce_eval_gate=true` on `POST /api/v1/agents/{id}/publish` running `EvalSuite` cases in `dry_run` mode).
+- [x] Orchestration Observability Metrics (`GET /api/v1/ops/orchestration-metrics` — status breakdown + `planner_fallback_rate`).
+- [x] Onboarding Run Tracking (`AuditLog` persistence + `GET /api/v1/tenants/me/onboarding-status`).
+- [ ] Remaining: `App.tsx` route splitting, Playwright CI job, OpenTelemetry spans, and live Meta WABA credential verification.
 
 ---
 

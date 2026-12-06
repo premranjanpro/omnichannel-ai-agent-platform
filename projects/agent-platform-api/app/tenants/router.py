@@ -1499,6 +1499,26 @@ async def run_intelligent_onboarding_pipeline(
             published = True
     steps_summary.append({"step": "publish", "status": "completed" if published else "skipped"})
 
+    from app.database.models import AuditLog
+
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id if auth.user else None,
+            action="tenant.onboarding_pipeline",
+            target_type="tenant",
+            target_id=str(auth.tenant.id),
+            details_json={
+                "template_key": body.template_key,
+                "agent_id": str(agent_id),
+                "knowledge_base_id": str(kb_id),
+                "published": published,
+                "steps": steps_summary,
+            },
+        )
+    )
+    await db.commit()
+
     return {
         "status": "completed",
         "agent_id": str(agent_id),
@@ -1509,3 +1529,28 @@ async def run_intelligent_onboarding_pipeline(
         "verification_reply": verify_turn.reply,
         "steps": steps_summary,
     }
+
+
+@router.get("/me/onboarding-status")
+async def get_onboarding_pipeline_status(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return the latest recorded onboarding pipeline run and step statuses for the tenant."""
+    from app.database.models import AuditLog
+
+    assert auth.tenant is not None
+    log = (
+        await db.execute(
+            select(AuditLog)
+            .where(
+                AuditLog.tenant_id == auth.tenant.id,
+                AuditLog.action == "tenant.onboarding_pipeline",
+            )
+            .order_by(AuditLog.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if log is None:
+        return {"has_run": False, "steps": []}
+    return {"has_run": True, "recorded_at": log.created_at.isoformat(), **(log.details_json or {})}

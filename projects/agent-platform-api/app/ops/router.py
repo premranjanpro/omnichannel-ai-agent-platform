@@ -673,3 +673,32 @@ async def billing_webhook(
     )
     await db.commit()
     return {"status": "updated", "tenant_id": str(body.tenant_id), "plan": body.plan}
+
+
+@router.get("/ops/orchestration-metrics")
+async def get_orchestration_metrics(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return DAG orchestration run counts by status and planner fallback rate for observability."""
+    from app.database.models import AgentExecutionRun
+
+    assert auth.tenant is not None
+    runs = (
+        await db.execute(
+            select(AgentExecutionRun).where(AgentExecutionRun.tenant_id == auth.tenant.id)
+        )
+    ).scalars().all()
+    by_status: dict[str, int] = {}
+    fallback_count = 0
+    for r in runs:
+        by_status[r.status] = by_status.get(r.status, 0) + 1
+        if isinstance(r.context_json, dict) and r.context_json.get("planner_fallback_reason"):
+            fallback_count += 1
+    total = len(runs)
+    return {
+        "total_runs": total,
+        "by_status": by_status,
+        "planner_fallback_count": fallback_count,
+        "planner_fallback_rate": round(fallback_count / total, 4) if total else 0.0,
+    }
