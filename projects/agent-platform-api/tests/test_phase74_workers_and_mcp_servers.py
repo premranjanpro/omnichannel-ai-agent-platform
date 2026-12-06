@@ -173,3 +173,33 @@ async def test_workers_eval_all_keywords_and_campaign_failed_status(test_session
     )
     assert camp_res["status"] == "failed"
     assert camp_res["failed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_mcp_http_bearer_auth_middleware(monkeypatch):
+    import httpx
+
+    _ensure_path(MCP_DIR)
+    mcp_srv = importlib.import_module("app.server")
+
+    monkeypatch.setenv("MCP_SHARED_SECRET", "http-bearer-secret")
+    asgi_app = mcp_srv.build_authenticated_http_app()
+    transport = httpx.ASGITransport(app=asgi_app)
+    async with asgi_app.router.lifespan_context(asgi_app):
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+            unauth = await c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+            assert unauth.status_code == 401
+
+            wrong = await c.post(
+                "/mcp",
+                headers={"Authorization": "Bearer wrong-token"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+            )
+            assert wrong.status_code == 401
+
+            ok = await c.post(
+                "/mcp",
+                headers={"Authorization": "Bearer http-bearer-secret"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+            )
+            assert ok.status_code != 401

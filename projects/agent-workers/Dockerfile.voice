@@ -1,0 +1,10 @@
+FROM python:3.12-slim
+
+WORKDIR /app/projects/agent-workers
+
+COPY projects/agent-workers/requirements.txt /tmp/voice-requirements.txt
+RUN pip install --no-cache-dir -r /tmp/voice-requirements.txt
+
+COPY projects/agent-workers /app/projects/agent-workers
+
+CMD ["python", "voice_worker.py", "start"]

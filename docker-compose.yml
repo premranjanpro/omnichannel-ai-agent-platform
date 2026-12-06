@@ -119,6 +119,43 @@ services:
     ports:
       - "8001:8001"
 
+  mcp-servers:
+    build:
+      context: .
+      dockerfile: projects/mcp-servers/Dockerfile
+    container_name: ai-agent-mcp-servers
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ai_agent}:${POSTGRES_PASSWORD:-CHANGE_ME_LOCAL_ONLY}@postgres:5432/${POSTGRES_DB:-ai_agent_platform}
+      MCP_SERVER_HOST: 0.0.0.0
+      MCP_SERVER_PORT: 8002
+      MCP_SHARED_SECRET: ${MCP_SHARED_SECRET:-}
+    ports:
+      - "8002:8002"
+
+  voice-worker:
+    build:
+      context: .
+      dockerfile: projects/agent-workers/Dockerfile.voice
+    container_name: ai-agent-voice-worker
+    profiles: ["voice"]
+    restart: unless-stopped
+    depends_on:
+      - agent-platform-api
+    environment:
+      AGENT_PLATFORM_API_URL: http://agent-platform-api:8000
+      VOICE_WEBHOOK_SECRET: ${VOICE_WEBHOOK_SECRET:-}
+      LIVEKIT_URL: ${LIVEKIT_URL:-}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
+      ELEVEN_API_KEY: ${ELEVEN_API_KEY:-}
+
 volumes:
   postgres_data:
   redis_data:

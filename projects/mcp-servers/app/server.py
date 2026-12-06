@@ -332,11 +332,35 @@ def customer_support_prompt(industry: str = "general", language: str = "en") -> 
     )
 
 
+def build_authenticated_http_app():
+    """Wrap MCP Streamable HTTP ASGI app with Bearer / X-MCP-Secret auth when MCP_SHARED_SECRET is set."""
+    import hmac
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.responses import JSONResponse
+
+    app = mcp_server.streamable_http_app()
+
+    class _MCPAuthMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            expected = (os.getenv("MCP_SHARED_SECRET") or "").strip()
+            if expected:
+                auth_hdr = (request.headers.get("authorization") or "").strip()
+                bearer = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+                x_secret = (request.headers.get("x-mcp-secret") or "").strip()
+                provided = bearer or x_secret
+                if not provided or not hmac.compare_digest(provided, expected):
+                    return JSONResponse({"detail": "Unauthorized MCP caller"}, status_code=401)
+            return await call_next(request)
+
+    app.add_middleware(_MCPAuthMiddleware)
+    return app
+
+
 if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(
-        mcp_server.streamable_http_app(),
+        build_authenticated_http_app(),
         host=os.getenv("MCP_SERVER_HOST", "0.0.0.0"),
         port=int(os.getenv("MCP_SERVER_PORT", "8002")),
     )

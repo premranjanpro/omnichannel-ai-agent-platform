@@ -77,6 +77,12 @@ jobs:
         run: |
           python -m alembic upgrade head
           python -m pytest tests/test_pg_integration.py tests/test_phase48_postgres_rls_live.py -q
+      - name: Check Alembic schema drift (advisory)
+        working-directory: projects/agent-platform-api
+        continue-on-error: true
+        env:
+          DATABASE_URL: postgresql+psycopg://ai_agent:ci_pg_password@localhost:5432/ai_agent_platform
+        run: python -m alembic check
 
   frontend-build:
     runs-on: ubuntu-latest
