@@ -17,6 +17,7 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    op.alter_column("agents", "tenant_id", existing_type=sa.Uuid(), nullable=True)
     op.add_column("agents", sa.Column("template_public", sa.Boolean(), nullable=False, server_default="false"))
     op.add_column("agents", sa.Column("template_meta_json", sa.JSON(), nullable=True))
 
@@ -24,3 +25,4 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_column("agents", "template_meta_json")
     op.drop_column("agents", "template_public")
+    op.alter_column("agents", "tenant_id", existing_type=sa.Uuid(), nullable=False)
