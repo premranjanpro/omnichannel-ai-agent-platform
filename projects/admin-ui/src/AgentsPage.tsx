@@ -134,6 +134,7 @@ export default function AgentsPage({
   const [channelMap, setChannelMap] = useState<Record<string, AgentChannelMapItem>>({});
   const [globalTemplates, setGlobalTemplates] = useState<GlobalTemplateItem[]>([]);
   const [cloningId, setCloningId] = useState<string | null>(null);
+  const [viewingTemplate, setViewingTemplate] = useState<GlobalTemplateItem | null>(null);
 
   useEffect(() => {
     void apiRequest<AgentChannelMapItem[]>('/api/v1/agents/channel-map', {}, token)
@@ -529,15 +530,25 @@ export default function AgentsPage({
                 </div>
                 <div style={{ fontSize: 11.5, color: '#475569' }}>{tpl.persona_goal || tpl.system_prompt}</div>
                 <div style={{ fontSize: 11, color: '#64748b' }}>Tone: {tpl.persona_tone}</div>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ padding: '5px 10px', fontSize: 12, marginTop: 2 }}
-                  disabled={cloningId === tpl.id}
-                  onClick={() => void cloneTemplate(tpl)}
-                >
-                  {cloningId === tpl.id ? 'Copying...' : '+ Copy & Add to Account'}
-                </button>
+                <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: '5px 10px', fontSize: 12 }}
+                    onClick={() => setViewingTemplate(tpl)}
+                  >
+                    View
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{ padding: '5px 10px', fontSize: 12, flex: 1 }}
+                    disabled={cloningId === tpl.id}
+                    onClick={() => void cloneTemplate(tpl)}
+                  >
+                    {cloningId === tpl.id ? 'Copying...' : '+ Copy & Add to Account'}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1043,6 +1054,56 @@ export default function AgentsPage({
                 </div>
               ))
             )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Template Preview Modal */}
+      <Modal
+        title={viewingTemplate ? `Template Preview — ${viewingTemplate.name}` : 'Template Preview'}
+        open={Boolean(viewingTemplate)}
+        onClose={() => setViewingTemplate(null)}
+      >
+        {viewingTemplate && (
+          <div style={{ display: 'grid', gap: 10, fontSize: 12.5 }}>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className="badge" style={{ textTransform: 'capitalize' }}>Industry: {viewingTemplate.industry}</span>
+              <span className="badge">Tone: {viewingTemplate.persona_tone}</span>
+              <span className="badge">Slug: {viewingTemplate.slug}</span>
+            </div>
+            <div>
+              <strong>Persona Goal</strong>
+              <div style={{ marginTop: 4, padding: 8, background: '#f8fafc', borderRadius: 6, border: '1px solid #e2e8f0' }}>
+                {viewingTemplate.persona_goal || '—'}
+              </div>
+            </div>
+            <div>
+              <strong>System Prompt</strong>
+              <pre style={{ marginTop: 4, padding: 10, background: '#0f172a', color: '#e2e8f0', borderRadius: 8, fontSize: 11.5, whiteSpace: 'pre-wrap', maxHeight: 220, overflowY: 'auto' }}>
+                {viewingTemplate.system_prompt}
+              </pre>
+            </div>
+            <div>
+              <strong>Guardrails</strong>
+              <div style={{ marginTop: 4, padding: 8, background: '#fefce8', borderRadius: 6, border: '1px solid #fde047' }}>
+                {viewingTemplate.guardrails || 'Standard platform safety & grounding guardrails'}
+              </div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+              <button type="button" className="btn" onClick={() => setViewingTemplate(null)}>Close</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={cloningId === viewingTemplate.id}
+                onClick={() => {
+                  const tpl = viewingTemplate;
+                  setViewingTemplate(null);
+                  void cloneTemplate(tpl);
+                }}
+              >
+                {cloningId === viewingTemplate.id ? 'Copying...' : '+ Copy & Add to Account'}
+              </button>
+            </div>
           </div>
         )}
       </Modal>

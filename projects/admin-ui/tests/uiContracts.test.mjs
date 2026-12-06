@@ -29,6 +29,8 @@ test('UI components wire Capability Graph, Safe Sync, Pre-Publish Verify, and On
   const agents = fs.readFileSync(path.join(srcDir, 'AgentsPage.tsx'), 'utf8');
   assert.match(agents, /runAgentPlaygroundVerify/);
   assert.match(agents, /Pre-Publish Verify/);
+  assert.match(agents, /setViewingTemplate/);
+  assert.match(agents, /Template Preview/);
 
   const onboarding = fs.readFileSync(path.join(srcDir, 'BusinessOnboardingBanner.tsx'), 'utf8');
   assert.match(onboarding, /runTenantOnboardingPipeline/);
