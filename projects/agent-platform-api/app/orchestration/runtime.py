@@ -501,39 +501,78 @@ async def run_agent_turn(
                         "error": f"Tool '{tc.name}' is not enabled for this agent",
                         "recovery_hint": "Do not retry this tool. Answer using RAG or offer human handoff.",
                     }
-                elif (
-                    binding.api_tool is not None
-                    and requires_tool_confirmation(binding.api_tool)
-                    and not bool((msg.metadata or {}).get("confirmed_action"))
-                ):
-                    tool_out = {
-                        "confirmation_required": True,
-                        "tool_name": tc.name,
-                        "arguments": tc.arguments,
-                        "instruction": (
-                            f"This is a sensitive action ({tc.name}). Ask the customer to explicitly confirm "
-                            "before executing it."
-                        ),
-                    }
-                    actions_performed.append({"tool_name": tc.name, "status": "awaiting_confirmation"})
                 else:
-                    try:
-                        tool_out = await execute_unified_tool(
-                            db,
-                            tenant_id=msg.tenant_id,
-                            agent_id=agent.id,
-                            conversation_id=conversation.id,
-                            binding=binding,
-                            arguments=tc.arguments,
-                            server_approved=bool((msg.metadata or {}).get("confirmed_action")),
-                        )
-                        actions_performed.append(tool_out)
-                    except Exception as exc:
+                    req_fields = list((binding.spec.parameters_schema or {}).get("required") or [])
+                    args_dict = tc.arguments or {}
+                    missing_fields = [
+                        f for f in req_fields if f not in args_dict or args_dict[f] is None or args_dict[f] == ""
+                    ]
+                    if missing_fields:
                         tool_out = {
-                            "error": f"Tool execution failed: {exc}",
-                            "recovery_hint": "Explain the temporary issue politely and offer human operator handoff.",
+                            "clarification_needed": True,
+                            "tool_name": tc.name,
+                            "missing_fields": missing_fields,
+                            "instruction": (
+                                f"Ask the user clearly for these missing required details before calling '{tc.name}': "
+                                f"{', '.join(missing_fields)}."
+                            ),
                         }
-                        actions_performed.append({"tool_name": tc.name, "result": tool_out})
+                        actions_performed.append(
+                            {
+                                "tool_name": tc.name,
+                                "status": "clarification_needed",
+                                "missing_fields": missing_fields,
+                            }
+                        )
+                    elif (
+                        binding.api_tool is not None
+                        and requires_tool_confirmation(binding.api_tool)
+                        and not bool((msg.metadata or {}).get("confirmed_action"))
+                    ):
+                        tool_out = {
+                            "confirmation_required": True,
+                            "tool_name": tc.name,
+                            "arguments": tc.arguments,
+                            "instruction": (
+                                f"This is a sensitive action ({tc.name}). Ask the customer to explicitly confirm "
+                                "before executing it."
+                            ),
+                        }
+                        actions_performed.append({"tool_name": tc.name, "status": "awaiting_confirmation"})
+                    else:
+                        try:
+                            tool_out = await execute_unified_tool(
+                                db,
+                                tenant_id=msg.tenant_id,
+                                agent_id=agent.id,
+                                conversation_id=conversation.id,
+                                binding=binding,
+                                arguments=args_dict,
+                                server_approved=bool((msg.metadata or {}).get("confirmed_action")),
+                            )
+                            if (
+                                binding.api_tool is not None
+                                and getattr(binding.api_tool, "capability_group", "") in {"booking", "cancellation"}
+                                and isinstance(tool_out, dict)
+                                and not tool_out.get("error")
+                            ):
+                                lookup_candidates = [
+                                    b_name
+                                    for b_name, b_obj in tool_bindings.items()
+                                    if b_obj.api_tool is not None
+                                    and getattr(b_obj.api_tool, "capability_group", "") == "lookup"
+                                ]
+                                if lookup_candidates:
+                                    tool_out["verification_hint"] = (
+                                        f"Verify the final state using lookup tool(s): {', '.join(lookup_candidates[:2])}"
+                                    )
+                            actions_performed.append(tool_out)
+                        except Exception as exc:
+                            tool_out = {
+                                "error": f"Tool execution failed: {exc}",
+                                "recovery_hint": "Explain the temporary issue politely and offer human operator handoff.",
+                            }
+                            actions_performed.append({"tool_name": tc.name, "result": tool_out})
             llm_messages.append(
                 ChatMessage(
                     role="tool",

@@ -53,8 +53,11 @@ async def collect_agent_tools(
     agent_id: UUID,
     audience_role: str = "all",
     include_workflows: bool = False,
+    respect_agent_allowlist: bool = True,
 ) -> dict[str, RegisteredToolBinding]:
     """Gather all enabled plugins, approved OpenAPI tools, and MCP tools for an agent."""
+    from app.database.models import AgentScheduleConfig
+
     bindings: dict[str, RegisteredToolBinding] = {}
 
     # 1. Tenant's enabled Marketplace Plugins (Calendar, Gmail, Razorpay, Webhook, etc.)
@@ -215,6 +218,24 @@ async def collect_agent_tools(
                     risk_level="write",
                     timeout_sec=30.0,
                 )
+
+    if respect_agent_allowlist:
+        allowed_raw = (
+            await db.execute(
+                select(AgentScheduleConfig.allowed_tool_names_json).where(
+                    AgentScheduleConfig.agent_id == agent_id,
+                    AgentScheduleConfig.tenant_id == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if allowed_raw:
+            allowed_set = {str(x) for x in allowed_raw if x}
+            if allowed_set:
+                bindings = {
+                    name: b
+                    for name, b in bindings.items()
+                    if name in allowed_set or (b.raw_tool_name and b.raw_tool_name in allowed_set)
+                }
 
     return bindings
 

@@ -27,12 +27,35 @@ def _tokenize(text: str) -> set[str]:
     return tokens
 
 
+_INTENT_GROUP_KEYWORDS: dict[str, set[str]] = {
+    "cancellation": {"cancel", "cancellation", "radd", "refund", "abort", "delete", "void"},
+    "booking": {"book", "booking", "create", "reserve", "schedule", "appointment", "order", "confirm"},
+    "search": {"search", "find", "list", "available", "slot", "doctor", "fare", "price", "estimate", "kitna", "rate"},
+    "lookup": {"status", "lookup", "track", "check", "detail", "kahan", "verify"},
+    "payment": {"pay", "payment", "checkout", "invoice", "wallet", "bill"},
+}
+
+
+def infer_intent_groups(query_tokens: set[str]) -> set[str]:
+    """Infer business capability groups from natural language query tokens."""
+    matched: set[str] = set()
+    for group, keywords in _INTENT_GROUP_KEYWORDS.items():
+        if query_tokens & keywords:
+            matched.add(group)
+    return matched
+
+
 def score_tool_binding(query_tokens: set[str], name: str, binding: "RegisteredToolBinding") -> float:
-    """Compute relevance score for a tool against a user query."""
+    """Compute relevance score for a tool against a user query (intent + capability-group aware)."""
     if binding.api_tool is not None and binding.api_tool.risk_level == "restricted":
         return -1.0
 
     score = 0.0
+    inferred_groups = infer_intent_groups(query_tokens)
+    cap_group = getattr(binding.api_tool, "capability_group", None) if binding.api_tool is not None else None
+    if cap_group and cap_group in inferred_groups:
+        score += 4.0
+
     name_tokens = _tokenize(name.replace("_", " "))
     desc_tokens = _tokenize(binding.spec.description)
     props = (binding.spec.parameters_schema or {}).get("properties") or {}

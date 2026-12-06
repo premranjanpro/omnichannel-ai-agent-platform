@@ -47,6 +47,11 @@ class Tenant(Base):
     brand_color: Mapped[str] = mapped_column(String(32), default="#4f46e5", nullable=False)
     brand_logo_url: Mapped[str] = mapped_column(String(500), default="", nullable=False)
     custom_domain: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    industry: Mapped[str] = mapped_column(String(64), default="general", nullable=False)
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata", nullable=False)
+    language: Mapped[str] = mapped_column(String(32), default="en", nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     allowed_ips_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     blocked_ips_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
@@ -108,6 +113,9 @@ class Agent(Base):
     temperature: Mapped[float] = mapped_column(Float, default=0.3, nullable=False)
     is_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    published_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    published_snapshot_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    previous_snapshot_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -337,6 +345,9 @@ class ApiTool(Base):
     example_input_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     example_output_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    capability_group: Mapped[str] = mapped_column(String(80), default="general", nullable=False)
+    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_test_status: Mapped[str] = mapped_column(String(32), default="untested", nullable=False)
     event_hooks_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 

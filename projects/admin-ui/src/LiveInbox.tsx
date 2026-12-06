@@ -22,7 +22,8 @@ interface MsgItem {
     model_scope?: string;
     reason_summary?: string;
     citations?: { filename: string; page_number: number }[];
-    actions_performed?: { tool_name?: string; plugin_id?: string }[];
+    actions_performed?: { tool_name?: string; plugin_id?: string; status?: string; missing_fields?: string[] }[];
+    rag_confidence?: number;
   } | null;
 }
 
@@ -231,7 +232,26 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
             <div><strong>Latency:</strong> {inspectedMsg.latency_ms} ms</div>
             <div><strong>Reason Summary:</strong><div style={{ background: '#f8fafc', padding: 8, borderRadius: 6, marginTop: 4 }}>{inspectedMsg.metadata_json?.reason_summary || 'Standard LLM generation'}</div></div>
             {inspectedMsg.metadata_json?.citations && inspectedMsg.metadata_json.citations.length > 0 && (
-              <div><strong>RAG Sources:</strong> {inspectedMsg.metadata_json.citations.map((c, i) => <div key={i}>• {c.filename} (p.{c.page_number})</div>)}</div>
+              <div>
+                <strong>RAG Sources ({typeof inspectedMsg.metadata_json.rag_confidence === 'number' ? `${Math.round(inspectedMsg.metadata_json.rag_confidence * 100)}% conf` : 'matched'}):</strong>
+                {inspectedMsg.metadata_json.citations.map((c, i) => <div key={i}>• {c.filename} (p.{c.page_number})</div>)}
+              </div>
+            )}
+            {inspectedMsg.metadata_json?.actions_performed && inspectedMsg.metadata_json.actions_performed.length > 0 && (
+              <div>
+                <strong>Execution Timeline (Tools):</strong>
+                <div style={{ display: 'grid', gap: 4, marginTop: 4 }}>
+                  {inspectedMsg.metadata_json.actions_performed.map((act, i) => (
+                    <div key={i} style={{ background: '#f1f5f9', padding: '4px 8px', borderRadius: 6, fontSize: 11 }}>
+                      <strong>{act.tool_name || act.plugin_id || 'tool'}</strong>{' '}
+                      <span className="badge" style={{ fontSize: 10 }}>{act.status || 'executed'}</span>
+                      {act.missing_fields && act.missing_fields.length > 0 && (
+                        <div style={{ color: '#b45309' }}>Missing: {act.missing_fields.join(', ')}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         )}

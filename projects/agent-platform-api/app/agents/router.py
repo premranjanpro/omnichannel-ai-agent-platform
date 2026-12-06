@@ -64,7 +64,7 @@ class UpdateAgentRequest(BaseModel):
     model_config_id: UUID | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     is_public: bool | None = None
-    status: str | None = Field(default=None, pattern=r"^(active|paused)$")
+    status: str | None = Field(default=None, pattern=r"^(active|paused|draft)$")
     persona_tone: str | None = Field(default=None, max_length=64)
     persona_goal: str | None = Field(default=None, max_length=2000)
     guardrails: str | None = Field(default=None, max_length=2000)
@@ -98,6 +98,8 @@ class AgentOut(BaseModel):
     temperature: float
     is_public: bool
     status: str
+    published_version: int = 1
+    has_previous_version: bool = False
     persona_tone: str = "problem_solver"
     persona_goal: str = ""
     guardrails: str = ""
@@ -138,6 +140,8 @@ def _to_out(a: Agent, cfg: AgentScheduleConfig | None = None) -> AgentOut:
         temperature=a.temperature,
         is_public=a.is_public,
         status=a.status,
+        published_version=a.published_version,
+        has_previous_version=bool(a.previous_snapshot_json),
         persona_tone=cfg.persona_tone if cfg else "problem_solver",
         persona_goal=cfg.persona_goal if cfg else "",
         guardrails=cfg.guardrails if cfg else "",
@@ -287,6 +291,74 @@ async def list_agents(
         .all()
     }
     return [_to_out(a, cfgs.get(a.id)) for a in agents]
+
+
+@router.get("/channel-map")
+async def get_agent_channel_map(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Unified omnichannel mapping showing Web Chat, WhatsApp, and Voice channels per agent."""
+    from app.database.models import VoiceChannel, WhatsAppChannel
+
+    assert auth.tenant is not None
+    tid = auth.tenant.id
+    agents = (await db.execute(select(Agent).where(Agent.tenant_id == tid))).scalars().all()
+    wa_rows = (await db.execute(select(WhatsAppChannel).where(WhatsAppChannel.tenant_id == tid))).scalars().all()
+    voice_rows = (await db.execute(select(VoiceChannel).where(VoiceChannel.tenant_id == tid))).scalars().all()
+
+    wa_by_agent: dict[UUID, list[dict[str, str]]] = {}
+    for w in wa_rows:
+        wa_by_agent.setdefault(w.agent_id, []).append(
+            {"id": str(w.id), "phone": w.display_phone_number or w.phone_number_id, "status": w.status}
+        )
+    voice_by_agent: dict[UUID, list[dict[str, str]]] = {}
+    for v in voice_rows:
+        voice_by_agent.setdefault(v.agent_id, []).append(
+            {"id": str(v.id), "phone_did": v.phone_did or v.provider, "status": v.status}
+        )
+
+    return [
+        {
+            "agent_id": str(a.id),
+            "name": a.name,
+            "public_slug": a.public_slug,
+            "is_public": a.is_public,
+            "status": a.status,
+            "web_chat": {"enabled": bool(a.is_public), "path": f"/chat/{a.public_slug}"},
+            "whatsapp": wa_by_agent.get(a.id, []),
+            "voice": voice_by_agent.get(a.id, []),
+        }
+        for a in agents
+    ]
+
+
+@router.get("/available-capabilities")
+async def list_available_capabilities(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """List all tenant capabilities (OpenAPI, MCP, Plugins, Built-in) for agent assignment."""
+    from app.tools.unified_registry import collect_agent_tools
+
+    assert auth.tenant is not None
+    bindings = await collect_agent_tools(
+        db,
+        tenant_id=auth.tenant.id,
+        agent_id=auth.tenant.id,
+        audience_role="all",
+        respect_agent_allowlist=False,
+    )
+    return [
+        {
+            "name": name,
+            "raw_name": b.raw_tool_name or name,
+            "kind": b.kind,
+            "description": b.spec.description,
+            "risk_level": b.risk_level,
+        }
+        for name, b in bindings.items()
+    ]
 
 
 @router.get("/{agent_id}", response_model=AgentOut)
@@ -496,3 +568,132 @@ async def create_specialist_agents_pack(
         created.append(ag)
     await db.commit()
     return [_to_out(a) for a in created]
+
+
+class PlaygroundChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    conversation_id: UUID | None = None
+    audience_role: str = Field(default="customer", max_length=64)
+
+
+@router.post("/{agent_id}/playground")
+async def playground_chat_with_agent(
+    agent_id: UUID,
+    body: PlaygroundChatRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Live agent test playground running the full omnichannel runtime (RAG + Tools + Memory)."""
+    from app.orchestration.runtime import CanonicalMessage, QuotaExceededError, run_agent_turn
+
+    assert auth.tenant is not None
+    agent = (
+        await db.execute(select(Agent).where(Agent.id == agent_id, Agent.tenant_id == auth.tenant.id))
+    ).scalar_one_or_none()
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    try:
+        res = await run_agent_turn(
+            db,
+            CanonicalMessage(
+                tenant_id=auth.tenant.id,
+                agent_id=agent.id,
+                text=body.message,
+                channel="playground",
+                external_user_id=f"playground:{auth.user.id}",
+                conversation_id=body.conversation_id,
+                metadata={"audience_role": body.audience_role},
+            ),
+        )
+    except QuotaExceededError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+
+    return {
+        "conversation_id": str(res.conversation_id),
+        "message_id": str(res.message_id),
+        "reply": res.reply,
+        "provider": res.provider,
+        "model": res.model,
+        "latency_ms": res.latency_ms,
+        "actions_performed": res.actions_performed,
+        "citations": res.citations,
+        "rag_confidence": res.rag_confidence,
+        "rag_low_confidence": res.rag_low_confidence,
+    }
+
+
+@router.post("/{agent_id}/publish", response_model=AgentOut)
+async def publish_agent(
+    agent_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> AgentOut:
+    """Publish current agent configuration as a versioned snapshot."""
+    assert auth.tenant is not None
+    agent = (
+        await db.execute(select(Agent).where(Agent.id == agent_id, Agent.tenant_id == auth.tenant.id))
+    ).scalar_one_or_none()
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+    cfg = (
+        await db.execute(select(AgentScheduleConfig).where(AgentScheduleConfig.agent_id == agent.id))
+    ).scalar_one_or_none()
+
+    snapshot = {
+        "name": agent.name,
+        "industry": agent.industry,
+        "system_prompt": agent.system_prompt,
+        "temperature": agent.temperature,
+        "is_public": agent.is_public,
+        "persona_tone": cfg.persona_tone if cfg else "problem_solver",
+        "persona_goal": cfg.persona_goal if cfg else "",
+        "guardrails": cfg.guardrails if cfg else "",
+        "allowed_tool_names": list(cfg.allowed_tool_names_json or []) if cfg else [],
+    }
+    if agent.published_snapshot_json is not None:
+        agent.previous_snapshot_json = agent.published_snapshot_json
+        agent.published_version = (agent.published_version or 1) + 1
+    agent.published_snapshot_json = snapshot
+    agent.status = "active"
+    await db.commit()
+    await db.refresh(agent)
+    return _to_out(agent, cfg)
+
+
+@router.post("/{agent_id}/rollback", response_model=AgentOut)
+async def rollback_agent_version(
+    agent_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> AgentOut:
+    """Restore the previous published snapshot for an agent."""
+    assert auth.tenant is not None
+    agent = (
+        await db.execute(select(Agent).where(Agent.id == agent_id, Agent.tenant_id == auth.tenant.id))
+    ).scalar_one_or_none()
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+    if not agent.previous_snapshot_json:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No previous published version to restore")
+
+    snap = agent.previous_snapshot_json
+    agent.name = str(snap.get("name") or agent.name)
+    agent.industry = str(snap.get("industry") or agent.industry)
+    agent.system_prompt = str(snap.get("system_prompt") or agent.system_prompt)
+    agent.temperature = float(snap.get("temperature") if snap.get("temperature") is not None else agent.temperature)
+    agent.is_public = bool(snap.get("is_public") if snap.get("is_public") is not None else agent.is_public)
+    agent.published_snapshot_json, agent.previous_snapshot_json = snap, agent.published_snapshot_json
+
+    cfg = (
+        await db.execute(select(AgentScheduleConfig).where(AgentScheduleConfig.agent_id == agent.id))
+    ).scalar_one_or_none()
+    if cfg is not None:
+        cfg.persona_tone = str(snap.get("persona_tone") or cfg.persona_tone)
+        cfg.persona_goal = str(snap.get("persona_goal") or "")
+        cfg.guardrails = str(snap.get("guardrails") or "")
+        cfg.allowed_tool_names_json = list(snap.get("allowed_tool_names") or [])
+
+    await db.commit()
+    await db.refresh(agent)
+    return _to_out(agent, cfg)

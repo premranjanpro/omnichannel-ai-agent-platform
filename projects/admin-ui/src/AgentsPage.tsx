@@ -1,4 +1,4 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import { apiRequest } from './api';
 import Modal from './Modal';
 
@@ -30,9 +30,42 @@ export interface StudioAgentItem {
   total_errors?: number;
   max_actions_per_run?: number;
   daily_cost_cap_inr?: number;
+  allowed_tool_names?: string[];
+  published_version?: number;
+  has_previous_version?: boolean;
   heartbeat_interval_minutes?: number;
   runner_type?: string;
   external_webhook_url?: string;
+}
+
+interface CapabilityOption {
+  name: string;
+  raw_name: string;
+  kind: string;
+  description: string;
+  risk_level: string;
+}
+
+interface AgentChannelMapItem {
+  agent_id: string;
+  web_chat: { enabled: boolean; path: string };
+  whatsapp: Array<{ id: string; phone: string; status: string }>;
+  voice: Array<{ id: string; phone_did: string; status: string }>;
+}
+interface KnowledgeBaseOption {
+  id: string;
+  name: string;
+  audience_role: string;
+}
+
+interface PlaygroundTurn {
+  role: 'user' | 'assistant';
+  text: string;
+  provider?: string;
+  model?: string;
+  latency_ms?: number;
+  actions_performed?: Array<{ tool_name?: string; status?: string; result?: unknown }>;
+  citations?: Array<{ filename?: string; page_number?: number; score?: number; excerpt?: string }>;
 }
 
 interface ModelOption {
@@ -81,9 +114,32 @@ export default function AgentsPage({
   onNotice: (msg: string) => void;
 }) {
   const [modalOpen, setModalOpen] = useState(false);
-  const [modalTab, setModalTab] = useState<'persona' | 'models' | 'schedule'>('persona');
+  const [modalTab, setModalTab] = useState<'persona' | 'capabilities' | 'knowledge' | 'models' | 'schedule'>('persona');
   const [editingAgent, setEditingAgent] = useState<StudioAgentItem | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Omnichannel mapping state
+  const [channelMap, setChannelMap] = useState<Record<string, AgentChannelMapItem>>({});
+
+  useEffect(() => {
+    void apiRequest<AgentChannelMapItem[]>('/api/v1/agents/channel-map', {}, token)
+      .then((rows) => {
+        const m: Record<string, AgentChannelMapItem> = {};
+        rows.forEach((r) => {
+          m[r.agent_id] = r;
+        });
+        setChannelMap(m);
+      })
+      .catch(() => null);
+  }, [token, agents.length]);
+
+  // Capabilities & Knowledge Base assignment state
+  const [capabilities, setCapabilities] = useState<CapabilityOption[]>([]);
+  const [restrictTools, setRestrictTools] = useState(false);
+  const [allowedToolNames, setAllowedToolNames] = useState<string[]>([]);
+  const [allKbs, setAllKbs] = useState<KnowledgeBaseOption[]>([]);
+  const [attachedKbIds, setAttachedKbIds] = useState<string[]>([]);
+  const [loadingCapKb, setLoadingCapKb] = useState(false);
 
   // Form fields
   const [name, setName] = useState('');
@@ -128,6 +184,32 @@ export default function AgentsPage({
   const [runLogs, setRunLogs] = useState<RunLogItem[]>([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
 
+  // Test Playground Modal
+  const [playgroundAgent, setPlaygroundAgent] = useState<StudioAgentItem | null>(null);
+  const [pgMessages, setPgMessages] = useState<PlaygroundTurn[]>([]);
+  const [pgInput, setPgInput] = useState('');
+  const [pgConversationId, setPgConversationId] = useState<string | null>(null);
+  const [pgRole, setPgRole] = useState('customer');
+  const [pgSending, setPgSending] = useState(false);
+
+  async function loadCapabilitiesAndKbs(agentId?: string) {
+    setLoadingCapKb(true);
+    try {
+      const [caps, kbs, linked] = await Promise.all([
+        apiRequest<CapabilityOption[]>('/api/v1/agents/available-capabilities', {}, token).catch(() => []),
+        apiRequest<KnowledgeBaseOption[]>('/api/v1/knowledge-bases', {}, token).catch(() => []),
+        agentId
+          ? apiRequest<KnowledgeBaseOption[]>(`/api/v1/agents/${agentId}/knowledge-bases`, {}, token).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+      setCapabilities(caps);
+      setAllKbs(kbs);
+      setAttachedKbIds(linked.map((k) => k.id));
+    } finally {
+      setLoadingCapKb(false);
+    }
+  }
+
   function openCreate() {
     setEditingAgent(null);
     setModalTab('persona');
@@ -152,8 +234,12 @@ export default function AgentsPage({
     setHeartbeatMins(0);
     setRunnerType('internal');
     setExternalWebhookUrl('');
+    setRestrictTools(false);
+    setAllowedToolNames([]);
+    setAttachedKbIds([]);
     setPersonaAnalysis(null);
     setModalOpen(true);
+    void loadCapabilitiesAndKbs();
   }
 
   function openEdit(a: StudioAgentItem) {
@@ -180,8 +266,12 @@ export default function AgentsPage({
     setHeartbeatMins(a.heartbeat_interval_minutes ?? 0);
     setRunnerType(a.runner_type || 'internal');
     setExternalWebhookUrl(a.external_webhook_url || '');
+    const existingTools = a.allowed_tool_names || [];
+    setRestrictTools(existingTools.length > 0);
+    setAllowedToolNames(existingTools);
     setPersonaAnalysis(null);
     setModalOpen(true);
+    void loadCapabilitiesAndKbs(a.id);
   }
 
   async function handleSave(e: FormEvent) {
@@ -210,16 +300,20 @@ export default function AgentsPage({
         heartbeat_interval_minutes: heartbeatMins,
         runner_type: runnerType,
         external_webhook_url: externalWebhookUrl.trim(),
+        allowed_tool_names: restrictTools ? allowedToolNames : [],
       };
       if (editingAgent) {
         await apiRequest(`/api/v1/agents/${editingAgent.id}`, { method: 'PUT', body: JSON.stringify(payload) }, token);
         onNotice(`Updated agent "${name.trim()}"`);
       } else {
-        await apiRequest(
+        const created = await apiRequest<StudioAgentItem>(
           '/api/v1/agents',
           { method: 'POST', body: JSON.stringify({ ...payload, slug: slug.trim() }) },
           token
         );
+        for (const kbId of attachedKbIds) {
+          await apiRequest(`/api/v1/agents/${created.id}/knowledge-bases/${kbId}`, { method: 'POST' }, token).catch(() => null);
+        }
         onNotice(`Created agent "${name.trim()}"`);
       }
       setModalOpen(false);
@@ -231,6 +325,26 @@ export default function AgentsPage({
     }
   }
 
+  async function publishAgent(a: StudioAgentItem) {
+    try {
+      await apiRequest(`/api/v1/agents/${a.id}/publish`, { method: 'POST' }, token);
+      onNotice(`Published "${a.name}"`);
+      await onRefresh();
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Publish failed');
+    }
+  }
+
+  async function rollbackAgent(a: StudioAgentItem) {
+    try {
+      await apiRequest(`/api/v1/agents/${a.id}/rollback`, { method: 'POST' }, token);
+      onNotice(`Rolled back "${a.name}" to previous version`);
+      await onRefresh();
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Rollback failed');
+    }
+  }
+
   async function runNow(a: StudioAgentItem) {
     try {
       const res = await apiRequest<{ summary: string }>(`/api/v1/agents/${a.id}/run-now`, { method: 'POST' }, token);
@@ -238,6 +352,79 @@ export default function AgentsPage({
       await onRefresh();
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Run failed');
+    }
+  }
+
+  async function toggleKbAttachment(kbId: string) {
+    const isAttached = attachedKbIds.includes(kbId);
+    if (editingAgent) {
+      if (isAttached) {
+        await apiRequest(`/api/v1/agents/${editingAgent.id}/knowledge-bases/${kbId}`, { method: 'DELETE' }, token);
+        setAttachedKbIds((prev) => prev.filter((id) => id !== kbId));
+      } else {
+        await apiRequest(`/api/v1/agents/${editingAgent.id}/knowledge-bases/${kbId}`, { method: 'POST' }, token);
+        setAttachedKbIds((prev) => [...prev, kbId]);
+      }
+    } else {
+      setAttachedKbIds((prev) => (isAttached ? prev.filter((id) => id !== kbId) : [...prev, kbId]));
+    }
+  }
+
+  function openPlayground(a: StudioAgentItem) {
+    setPlaygroundAgent(a);
+    setPgMessages([]);
+    setPgInput('');
+    setPgConversationId(null);
+  }
+
+  async function sendPlaygroundMessage(e: FormEvent) {
+    e.preventDefault();
+    if (!playgroundAgent || !pgInput.trim() || pgSending) return;
+    const text = pgInput.trim();
+    setPgInput('');
+    setPgMessages((prev) => [...prev, { role: 'user', text }]);
+    setPgSending(true);
+    try {
+      const res = await apiRequest<{
+        conversation_id: string;
+        reply: string;
+        provider: string;
+        model: string;
+        latency_ms: number;
+        actions_performed?: PlaygroundTurn['actions_performed'];
+        citations?: PlaygroundTurn['citations'];
+      }>(
+        `/api/v1/agents/${playgroundAgent.id}/playground`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            message: text,
+            conversation_id: pgConversationId,
+            audience_role: pgRole,
+          }),
+        },
+        token
+      );
+      setPgConversationId(res.conversation_id);
+      setPgMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          text: res.reply,
+          provider: res.provider,
+          model: res.model,
+          latency_ms: res.latency_ms,
+          actions_performed: res.actions_performed || [],
+          citations: res.citations || [],
+        },
+      ]);
+    } catch (err) {
+      setPgMessages((prev) => [
+        ...prev,
+        { role: 'assistant', text: `Error: ${err instanceof Error ? err.message : 'Playground failed'}` },
+      ]);
+    } finally {
+      setPgSending(false);
     }
   }
 
@@ -308,6 +495,26 @@ export default function AgentsPage({
                       <span className={`badge ${a.is_public ? 'badge-ok' : ''}`}>
                         {a.is_public ? 'Public Customer' : 'Autonomous Task'}
                       </span>
+                      <div style={{ fontSize: 11, color: '#64748b', marginTop: 3 }}>
+                        v{a.published_version || 1} • {a.status || 'active'}
+                      </div>
+                      {channelMap[a.id] && (
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                          {channelMap[a.id].web_chat.enabled && (
+                            <span className="badge badge-ok" style={{ fontSize: 10 }}>Web</span>
+                          )}
+                          {channelMap[a.id].whatsapp.length > 0 && (
+                            <span className="badge badge-ok" style={{ fontSize: 10 }}>
+                              WA ({channelMap[a.id].whatsapp.length})
+                            </span>
+                          )}
+                          {channelMap[a.id].voice.length > 0 && (
+                            <span className="badge badge-ok" style={{ fontSize: 10 }}>
+                              Voice ({channelMap[a.id].voice.length})
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td style={{ fontSize: 11.5 }}>
                       <div>Fast: <strong>{fastM ? fastM.display_name : 'Default'}</strong></div>
@@ -334,7 +541,18 @@ export default function AgentsPage({
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                        <button type="button" className="btn btn-primary" style={{ padding: '4px 9px', fontSize: 12 }} onClick={() => void runNow(a)}>
+                        <button type="button" className="btn btn-primary" style={{ padding: '4px 9px', fontSize: 12 }} onClick={() => openPlayground(a)}>
+                          Test Chat
+                        </button>
+                        <button type="button" style={{ padding: '4px 9px', fontSize: 12 }} onClick={() => void publishAgent(a)}>
+                          Publish
+                        </button>
+                        {a.has_previous_version && (
+                          <button type="button" style={{ padding: '4px 9px', fontSize: 12 }} onClick={() => void rollbackAgent(a)}>
+                            Rollback
+                          </button>
+                        )}
+                        <button type="button" style={{ padding: '4px 9px', fontSize: 12 }} onClick={() => void runNow(a)}>
                           Run Now
                         </button>
                         <button type="button" style={{ padding: '4px 9px', fontSize: 12 }} onClick={() => void openLogs(a)}>
@@ -363,15 +581,21 @@ export default function AgentsPage({
         onClose={() => setModalOpen(false)}
       >
         <form onSubmit={handleSave} style={{ display: 'grid', gap: 12, maxHeight: '78vh', overflowY: 'auto', paddingRight: 4 }}>
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button type="button" className={`btn ${modalTab === 'persona' ? 'btn-primary' : ''}`} style={{ flex: 1 }} onClick={() => setModalTab('persona')}>
-              1. Persona &amp; Brain
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <button type="button" className={`btn ${modalTab === 'persona' ? 'btn-primary' : ''}`} style={{ flex: 1, fontSize: 12 }} onClick={() => setModalTab('persona')}>
+              1. Persona
             </button>
-            <button type="button" className={`btn ${modalTab === 'models' ? 'btn-primary' : ''}`} style={{ flex: 1 }} onClick={() => setModalTab('models')}>
-              2. Cost-Saving Models
+            <button type="button" className={`btn ${modalTab === 'capabilities' ? 'btn-primary' : ''}`} style={{ flex: 1, fontSize: 12 }} onClick={() => setModalTab('capabilities')}>
+              2. Capabilities
             </button>
-            <button type="button" className={`btn ${modalTab === 'schedule' ? 'btn-primary' : ''}`} style={{ flex: 1 }} onClick={() => setModalTab('schedule')}>
-              3. BG Schedule
+            <button type="button" className={`btn ${modalTab === 'knowledge' ? 'btn-primary' : ''}`} style={{ flex: 1, fontSize: 12 }} onClick={() => setModalTab('knowledge')}>
+              3. Knowledge ({attachedKbIds.length})
+            </button>
+            <button type="button" className={`btn ${modalTab === 'models' ? 'btn-primary' : ''}`} style={{ flex: 1, fontSize: 12 }} onClick={() => setModalTab('models')}>
+              4. Models
+            </button>
+            <button type="button" className={`btn ${modalTab === 'schedule' ? 'btn-primary' : ''}`} style={{ flex: 1, fontSize: 12 }} onClick={() => setModalTab('schedule')}>
+              5. Schedule
             </button>
           </div>
 
@@ -478,6 +702,87 @@ export default function AgentsPage({
                       <strong>Cons / Missing:</strong> {personaAnalysis.cons.join(' • ')}
                     </div>
                   )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {modalTab === 'capabilities' && (
+            <div style={{ display: 'grid', gap: 10 }}>
+              <div style={{ fontSize: 12, color: '#475569', background: '#f8fafc', padding: 10, borderRadius: 8 }}>
+                Control which Business APIs, MCP tools, and Plugins this agent is allowed to execute.
+              </div>
+              <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={!restrictTools}
+                  onChange={(e) => setRestrictTools(!e.target.checked)}
+                />
+                Allow all enabled tenant tools (unrestricted)
+              </label>
+              {restrictTools && (
+                <div style={{ display: 'grid', gap: 6, maxHeight: 260, overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: 8, padding: 10 }}>
+                  {loadingCapKb ? (
+                    <div style={{ fontSize: 12, color: '#64748b' }}>Loading capabilities...</div>
+                  ) : capabilities.length === 0 ? (
+                    <div style={{ fontSize: 12, color: '#64748b' }}>No tools or plugins found. Import a Business API or connect an MCP server first.</div>
+                  ) : (
+                    capabilities.map((cap) => {
+                      const checked = allowedToolNames.includes(cap.name) || allowedToolNames.includes(cap.raw_name);
+                      return (
+                        <label key={cap.name} style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12.5, padding: '4px 0', borderBottom: '1px solid #f1f5f9' }}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setAllowedToolNames((prev) => Array.from(new Set([...prev, cap.name])));
+                              } else {
+                                setAllowedToolNames((prev) => prev.filter((n) => n !== cap.name && n !== cap.raw_name));
+                              }
+                            }}
+                          />
+                          <div>
+                            <strong>{cap.raw_name}</strong>{' '}
+                            <span className="badge" style={{ fontSize: 10 }}>{cap.kind}</span>
+                            <div style={{ fontSize: 11, color: '#64748b' }}>{cap.description}</div>
+                          </div>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {modalTab === 'knowledge' && (
+            <div style={{ display: 'grid', gap: 10 }}>
+              <div style={{ fontSize: 12, color: '#475569', background: '#f8fafc', padding: 10, borderRadius: 8 }}>
+                Attach Knowledge Bases (PDFs, FAQs, Policies, Websites) that this agent can search via RAG.
+              </div>
+              {loadingCapKb ? (
+                <div style={{ fontSize: 12, color: '#64748b' }}>Loading knowledge bases...</div>
+              ) : allKbs.length === 0 ? (
+                <div style={{ fontSize: 12, color: '#64748b', padding: 12, background: '#f8fafc', borderRadius: 8 }}>
+                  No Knowledge Bases yet. Create one in <strong>RAG Knowledge</strong> first.
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gap: 6, maxHeight: 260, overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: 8, padding: 10 }}>
+                  {allKbs.map((kb) => {
+                    const checked = attachedKbIds.includes(kb.id);
+                    return (
+                      <label key={kb.id} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, padding: '4px 0', borderBottom: '1px solid #f1f5f9' }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => void toggleKbAttachment(kb.id)}
+                        />
+                        <span><strong>{kb.name}</strong></span>
+                        <span className="badge" style={{ fontSize: 10 }}>audience: {kb.audience_role}</span>
+                      </label>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -644,6 +949,98 @@ export default function AgentsPage({
                 </div>
               ))
             )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Live Agent Test Playground Modal */}
+      <Modal
+        title={playgroundAgent ? `Agent Test Playground — ${playgroundAgent.name}` : 'Agent Playground'}
+        open={Boolean(playgroundAgent)}
+        onClose={() => setPlaygroundAgent(null)}
+      >
+        {playgroundAgent && (
+          <div style={{ display: 'grid', gap: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, background: '#f8fafc', padding: '8px 10px', borderRadius: 8 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <span>Test as Role:</span>
+                <select value={pgRole} onChange={(e) => setPgRole(e.target.value)} style={{ fontSize: 12, padding: '3px 6px' }}>
+                  <option value="customer">customer</option>
+                  <option value="driver">driver</option>
+                  <option value="associate">associate</option>
+                  <option value="all">all</option>
+                </select>
+              </div>
+              <button
+                type="button"
+                style={{ fontSize: 11, padding: '3px 8px' }}
+                onClick={() => {
+                  setPgMessages([]);
+                  setPgConversationId(null);
+                }}
+              >
+                New Session
+              </button>
+            </div>
+
+            <div style={{ height: 320, overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: 8, padding: 10, display: 'grid', gap: 10, alignContent: 'start', background: '#fff' }}>
+              {pgMessages.length === 0 ? (
+                <div style={{ fontSize: 12.5, color: '#64748b', textAlign: 'center', marginTop: 40 }}>
+                  Send a test message to verify RAG knowledge, API tool calls, and agent instructions.
+                </div>
+              ) : (
+                pgMessages.map((m, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      justifySelf: m.role === 'user' ? 'end' : 'start',
+                      maxWidth: '88%',
+                      background: m.role === 'user' ? '#2563eb' : '#f1f5f9',
+                      color: m.role === 'user' ? '#fff' : '#0f172a',
+                      padding: '8px 12px',
+                      borderRadius: 10,
+                      fontSize: 13,
+                    }}
+                  >
+                    <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
+                    {m.role === 'assistant' && m.model && (
+                      <div style={{ fontSize: 10.5, color: '#64748b', marginTop: 4 }}>
+                        {m.provider} / {m.model} • {m.latency_ms}ms
+                      </div>
+                    )}
+                    {m.actions_performed && m.actions_performed.length > 0 && (
+                      <div style={{ marginTop: 6, padding: 6, background: '#e0f2fe', borderRadius: 6, fontSize: 11, color: '#0369a1' }}>
+                        <strong>Tools Called:</strong>
+                        {m.actions_performed.map((act, i) => (
+                          <div key={i}>• {act.tool_name || 'tool'} ({act.status || 'ok'})</div>
+                        ))}
+                      </div>
+                    )}
+                    {m.citations && m.citations.length > 0 && (
+                      <div style={{ marginTop: 6, padding: 6, background: '#dcfce7', borderRadius: 6, fontSize: 11, color: '#166534' }}>
+                        <strong>RAG Sources:</strong>
+                        {m.citations.map((c, i) => (
+                          <div key={i}>• {c.filename} (p.{c.page_number})</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <form onSubmit={sendPlaygroundMessage} style={{ display: 'flex', gap: 8 }}>
+              <input
+                value={pgInput}
+                onChange={(e) => setPgInput(e.target.value)}
+                placeholder="Ask a policy question or request a booking/action..."
+                style={{ flex: 1 }}
+                disabled={pgSending}
+              />
+              <button type="submit" className="btn btn-primary" disabled={pgSending || !pgInput.trim()}>
+                {pgSending ? 'Sending...' : 'Send'}
+              </button>
+            </form>
           </div>
         )}
       </Modal>

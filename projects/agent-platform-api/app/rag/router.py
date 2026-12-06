@@ -459,6 +459,54 @@ async def attach_kb_to_agent(
     return {"status": "attached", "agent_id": str(agent_id), "knowledge_base_id": str(kb_id)}
 
 
+@router.get("/agents/{agent_id}/knowledge-bases")
+async def list_agent_knowledge_bases(
+    agent_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, str]]:
+    """List knowledge bases attached to an agent."""
+    assert auth.tenant is not None
+    rows = (
+        await db.execute(
+            select(KnowledgeBase)
+            .join(AgentKnowledgeBase, AgentKnowledgeBase.knowledge_base_id == KnowledgeBase.id)
+            .where(
+                AgentKnowledgeBase.agent_id == agent_id,
+                AgentKnowledgeBase.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalars().all()
+    return [
+        {"id": str(kb.id), "name": kb.name, "audience_role": kb.audience_role}
+        for kb in rows
+    ]
+
+
+@router.delete("/agents/{agent_id}/knowledge-bases/{kb_id}")
+async def detach_kb_from_agent(
+    agent_id: UUID,
+    kb_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """Detach a knowledge base from an agent."""
+    assert auth.tenant is not None
+    row = (
+        await db.execute(
+            select(AgentKnowledgeBase).where(
+                AgentKnowledgeBase.agent_id == agent_id,
+                AgentKnowledgeBase.knowledge_base_id == kb_id,
+                AgentKnowledgeBase.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is not None:
+        await db.delete(row)
+        await db.commit()
+    return {"status": "detached", "agent_id": str(agent_id), "knowledge_base_id": str(kb_id)}
+
+
 @router.post("/knowledge-bases/{kb_id}/search", response_model=list[SearchHitOut])
 async def search_knowledge_base(
     kb_id: UUID,

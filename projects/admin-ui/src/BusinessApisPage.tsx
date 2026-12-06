@@ -24,6 +24,10 @@ interface ApiConnectionItem {
   auth_in: string;
   has_credentials: boolean;
   spec_version: string;
+  tools_count?: number;
+  approved_count?: number;
+  tested_passed_count?: number;
+  last_tested_at?: string | null;
 }
 
 export default function BusinessApisPage({
@@ -58,6 +62,8 @@ export default function BusinessApisPage({
   onNotice: (msg: string) => void;
 }) {
   const [roleFilter, setRoleFilter] = useState('ALL');
+  const [groupFilter, setGroupFilter] = useState('ALL');
+  const [showHealthModal, setShowHealthModal] = useState(false);
   const [showSwaggerModal, setShowSwaggerModal] = useState(false);
   const [showQuickBindModal, setShowQuickBindModal] = useState(false);
   const [showRawJsonModal, setShowRawJsonModal] = useState(false);
@@ -78,6 +84,7 @@ export default function BusinessApisPage({
   const [editRisk, setEditRisk] = useState('read');
   const [editConfirm, setEditConfirm] = useState(false);
   const [editStatus, setEditStatus] = useState('approved');
+  const [editGroup, setEditGroup] = useState('general');
 
   // Swagger Version Diff & Execution Logs modals
   const [showDiffModal, setShowDiffModal] = useState(false);
@@ -124,10 +131,22 @@ export default function BusinessApisPage({
     return map;
   }, [tools]);
 
+  const groupCounts = useMemo(() => {
+    const map: Record<string, number> = { ALL: tools.length };
+    tools.forEach((t) => {
+      const g = t.capability_group || 'general';
+      map[g] = (map[g] || 0) + 1;
+    });
+    return map;
+  }, [tools]);
+
   const filteredTools = useMemo(() => {
-    if (roleFilter === 'ALL') return tools;
-    return tools.filter((t) => (t.audience_role || 'all') === roleFilter);
-  }, [tools, roleFilter]);
+    return tools.filter((t) => {
+      const roleMatch = roleFilter === 'ALL' || (t.audience_role || 'all') === roleFilter;
+      const groupMatch = groupFilter === 'ALL' || (t.capability_group || 'general') === groupFilter;
+      return roleMatch && groupMatch;
+    });
+  }, [tools, roleFilter, groupFilter]);
 
   async function handleSwaggerFileUpload(file: File | undefined) {
     if (!file) return;
@@ -184,6 +203,16 @@ export default function BusinessApisPage({
       setDiffResult(res);
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Version diff failed');
+    }
+  }
+
+  async function openHealthModal() {
+    try {
+      const list = await apiRequest<ApiConnectionItem[]>('/api/v1/tools/connections', {}, token);
+      setConnections(list);
+      setShowHealthModal(true);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Failed to load integration health');
     }
   }
 
@@ -248,6 +277,7 @@ export default function BusinessApisPage({
         token
       );
       setTestResult(JSON.stringify(res, null, 2));
+      await onRefresh();
     } catch (err) {
       setTestResult(err instanceof Error ? err.message : 'Test failed');
     }
@@ -266,6 +296,7 @@ export default function BusinessApisPage({
             risk_level: editRisk,
             requires_confirmation: editConfirm,
             status: editStatus,
+            capability_group: editGroup,
           }),
         },
         token
@@ -388,6 +419,9 @@ export default function BusinessApisPage({
           <button type="button" className="btn" onClick={() => void openDiffModal()}>
             Check API Updates
           </button>
+          <button type="button" className="btn" onClick={() => void openHealthModal()}>
+            Integration Health
+          </button>
           <button type="button" className="btn" onClick={() => void openExecLogsModal()}>
             Execution Logs
           </button>
@@ -400,20 +434,36 @@ export default function BusinessApisPage({
         </div>
       </div>
 
-      {/* Role Filter Pills */}
-      <div className="card" style={{ padding: '10px 14px', display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <span style={{ fontSize: 12, fontWeight: 600, color: '#64748b' }}>Filter by User Type:</span>
-        {Object.entries(roleCounts).map(([roleKey, count]) => (
-          <button
-            key={roleKey}
-            type="button"
-            className={`btn ${roleFilter === roleKey ? 'btn-primary' : ''}`}
-            style={{ padding: '5px 12px', fontSize: 12, textTransform: 'capitalize' }}
-            onClick={() => setRoleFilter(roleKey)}
-          >
-            {roleKey === 'ALL' ? `All Roles (${count})` : `${roleKey} (${count})`}
-          </button>
-        ))}
+      {/* Role & Capability Group Filter Pills */}
+      <div className="card" style={{ padding: '10px 14px', display: 'grid', gap: 8 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span style={{ fontSize: 12, fontWeight: 600, color: '#64748b' }}>User Role:</span>
+          {Object.entries(roleCounts).map(([roleKey, count]) => (
+            <button
+              key={roleKey}
+              type="button"
+              className={`btn ${roleFilter === roleKey ? 'btn-primary' : ''}`}
+              style={{ padding: '4px 10px', fontSize: 12, textTransform: 'capitalize' }}
+              onClick={() => setRoleFilter(roleKey)}
+            >
+              {roleKey === 'ALL' ? `All Roles (${count})` : `${roleKey} (${count})`}
+            </button>
+          ))}
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span style={{ fontSize: 12, fontWeight: 600, color: '#64748b' }}>Capability Group:</span>
+          {Object.entries(groupCounts).map(([gKey, count]) => (
+            <button
+              key={gKey}
+              type="button"
+              className={`btn ${groupFilter === gKey ? 'btn-primary' : ''}`}
+              style={{ padding: '4px 10px', fontSize: 12, textTransform: 'capitalize' }}
+              onClick={() => setGroupFilter(gKey)}
+            >
+              {gKey === 'ALL' ? `All Actions (${count})` : `${gKey} (${count})`}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* APIs Table */}
@@ -440,7 +490,13 @@ export default function BusinessApisPage({
               filteredTools.map((t) => (
                 <tr key={t.id}>
                   <td>
-                    <strong>{t.name}</strong>
+                    <strong>{t.name}</strong>{' '}
+                    <span className="badge" style={{ fontSize: 10, textTransform: 'capitalize' }}>{t.capability_group || 'general'}</span>
+                    {t.last_test_status && t.last_test_status !== 'untested' && (
+                      <span className={`badge ${t.last_test_status === 'passed' ? 'badge-ok' : 'badge-warn'}`} style={{ fontSize: 10, marginLeft: 4 }}>
+                        {t.last_test_status}
+                      </span>
+                    )}
                     {t.description && <div style={{ fontSize: 11, color: '#64748b', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.description}</div>}
                   </td>
                   <td><span className="badge" style={{ textTransform: 'capitalize' }}>{t.audience_role || 'all'}</span></td>
@@ -482,6 +538,7 @@ export default function BusinessApisPage({
                           setEditRisk(t.risk_level || 'read');
                           setEditConfirm(Boolean((t as unknown as { requires_confirmation?: boolean }).requires_confirmation));
                           setEditStatus(t.status || 'approved');
+                          setEditGroup(t.capability_group || 'general');
                         }}
                       >
                         Edit
@@ -727,7 +784,7 @@ export default function BusinessApisPage({
         <form onSubmit={handleSaveEditTool} style={{ display: 'grid', gap: 10 }}>
           <label style={{ fontSize: 12, fontWeight: 600 }}>AI-Friendly Description</label>
           <textarea rows={3} value={editDesc} onChange={(e) => setEditDesc(e.target.value)} />
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
             <div>
               <label style={{ fontSize: 12, fontWeight: 600 }}>Permission / Risk Level</label>
               <select value={editRisk} onChange={(e) => setEditRisk(e.target.value)} style={{ width: '100%' }}>
@@ -735,6 +792,17 @@ export default function BusinessApisPage({
                 <option value="write">Write</option>
                 <option value="sensitive">Sensitive (Confirmation)</option>
                 <option value="restricted">Restricted (Blocked for AI)</option>
+              </select>
+            </div>
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 600 }}>Capability Group</label>
+              <select value={editGroup} onChange={(e) => setEditGroup(e.target.value)} style={{ width: '100%' }}>
+                <option value="search">Search / Estimate</option>
+                <option value="booking">Booking / Create</option>
+                <option value="lookup">Lookup / Status</option>
+                <option value="cancellation">Cancellation / Refund</option>
+                <option value="payment">Payment</option>
+                <option value="general">General</option>
               </select>
             </div>
             <div>
@@ -755,6 +823,32 @@ export default function BusinessApisPage({
       </Modal>
 
       {/* Swagger Version Diff Modal */}
+      <Modal title="Integration Health & Connected APIs" open={showHealthModal} onClose={() => setShowHealthModal(false)}>
+        <div style={{ display: 'grid', gap: 10, maxHeight: '70vh', overflowY: 'auto' }}>
+          {connections.length === 0 ? (
+            <div style={{ fontSize: 13, color: '#64748b' }}>No API connections configured yet.</div>
+          ) : (
+            connections.map((c) => (
+              <div key={c.id} style={{ border: '1px solid #e2e8f0', borderRadius: 8, padding: 10, display: 'grid', gap: 4 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong>{c.name}</strong>
+                  <span className={`badge ${c.has_credentials ? 'badge-ok' : 'badge-warn'}`}>
+                    {c.auth_type === 'none' ? 'Public' : c.has_credentials ? 'Auth Configured' : 'Missing Creds'}
+                  </span>
+                </div>
+                <div style={{ fontSize: 12, color: '#64748b' }}>{c.base_url} • Spec v{c.spec_version}</div>
+                <div style={{ fontSize: 12 }}>
+                  Tools: <strong>{c.tools_count ?? 0}</strong> • Approved: <strong>{c.approved_count ?? 0}</strong> • Tested Passed: <strong>{c.tested_passed_count ?? 0}</strong>
+                </div>
+                <div style={{ fontSize: 11, color: '#64748b' }}>
+                  Last Tested: {c.last_tested_at ? new Date(c.last_tested_at).toLocaleString() : 'Never'}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </Modal>
+
       <Modal title="Check Swagger / OpenAPI Version Updates" open={showDiffModal} onClose={() => setShowDiffModal(false)}>
         <div style={{ display: 'grid', gap: 10, maxHeight: '75vh', overflowY: 'auto' }}>
           <select value={diffConnId} onChange={(e) => setDiffConnId(e.target.value)}>

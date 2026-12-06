@@ -12,6 +12,9 @@ export interface ApiToolItem {
   example_input_json?: Record<string, unknown>;
   status: string;
   audience_role?: string;
+  capability_group?: string;
+  last_tested_at?: string | null;
+  last_test_status?: string;
 }
 
 export interface MarketplacePluginItem {

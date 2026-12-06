@@ -70,8 +70,8 @@ def upgrade() -> None:
             DO $$
             BEGIN
                 IF EXISTS (
-                    SELECT 1 FROM information_schema.tables
-                    WHERE table_schema = 'public' AND table_name = '{table}'
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = '{table}' AND column_name = 'tenant_id'
                 ) THEN
                     EXECUTE 'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY';
                     EXECUTE 'ALTER TABLE {table} FORCE ROW LEVEL SECURITY';
@@ -115,8 +115,8 @@ def downgrade() -> None:
             DO $$
             BEGIN
                 IF EXISTS (
-                    SELECT 1 FROM information_schema.tables
-                    WHERE table_schema = 'public' AND table_name = '{table}'
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = '{table}' AND column_name = 'tenant_id'
                 ) THEN
                     EXECUTE 'DROP POLICY IF EXISTS {table}_tenant_isolation ON {table}';
                     EXECUTE 'ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY';

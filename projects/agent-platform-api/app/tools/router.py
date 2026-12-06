@@ -87,6 +87,9 @@ class ToolOut(BaseModel):
     example_input_json: dict[str, Any] = Field(default_factory=dict)
     example_output_json: dict[str, Any] = Field(default_factory=dict)
     version: int = 1
+    capability_group: str = "general"
+    last_tested_at: datetime | None = None
+    last_test_status: str = "untested"
     created_at: datetime
 
 
@@ -121,8 +124,24 @@ class UpdateToolRequest(BaseModel):
     risk_level: str | None = Field(default=None, max_length=32)
     requires_confirmation: bool | None = None
     audience_role: str | None = Field(default=None, max_length=64)
+    capability_group: str | None = Field(default=None, max_length=80)
     status: str | None = Field(default=None, max_length=32)
     response_mapping_json: dict[str, Any] | None = None
+
+
+def _infer_capability_group(name: str, path: str, method: str) -> str:
+    text = f"{name} {path}".lower()
+    if any(k in text for k in ("cancel", "refund", "void", "delete")):
+        return "cancellation"
+    if any(k in text for k in ("pay", "checkout", "invoice", "wallet")):
+        return "payment"
+    if any(k in text for k in ("book", "create", "reserve", "schedule", "appointment", "order")) and method.upper() in {"POST", "PUT"}:
+        return "booking"
+    if any(k in text for k in ("search", "list", "estimate", "fare", "find", "available", "slot", "doctor")):
+        return "search"
+    if any(k in text for k in ("get", "status", "lookup", "track", "detail")) or method.upper() == "GET":
+        return "lookup"
+    return "general"
 
 
 class DiffOpenAPIRequest(BaseModel):
@@ -148,6 +167,9 @@ def _to_tool_out(t: ApiTool) -> ToolOut:
         example_input_json=t.example_input_json or {},
         example_output_json=t.example_output_json or {},
         version=t.version or 1,
+        capability_group=t.capability_group or "general",
+        last_tested_at=t.last_tested_at,
+        last_test_status=t.last_test_status or "untested",
         created_at=t.created_at,
     )
 
@@ -224,6 +246,7 @@ async def import_openapi(
             path=pt.path,
             parameters_schema=pt.parameters_schema,
             risk_level=pt.risk_level,
+            capability_group=_infer_capability_group(pt.name, pt.path, pt.http_method),
             requires_confirmation=pt.requires_confirmation,
             example_input_json=pt.example_input,
             example_output_json=pt.example_output,
@@ -371,6 +394,7 @@ async def import_selected_endpoints(
             path=ep.path,
             parameters_schema=ep.parameters_schema,
             risk_level=ep.risk_level,
+            capability_group=_infer_capability_group(ep.name, ep.path, ep.http_method),
             requires_confirmation=ep.requires_confirmation,
             example_input_json=ep.example_input,
             example_output_json=ep.example_output,
@@ -441,11 +465,15 @@ async def sandbox_test_tool(
         arguments=body.arguments,
         sandbox_mode=True,
     )
+    tool.last_tested_at = datetime.now(UTC)
+    tool.last_test_status = "passed" if run.status == "success" else "failed"
+    await db.commit()
     return {
         "status": run.status,
         "http_status": run.http_status,
         "data": run.data,
         "latency_ms": run.latency_ms,
+        "last_test_status": tool.last_test_status,
     }
 
 
@@ -587,23 +615,38 @@ async def list_api_connections(
         .where(ApiConnection.tenant_id == auth.tenant.id)
         .order_by(desc(ApiConnection.created_at))
     )
-    return [
-        {
-            "id": str(c.id),
-            "name": c.name,
-            "base_url": c.base_url,
-            "auth_type": c.auth_type,
-            "auth_header_name": c.auth_header_name,
-            "auth_in": c.auth_in,
-            "has_credentials": c.vault_entry_id is not None,
-            "spec_version": c.spec_version,
-            "security_schemes": c.security_schemes_json or [],
-            "allow_private_network": c.allow_private_network,
-            "status": c.status,
-            "created_at": c.created_at.isoformat(),
-        }
-        for c in res.scalars().all()
-    ]
+    conns = res.scalars().all()
+    tools_res = await db.execute(select(ApiTool).where(ApiTool.tenant_id == auth.tenant.id))
+    tools_by_conn: dict[UUID, list[ApiTool]] = {}
+    for t in tools_res.scalars().all():
+        tools_by_conn.setdefault(t.connection_id, []).append(t)
+
+    out: list[dict[str, Any]] = []
+    for c in conns:
+        c_tools = tools_by_conn.get(c.id, [])
+        tested_dates = [t.last_tested_at for t in c_tools if t.last_tested_at is not None]
+        latest_test = max(tested_dates).isoformat() if tested_dates else None
+        out.append(
+            {
+                "id": str(c.id),
+                "name": c.name,
+                "base_url": c.base_url,
+                "auth_type": c.auth_type,
+                "auth_header_name": c.auth_header_name,
+                "auth_in": c.auth_in,
+                "has_credentials": c.vault_entry_id is not None,
+                "spec_version": c.spec_version,
+                "security_schemes": c.security_schemes_json or [],
+                "allow_private_network": c.allow_private_network,
+                "status": c.status,
+                "tools_count": len(c_tools),
+                "approved_count": sum(1 for t in c_tools if t.status == "approved"),
+                "tested_passed_count": sum(1 for t in c_tools if t.last_test_status == "passed"),
+                "last_tested_at": latest_test,
+                "created_at": c.created_at.isoformat(),
+            }
+        )
+    return out
 
 
 @router.put("/tools/connections/{connection_id}/credentials")
@@ -861,6 +904,8 @@ async def update_tool_settings(
         tool.requires_confirmation = body.requires_confirmation
     if body.audience_role is not None:
         tool.audience_role = body.audience_role.strip() or "all"
+    if body.capability_group is not None:
+        tool.capability_group = body.capability_group.strip() or "general"
     if body.status is not None and body.status in {"pending_review", "approved", "disabled"}:
         tool.status = body.status
     if body.response_mapping_json is not None:

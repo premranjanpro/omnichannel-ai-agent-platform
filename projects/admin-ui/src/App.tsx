@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from 'react';
 import AdminCopilotDrawer from './AdminCopilotDrawer';
 import AgentsPage, { StudioAgentItem } from './AgentsPage';
+import BusinessOnboardingBanner from './BusinessOnboardingBanner';
 import ApiEventsModal from './ApiEventsModal';
 import { apiRequest } from './api';
 import BusinessApisPage from './BusinessApisPage';
@@ -1161,23 +1162,31 @@ export default function App() {
     items: { key: TabKey; label: string; badge?: number }[];
   }[] = [
     {
-      id: 'ai-studio',
-      label: 'AI Studio',
+      id: 'integrations-data',
+      label: '1. Integrations & Data',
       items: ([
-        { key: 'agents' as TabKey, label: 'Agents' },
+        { key: 'apis' as TabKey, label: 'Business APIs' },
+        { key: 'plugins' as TabKey, label: 'Plugins & MCP' },
+        { key: 'rag' as TabKey, label: 'RAG Knowledge' },
+        { key: 'roles' as TabKey, label: 'User Roles' },
+      ]).filter((item) => canSeeTab(item.key)),
+    },
+    {
+      id: 'agents-flows',
+      label: '2. Agents & Flows',
+      items: ([
+        { key: 'agents' as TabKey, label: 'Agents & Playground' },
         { key: 'models' as TabKey, label: 'AI Models' },
         { key: 'flows' as TabKey, label: 'Flow Builder' },
-        { key: 'rag' as TabKey, label: 'RAG Knowledge' },
-        { key: 'roles' as TabKey, label: 'User Types & Roles' },
-        { key: 'plugins' as TabKey, label: 'Plugins' },
-        { key: 'apis' as TabKey, label: 'Business APIs' },
         { key: 'evals' as TabKey, label: 'Evals & Replay' },
       ]).filter((item) => canSeeTab(item.key)),
     },
     {
-      id: 'channels',
-      label: 'Channels',
+      id: 'channels-inbox',
+      label: '3. Channels & Inbox',
       items: ([
+        { key: 'inbox' as TabKey, label: 'Live Inbox' },
+        { key: 'approvals' as TabKey, label: 'Approvals', badge: pendingApprovalsCount },
         { key: 'wa' as TabKey, label: 'WhatsApp' },
         { key: 'templates' as TabKey, label: 'WA Templates' },
         ...(waConnected ? [{ key: 'contacts' as TabKey, label: 'WA Contacts' }] : []),
@@ -1185,27 +1194,13 @@ export default function App() {
       ]).filter((item) => canSeeTab(item.key)),
     },
     {
-      id: 'operations',
-      label: 'Operations',
-      items: ([
-        { key: 'inbox' as TabKey, label: 'Live Inbox' },
-        { key: 'approvals' as TabKey, label: 'Approvals', badge: pendingApprovalsCount },
-        { key: 'campaigns' as TabKey, label: 'Campaigns & Brand' },
-      ]).filter((item) => canSeeTab(item.key)),
-    },
-    {
-      id: 'customers-billing',
-      label: 'Customers & Billing',
-      items: ([
-        { key: 'customers' as TabKey, label: 'Customers & Wallets' },
-        { key: 'payments' as TabKey, label: 'Payments & Gateways' },
-      ]).filter((item) => canSeeTab(item.key)),
-    },
-    {
-      id: 'admin-security',
-      label: 'Admin & Security',
+      id: 'business-team',
+      label: '4. Business & Team',
       items: ([
         { key: 'team' as TabKey, label: 'Team & Permissions' },
+        { key: 'customers' as TabKey, label: 'Customers & Wallets' },
+        { key: 'payments' as TabKey, label: 'Payments & Gateways' },
+        { key: 'campaigns' as TabKey, label: 'Campaigns & Brand' },
       ]).filter((item) => canSeeTab(item.key)),
     },
   ].filter((g) => g.items.length > 0);
@@ -1391,6 +1386,15 @@ export default function App() {
       </nav>
 
       <main className="main-content">
+
+      <BusinessOnboardingBanner
+        token={token}
+        hasTenantContext={Boolean(me.active_tenant_id)}
+        onApplied={async () => {
+          await refreshTenantData(token, me);
+        }}
+        onNotice={(msg) => setNotice(msg)}
+      />
 
       <SetupCoachBar
         token={token}

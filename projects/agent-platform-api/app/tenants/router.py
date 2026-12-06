@@ -1001,3 +1001,250 @@ async def delete_tenant_customer_data(
         "customers_deleted": p_res.rowcount or 0,
         "tool_executions_deleted": t_res.rowcount or 0,
     }
+
+
+class TenantProfileOut(BaseModel):
+    id: UUID
+    name: str
+    slug: str
+    industry: str
+    timezone: str
+    language: str
+    description: str
+    onboarding_completed: bool
+
+
+class UpdateTenantProfileRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=255)
+    industry: str | None = Field(default=None, max_length=64)
+    timezone: str | None = Field(default=None, max_length=64)
+    language: str | None = Field(default=None, max_length=32)
+    description: str | None = Field(default=None, max_length=2000)
+    onboarding_completed: bool | None = None
+
+
+class ApplyTemplateRequest(BaseModel):
+    template_key: str = Field(pattern=r"^(cab|hospital|ecommerce)$")
+
+
+_INDUSTRY_TEMPLATES: dict[str, dict[str, Any]] = {
+    "cab": {
+        "industry": "cab",
+        "agent_name": "Cab Booking Assistant",
+        "agent_slug": "cab-assistant",
+        "system_prompt": (
+            "You are a helpful cab booking & support assistant. Help customers estimate fares, "
+            "book cabs, check ride status, and answer cancellation policy questions accurately."
+        ),
+        "kb_name": "Cab Fare & Cancellation Policy",
+        "kb_doc_title": "cab_policy.txt",
+        "kb_doc_text": (
+            "Cab Policy: Base fare starts at INR 50. Hatchback is INR 12/km, Sedan is INR 15/km, SUV is INR 20/km. "
+            "Free cancellation is available within 5 minutes of booking. After 5 minutes, a INR 30 cancellation fee applies."
+        ),
+        "roles": [
+            ("customer", "Passenger / Rider", "Books rides and checks fares"),
+            ("driver", "Driver Partner", "Checks payouts and trip rules"),
+        ],
+    },
+    "hospital": {
+        "industry": "hospital",
+        "agent_name": "Clinic Appointment Assistant",
+        "agent_slug": "clinic-assistant",
+        "system_prompt": (
+            "You are a polite hospital & clinic front-desk AI assistant. Help patients find doctors, "
+            "check available slots, book appointments, and answer clinic timing/policy questions."
+        ),
+        "kb_name": "Clinic Timings & Appointment Policy",
+        "kb_doc_title": "clinic_policy.txt",
+        "kb_doc_text": (
+            "Clinic Policy: OPD hours are 9:00 AM to 7:00 PM Monday to Saturday. "
+            "Patients should arrive 15 minutes before their slot. Rescheduling is free up to 2 hours prior."
+        ),
+        "roles": [
+            ("customer", "Patient", "Books doctor appointments and checks timings"),
+            ("associate", "Front Desk Staff", "Manages doctor schedules and patient queue"),
+        ],
+    },
+    "ecommerce": {
+        "industry": "ecommerce",
+        "agent_name": "Order & Returns Support AI",
+        "agent_slug": "ecommerce-assistant",
+        "system_prompt": (
+            "You are an e-commerce customer support assistant. Help customers look up orders, "
+            "check return/cancellation policies, and process order cancellations safely."
+        ),
+        "kb_name": "Returns, Refunds & Cancellation Policy",
+        "kb_doc_title": "ecommerce_policy.txt",
+        "kb_doc_text": (
+            "E-Commerce Policy: Orders can be cancelled for free before shipment. "
+            "Delivered items are eligible for 7-day easy return if unused with original tags. Refunds process in 3-5 business days."
+        ),
+        "roles": [
+            ("customer", "Shopper", "Tracks orders, requests cancellations & refunds"),
+            ("associate", "Support Operator", "Handles escalations and refunds"),
+        ],
+    },
+}
+
+
+@router.get("/me/profile", response_model=TenantProfileOut)
+async def get_tenant_profile(
+    auth: AuthContext = Depends(require_tenant),
+) -> TenantProfileOut:
+    """Get current tenant's business onboarding profile."""
+    assert auth.tenant is not None
+    t = auth.tenant
+    return TenantProfileOut(
+        id=t.id,
+        name=t.name,
+        slug=t.slug,
+        industry=t.industry,
+        timezone=t.timezone,
+        language=t.language,
+        description=t.description,
+        onboarding_completed=t.onboarding_completed,
+    )
+
+
+@router.patch("/me/profile", response_model=TenantProfileOut)
+async def update_tenant_profile(
+    body: UpdateTenantProfileRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> TenantProfileOut:
+    """Update current tenant's business profile (onboarding wizard)."""
+    assert auth.tenant is not None
+    t = auth.tenant
+    if body.name is not None:
+        t.name = body.name.strip()
+    if body.industry is not None:
+        t.industry = body.industry.strip()
+    if body.timezone is not None:
+        t.timezone = body.timezone.strip()
+    if body.language is not None:
+        t.language = body.language.strip()
+    if body.description is not None:
+        t.description = body.description.strip()
+    if body.onboarding_completed is not None:
+        t.onboarding_completed = body.onboarding_completed
+    else:
+        t.onboarding_completed = True
+    await db.commit()
+    await db.refresh(t)
+    return TenantProfileOut(
+        id=t.id,
+        name=t.name,
+        slug=t.slug,
+        industry=t.industry,
+        timezone=t.timezone,
+        language=t.language,
+        description=t.description,
+        onboarding_completed=t.onboarding_completed,
+    )
+
+
+@router.post("/me/apply-template")
+async def apply_industry_template(
+    body: ApplyTemplateRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """1-click provision starter Agent, Knowledge Base, and Roles for Cab, Hospital, or E-commerce."""
+    from app.database.models import AgentKnowledgeBase, AgentScheduleConfig, Document, DocumentChunk, TenantRole
+
+    assert auth.tenant is not None
+    tid = auth.tenant.id
+    tpl = _INDUSTRY_TEMPLATES[body.template_key]
+
+    auth.tenant.industry = tpl["industry"]
+    auth.tenant.onboarding_completed = True
+
+    # 1. Roles
+    for role_key, display_name, desc in tpl["roles"]:
+        existing_role = (
+            await db.execute(
+                select(TenantRole).where(TenantRole.tenant_id == tid, TenantRole.role_key == role_key)
+            )
+        ).scalar_one_or_none()
+        if existing_role is None:
+            db.add(TenantRole(tenant_id=tid, role_key=role_key, display_name=display_name, description=desc))
+
+    # 2. Starter Agent
+    ag_slug = tpl["agent_slug"]
+    agent = (
+        await db.execute(select(Agent).where(Agent.tenant_id == tid, Agent.slug == ag_slug))
+    ).scalar_one_or_none()
+    if agent is None:
+        agent = Agent(
+            tenant_id=tid,
+            name=tpl["agent_name"],
+            slug=ag_slug,
+            public_slug=f"{auth.tenant.slug}-{ag_slug}",
+            industry=tpl["industry"],
+            system_prompt=tpl["system_prompt"],
+            is_public=True,
+            status="active",
+        )
+        db.add(agent)
+        await db.flush()
+        db.add(
+            AgentScheduleConfig(
+                agent_id=agent.id,
+                tenant_id=tid,
+                persona_tone="friendly_concierge",
+                persona_goal=f"Help {tpl['industry']} customers end-to-end.",
+            )
+        )
+
+    # 3. Starter Knowledge Base + Policy Chunk
+    kb = (
+        await db.execute(
+            select(KnowledgeBase).where(KnowledgeBase.tenant_id == tid, KnowledgeBase.name == tpl["kb_name"])
+        )
+    ).scalar_one_or_none()
+    if kb is None:
+        kb = KnowledgeBase(tenant_id=tid, name=tpl["kb_name"], audience_role="customer")
+        db.add(kb)
+        await db.flush()
+        doc = Document(
+            tenant_id=tid,
+            knowledge_base_id=kb.id,
+            filename=tpl["kb_doc_title"],
+            content_type="text/plain",
+            storage_path=f"template://{tpl['kb_doc_title']}",
+            status="ready",
+        )
+        db.add(doc)
+        await db.flush()
+        db.add(
+            DocumentChunk(
+                tenant_id=tid,
+                knowledge_base_id=kb.id,
+                document_id=doc.id,
+                chunk_index=0,
+                page_number=1,
+                content=tpl["kb_doc_text"],
+                token_count=len(tpl["kb_doc_text"].split()),
+            )
+        )
+
+    # 4. Link KB to Agent
+    link = (
+        await db.execute(
+            select(AgentKnowledgeBase).where(
+                AgentKnowledgeBase.agent_id == agent.id,
+                AgentKnowledgeBase.knowledge_base_id == kb.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if link is None:
+        db.add(AgentKnowledgeBase(tenant_id=tid, agent_id=agent.id, knowledge_base_id=kb.id))
+
+    await db.commit()
+    return {
+        "status": "applied",
+        "template_key": body.template_key,
+        "agent_id": str(agent.id),
+        "knowledge_base_id": str(kb.id),
+    }

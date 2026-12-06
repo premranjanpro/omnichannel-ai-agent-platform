@@ -38,6 +38,36 @@ DOCTORS = [
 
 RATE_PER_KM = {"hatchback": 12.0, "sedan": 15.0, "suv": 20.0}
 
+CAB_BOOKINGS: dict[str, dict] = {
+    "CAB-2026-9001": {
+        "booking_id": "CAB-2026-9001",
+        "status": "confirmed",
+        "passenger_name": "Aarav",
+        "vehicle_type": "sedan",
+        "pickup": "Airport T3",
+        "drop": "Connaught Place",
+    }
+}
+APPOINTMENTS: dict[str, dict] = {
+    "APT-2026-4012": {
+        "appointment_id": "APT-2026-4012",
+        "status": "confirmed",
+        "patient_name": "Riya",
+        "doctor": "Dr. A. Mehta",
+        "slot": "10:30 AM",
+    }
+}
+SHOP_ORDERS: dict[str, dict] = {
+    "ORD-8834": {
+        "order_id": "ORD-8834",
+        "customer_name": "Shopper",
+        "item": "Wireless Earbuds",
+        "qty": 1,
+        "total_inr": 1999,
+        "status": "placed",
+    }
+}
+
 
 def create_app() -> FastAPI:
     """Independent mock Business API (School, Cab, Hospital) consumed over HTTP."""
@@ -77,7 +107,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/cab/bookings", tags=["cab"], operation_id="create_cab_booking")
     def create_cab_booking(body: CabBookingRequest) -> dict:
-        return {
+        record = {
             "booking_id": "CAB-2026-9001",
             "status": "confirmed",
             "passenger_name": body.passenger_name,
@@ -85,6 +115,23 @@ def create_app() -> FastAPI:
             "pickup": body.pickup,
             "drop": body.drop,
         }
+        CAB_BOOKINGS[record["booking_id"]] = record
+        return record
+
+    @app.get("/api/cab/bookings/{booking_id}", tags=["cab"], operation_id="get_cab_booking")
+    def get_cab_booking(booking_id: str) -> dict:
+        rec = CAB_BOOKINGS.get(booking_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Cab booking not found")
+        return rec
+
+    @app.post("/api/cab/bookings/{booking_id}/cancel", tags=["cab"], operation_id="cancel_cab_booking")
+    def cancel_cab_booking(booking_id: str) -> dict:
+        rec = CAB_BOOKINGS.get(booking_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Cab booking not found")
+        rec["status"] = "cancelled"
+        return rec
 
     @app.get("/api/hospital/doctors", tags=["hospital"], operation_id="list_hospital_doctors")
     def list_hospital_doctors() -> dict:
@@ -95,13 +142,22 @@ def create_app() -> FastAPI:
         doc = next((d for d in DOCTORS if d["id"] == body.doctor_id), None)
         if doc is None:
             raise HTTPException(status_code=404, detail="Doctor not found")
-        return {
+        record = {
             "appointment_id": "APT-2026-4012",
             "status": "confirmed",
             "patient_name": body.patient_name,
             "doctor": doc["name"],
             "slot": body.slot,
         }
+        APPOINTMENTS[record["appointment_id"]] = record
+        return record
+
+    @app.get("/api/hospital/appointments/{appointment_id}", tags=["hospital"], operation_id="get_appointment")
+    def get_appointment(appointment_id: str) -> dict:
+        rec = APPOINTMENTS.get(appointment_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Appointment not found")
+        return rec
 
     # --- Role-Scoped Multi-Industry Endpoints (11 Sectors) ---
     @app.get("/api/cab/driver/earnings", tags=["cab-driver"], operation_id="get_driver_earnings")
@@ -131,7 +187,24 @@ def create_app() -> FastAPI:
 
     @app.post("/api/shop/customer/place-order", tags=["shop-customer"], operation_id="place_shop_order")
     def place_shop_order(customer_name: str = "Shopper", item: str = "Wireless Earbuds", qty: int = 1) -> dict:
-        return {"order_id": "ORD-8834", "customer_name": customer_name, "item": item, "qty": qty, "total_inr": 1999 * qty, "status": "placed"}
+        record = {"order_id": "ORD-8834", "customer_name": customer_name, "item": item, "qty": qty, "total_inr": 1999 * qty, "status": "placed"}
+        SHOP_ORDERS[record["order_id"]] = record
+        return record
+
+    @app.get("/api/shop/orders/{order_id}", tags=["shop-customer"], operation_id="get_shop_order")
+    def get_shop_order(order_id: str) -> dict:
+        rec = SHOP_ORDERS.get(order_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Order not found")
+        return rec
+
+    @app.post("/api/shop/orders/{order_id}/cancel", tags=["shop-customer"], operation_id="cancel_shop_order")
+    def cancel_shop_order(order_id: str) -> dict:
+        rec = SHOP_ORDERS.get(order_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Order not found")
+        rec["status"] = "cancelled"
+        return rec
 
     @app.get("/api/shop/vendor/payout-status", tags=["shop-vendor"], operation_id="get_vendor_payout")
     def get_vendor_payout(vendor_id: str = "VND-55") -> dict:
