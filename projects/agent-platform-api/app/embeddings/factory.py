@@ -61,6 +61,6 @@ async def resolve_default_embedding_config(db, tenant_id) -> tuple[str, str, int
     cfg = res.scalar_one_or_none()
     if cfg is not None:
         if cfg.provider == "gemini":
-            return "gemini", "gemini-embedding-001", 128
-        return "openai", "text-embedding-3-small", 128
+            return "gemini", "gemini-embedding-001", 1536
+        return "openai", "text-embedding-3-small", 1536
     return "mock", "text-embedding-3-small", 128

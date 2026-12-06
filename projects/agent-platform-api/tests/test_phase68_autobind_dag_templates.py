@@ -166,7 +166,7 @@ async def test_rag_auto_embedding_selection(client, test_session_factory):
         prov, model_name, dims = await resolve_default_embedding_config(db, tenant_id)
         assert prov == "gemini"
         assert model_name == "gemini-embedding-001"
-        assert dims == 128
+        assert dims == 1536
 
     kb_gemini = await client.post(
         "/api/v1/knowledge-bases",

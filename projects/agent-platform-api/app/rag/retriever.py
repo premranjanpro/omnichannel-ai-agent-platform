@@ -11,6 +11,26 @@ from app.embeddings.factory import get_embedding_provider
 
 _WORD_RE = re.compile(r"[a-zA-Z0-9\u0900-\u097F]+", re.UNICODE)
 
+_STOPWORDS = frozenset(
+    {
+        # English
+        "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for", "from",
+        "how", "i", "in", "is", "it", "its", "me", "my", "of", "on", "or", "the", "there",
+        "this", "to", "was", "what", "when", "where", "which", "who", "will", "with", "you", "your",
+        # Hinglish
+        "hai", "hain", "ho", "hota", "hoti", "ka", "ke", "ki", "ko", "kya", "kitna", "kitne",
+        "kitni", "kab", "kaise", "liye", "me", "mein", "par", "pe", "se", "tak", "ya",
+        # Hindi (Devanagari)
+        "का", "की", "के", "को", "क्या", "कितना", "कितने", "कितनी", "कब", "कैसे", "कौन", "किस",
+        "में", "पर", "से", "तक", "या", "और", "है", "हैं", "हो", "होता", "था", "थी", "थे", "लिए",
+    }
+)
+
+
+def _content_terms(tokens: list[str]) -> set[str]:
+    meaningful = {t for t in tokens if t not in _STOPWORDS}
+    return meaningful if meaningful else set(tokens)
+
 
 @dataclass
 class RetrievedChunk:
@@ -259,11 +279,12 @@ async def hybrid_search(
         return []
 
     query_tokens = _tokenize(query)
+    q_content = _content_terms(query_tokens)
     if is_pg and pg_semantic_covers_all and pg_lex_scores:
         lex_scores = [pg_lex_scores.get(chunk.id, 0.0) for chunk, _, _ in rows]
     else:
-        docs_tokens = [_tokenize(chunk.content) for chunk, _, _ in rows]
-        lex_scores = _bm25_scores(query_tokens, docs_tokens)
+        docs_tokens = [list(_content_terms(_tokenize(chunk.content))) for chunk, _, _ in rows]
+        lex_scores = _bm25_scores(list(q_content), docs_tokens)
 
     # Embed query once per distinct (provider, model, dimensions) if not already embedded
     for _, _, kb in rows:
@@ -294,11 +315,10 @@ async def hybrid_search(
 
     rrf_k = 60.0
     max_rrf = 2.0 / (rrf_k + 1.0)
-    q_terms = set(query_tokens)
     candidates: list[RetrievedChunk] = []
     for i, (chunk, filename, _) in enumerate(rows):
         has_lex = lex_scores[i] > 0.0
-        has_sem = sem_scores[i] > 0.05
+        has_sem = sem_scores[i] > 0.15
         if not has_lex and not has_sem:
             continue
         rrf = (
@@ -306,12 +326,12 @@ async def hybrid_search(
             + (1.0 / (rrf_k + sem_rank[i]) if has_sem else 0.0)
         )
         rrf_norm = min(1.0, rrf / max_rrf)
-        c_terms = set(_tokenize(chunk.content))
-        coverage = (len(q_terms & c_terms) / max(1, len(q_terms))) if q_terms else 0.0
+        c_terms = _content_terms(_tokenize(chunk.content))
+        coverage = (len(q_content & c_terms) / max(1, len(q_content))) if q_content else 0.0
         sem_signal = max(0.0, min(1.0, sem_scores[i]))
-        lex_signal = 1.0 - math.exp(-max(0.0, lex_scores[i]))
+        lex_signal = 1.0 - math.exp(-max(0.0, lex_scores[i]) / 2.5)
         calibrated_score = round(
-            min(1.0, (0.50 * rrf_norm) + (0.30 * coverage) + (0.20 * max(sem_signal, lex_signal))),
+            min(1.0, (0.45 * coverage) + (0.35 * max(sem_signal, lex_signal)) + (0.20 * rrf_norm)),
             6,
         )
         if calibrated_score >= min_score:

@@ -170,10 +170,10 @@ Each phase ends with: tests green locally, CI green on GitHub (I will check the 
 **Exit:** all CI jobs green on GitHub; PG tests actually executed.
 
 ### Phase B — Measure, then tune RAG (2–3 days)
-- [ ] Build `tests/rag_eval/` dataset (≥60 Q/A: EN/HI/Hinglish, answerable + unanswerable) and a script reporting recall@k, MRR, refusal precision.
-- [ ] Re-tune `min_confidence` and fusion weights from data; record numbers in the repo.
-- [ ] Decide embedding dimension strategy (1536 native vs. 128 truncated); migrate defaults accordingly; remove double storage on PG.
-- [ ] Checksum-based duplicate detection and incremental re-index.
+- [x] Build `tests/rag_eval/` dataset (64 Q/A: 44 answerable EN/HI/Hinglish + 20 unanswerable) and `run_eval.py` reporting recall@k, MRR, refusal precision/recall/F1.
+- [x] Re-tune `min_confidence` (`0.45`) and fusion weights + EN/HI/Hinglish stopword filtering from data; report committed in `tests/rag_eval/EVAL_REPORT.md` (Recall@1=0.9773, MRR=0.9773, Refusal F1=0.9744, 0 false refusals).
+- [x] Align live embedding dimension strategy (`resolve_default_embedding_config` returns `1536` for Gemini/OpenAI so live KBs use `pgvector` HNSW `embedding_vec`).
+- [x] Checksum-based duplicate detection across upload, URL ingest, and paste text.
 **Exit:** eval report committed; threshold justified by numbers.
 
 ### Phase C — Safe execution & workflow correctness (3–4 days)

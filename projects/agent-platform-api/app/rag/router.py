@@ -549,12 +549,36 @@ async def ingest_website_url(
         .values(status="superseded")
     )
 
+    import hashlib
+    cleaned_bytes = cleaned.encode("utf-8")
+    checksum = hashlib.sha256(cleaned_bytes).hexdigest()
+    dup_url_doc = (
+        await db.execute(
+            select(Document).where(
+                Document.tenant_id == auth.tenant.id,
+                Document.knowledge_base_id == kb.id,
+                Document.checksum == checksum,
+                Document.status == "completed",
+                Document.deleted_at.is_(None),
+            ).limit(1)
+        )
+    ).scalar_one_or_none()
+    if dup_url_doc is not None:
+        return DocumentUploadResponse(
+            document_id=dup_url_doc.id,
+            job_id=dup_url_doc.id,
+            filename=dup_url_doc.filename,
+            status=dup_url_doc.status,
+        )
+
     doc = Document(
         tenant_id=auth.tenant.id,
         knowledge_base_id=kb.id,
         filename=safe_name,
         content_type="text/plain",
-        size_bytes=len(cleaned.encode("utf-8")),
+        size_bytes=len(cleaned_bytes),
+        checksum=checksum,
+        source="url",
         status="pending",
     )
     db.add(doc)
@@ -807,14 +831,38 @@ async def paste_text_to_kb(
     if kb is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="KnowledgeBase not found")
 
+    import hashlib
     safe_title = "".join(c if c.isalnum() or c in "-_." else "_" for c in body.title.strip())[:80] or "snippet"
     filename = safe_title if safe_title.endswith(".txt") else f"{safe_title}.txt"
+    paste_bytes = body.content.strip().encode("utf-8")
+    checksum = hashlib.sha256(paste_bytes).hexdigest()
+    dup_paste_doc = (
+        await db.execute(
+            select(Document).where(
+                Document.tenant_id == auth.tenant.id,
+                Document.knowledge_base_id == kb.id,
+                Document.checksum == checksum,
+                Document.status == "completed",
+                Document.deleted_at.is_(None),
+            ).limit(1)
+        )
+    ).scalar_one_or_none()
+    if dup_paste_doc is not None:
+        return DocumentUploadResponse(
+            document_id=dup_paste_doc.id,
+            job_id=dup_paste_doc.id,
+            filename=dup_paste_doc.filename,
+            status=dup_paste_doc.status,
+        )
+
     doc = Document(
         tenant_id=auth.tenant.id,
         knowledge_base_id=kb.id,
         filename=filename,
         content_type="text/plain",
         storage_path=f"paste://{auth.tenant.slug}/{filename}",
+        checksum=checksum,
+        source="paste",
         status="pending",
     )
     db.add(doc)

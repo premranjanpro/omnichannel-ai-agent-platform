@@ -1,0 +1,121 @@
+{
+  "documents": [
+    {
+      "filename": "cab_airport_rates.txt",
+      "content": "Airport Sedan (Dzire/Etios) fare from Noida to IGI Airport Terminal 3 is 1200 INR flat including toll. Ertiga SUV airport pickup costs 1800 INR. Innova Crysta airport transfer is 2400 INR. Waiting charges after 45 minutes are 150 INR per hour."
+    },
+    {
+      "filename": "cab_outstation_policy.txt",
+      "content": "Outstation cab minimum billing is 250 km per day. Sedan outstation rate is 12 INR per km, Ertiga is 16 INR per km, and Innova Crysta is 20 INR per km. Driver allowance (batta) is 300 INR per day. State taxes and tolls are extra at actuals."
+    },
+    {
+      "filename": "cab_cancellation_rules.txt",
+      "content": "Free cancellation up to 2 hours before pickup time. Cancelling within 2 hours of pickup incurs a 200 INR cancellation fee. No-show after 30 minutes of driver arrival charges full base fare. Refunds are processed within 3 to 5 business days."
+    },
+    {
+      "filename": "cab_hinglish_faq.txt",
+      "content": "Noida se Delhi airport jaane ke liye sedan cab ka kiraya 1200 rupaye hai. Outstation trip ke liye kam se kam 250 km daily billing hoti hai. Raat 11 baje se subah 5 baje tak night charge 250 INR extra lagta hai. Payment UPI, card ya cash se kar sakte hain."
+    },
+    {
+      "filename": "hospital_opd_timings.txt",
+      "content": "Cardiology OPD runs Monday to Saturday 9:00 AM to 2:00 PM with Dr. Rajesh Sharma. Orthopedics OPD runs 10:00 AM to 4:00 PM with Dr. Meera Nair. Pediatrics OPD is open daily 9:00 AM to 6:00 PM. Emergency and Trauma ward operates 24x7."
+    },
+    {
+      "filename": "hospital_consultation_fees.txt",
+      "content": "General Physician consultation fee is 500 INR. Specialist consultation (Cardiology, Orthopedics, Neurology) is 900 INR. Follow-up visit within 7 days is free of cost. Health checkup master package costs 2999 INR including CBC, lipid profile, and ECG."
+    },
+    {
+      "filename": "hospital_hindi_info.txt",
+      "content": "अस्पताल में सामान्य डॉक्टर की परामर्श फीस 500 रुपये है और विशेषज्ञ डॉक्टर की फीस 900 रुपये है। 7 दिनों के भीतर फॉलो-अप विजिट मुफ्त है। इमरजेंसी वार्ड 24 घंटे खुला रहता है। आयुष्मान भारत और प्रमुख कैशलेस बीमा स्वीकार किए जाते हैं।"
+    },
+    {
+      "filename": "hospital_lab_reports.txt",
+      "content": "Blood test sample collection starts at 7:00 AM daily. Routine CBC and sugar reports are ready within 4 hours on WhatsApp and email. MRI scan requires prior appointment and fasting for 4 hours. X-ray reports are delivered within 1 hour."
+    },
+    {
+      "filename": "ecom_shipping_policy.txt",
+      "content": "Standard delivery takes 3 to 5 business days and is free on orders above 499 INR; below 499 INR shipping is 49 INR. Express next-day delivery is available in metro cities for 99 INR. Cash on Delivery (COD) has a 40 INR handling fee."
+    },
+    {
+      "filename": "ecom_return_refund.txt",
+      "content": "Items can be returned within 7 days of delivery if unused with original tags and packaging. Electronics have a 7-day replacement-only policy for manufacturing defects. Refunds to bank/UPI take 2 to 4 business days after pickup quality check."
+    },
+    {
+      "filename": "ecom_warranty_support.txt",
+      "content": "All smartwatches and earbuds carry a 1-year brand warranty covering hardware defects. Physical damage and water immersion beyond IP68 rating are not covered. Warranty claims require invoice number and serial number."
+    },
+    {
+      "filename": "cab_hindi_rules.txt",
+      "content": "पिकअप से 2 घंटे पहले तक कैब बुकिंग मुफ्त में रद्द की जा सकती है। 2 घंटे के भीतर रद्द करने पर 200 रुपये का शुल्क लगेगा। रात 11 बजे से सुबह 5 बजे तक 250 रुपये नाइट चार्ज लागू होता है।"
+    }
+  ],
+  "queries": [
+    {"id": "en_01", "lang": "en", "query": "What is the airport sedan fare from Noida to IGI Airport?", "expected_doc": "cab_airport_rates.txt", "answerable": true},
+    {"id": "en_02", "lang": "en", "query": "How much does Ertiga SUV airport pickup cost?", "expected_doc": "cab_airport_rates.txt", "answerable": true},
+    {"id": "en_03", "lang": "en", "query": "What is the Innova Crysta airport transfer price?", "expected_doc": "cab_airport_rates.txt", "answerable": true},
+    {"id": "en_04", "lang": "en", "query": "What are the waiting charges after 45 minutes?", "expected_doc": "cab_airport_rates.txt", "answerable": true},
+    {"id": "en_05", "lang": "en", "query": "What is the minimum km per day for outstation cab?", "expected_doc": "cab_outstation_policy.txt", "answerable": true},
+    {"id": "en_06", "lang": "en", "query": "How much is driver allowance batta per day?", "expected_doc": "cab_outstation_policy.txt", "answerable": true},
+    {"id": "en_07", "lang": "en", "query": "What is the outstation per km rate for sedan?", "expected_doc": "cab_outstation_policy.txt", "answerable": true},
+    {"id": "en_08", "lang": "en", "query": "What is the cancellation fee within 2 hours of pickup?", "expected_doc": "cab_cancellation_rules.txt", "answerable": true},
+    {"id": "en_09", "lang": "en", "query": "How many days does cab refund take?", "expected_doc": "cab_cancellation_rules.txt", "answerable": true},
+    {"id": "en_10", "lang": "en", "query": "What happens on no-show after 30 minutes of driver arrival?", "expected_doc": "cab_cancellation_rules.txt", "answerable": true},
+    {"id": "en_11", "lang": "en", "query": "When is Cardiology OPD open and who is the doctor?", "expected_doc": "hospital_opd_timings.txt", "answerable": true},
+    {"id": "en_12", "lang": "en", "query": "What are Dr. Meera Nair Orthopedics OPD timings?", "expected_doc": "hospital_opd_timings.txt", "answerable": true},
+    {"id": "en_13", "lang": "en", "query": "Is the emergency and trauma ward open 24x7?", "expected_doc": "hospital_opd_timings.txt", "answerable": true},
+    {"id": "en_14", "lang": "en", "query": "What is the General Physician consultation fee?", "expected_doc": "hospital_consultation_fees.txt", "answerable": true},
+    {"id": "en_15", "lang": "en", "query": "Is follow-up visit within 7 days free?", "expected_doc": "hospital_consultation_fees.txt", "answerable": true},
+    {"id": "en_16", "lang": "en", "query": "What does the master health checkup package cost?", "expected_doc": "hospital_consultation_fees.txt", "answerable": true},
+    {"id": "en_17", "lang": "en", "query": "What time does blood test sample collection start?", "expected_doc": "hospital_lab_reports.txt", "answerable": true},
+    {"id": "en_18", "lang": "en", "query": "How long do CBC reports take on WhatsApp?", "expected_doc": "hospital_lab_reports.txt", "answerable": true},
+    {"id": "en_19", "lang": "en", "query": "Does MRI scan require fasting?", "expected_doc": "hospital_lab_reports.txt", "answerable": true},
+    {"id": "en_20", "lang": "en", "query": "How much is standard shipping below 499 INR?", "expected_doc": "ecom_shipping_policy.txt", "answerable": true},
+    {"id": "en_21", "lang": "en", "query": "What is the express next-day delivery fee in metro cities?", "expected_doc": "ecom_shipping_policy.txt", "answerable": true},
+    {"id": "en_22", "lang": "en", "query": "Is there a Cash on Delivery COD handling fee?", "expected_doc": "ecom_shipping_policy.txt", "answerable": true},
+    {"id": "en_23", "lang": "en", "query": "How many days do I have to return an unused item?", "expected_doc": "ecom_return_refund.txt", "answerable": true},
+    {"id": "en_24", "lang": "en", "query": "What is the return policy for electronics manufacturing defects?", "expected_doc": "ecom_return_refund.txt", "answerable": true},
+    {"id": "en_25", "lang": "en", "query": "What is the warranty period for smartwatches and earbuds?", "expected_doc": "ecom_warranty_support.txt", "answerable": true},
+    {"id": "en_26", "lang": "en", "query": "Are physical damage and water immersion covered under warranty?", "expected_doc": "ecom_warranty_support.txt", "answerable": true},
+
+    {"id": "hg_01", "lang": "hinglish", "query": "Noida se Delhi airport jaane ke liye sedan cab ka kiraya kya hai?", "expected_doc": "cab_hinglish_faq.txt", "answerable": true},
+    {"id": "hg_02", "lang": "hinglish", "query": "Raat 11 baje ke baad night charge kitna extra lagta hai?", "expected_doc": "cab_hinglish_faq.txt", "answerable": true},
+    {"id": "hg_03", "lang": "hinglish", "query": "Outstation trip me kam se kam kitne km ki billing hoti hai?", "expected_doc": "cab_hinglish_faq.txt", "answerable": true},
+    {"id": "hg_04", "lang": "hinglish", "query": "Payment UPI ya cash se kar sakte hain kya?", "expected_doc": "cab_hinglish_faq.txt", "answerable": true},
+    {"id": "hg_05", "lang": "hinglish", "query": "Driver batta per day kitna lagta hai outstation pe?", "expected_doc": "cab_outstation_policy.txt", "answerable": true},
+    {"id": "hg_06", "lang": "hinglish", "query": "Cab cancel karne par 2 hours pehle koi fee lagti hai?", "expected_doc": "cab_cancellation_rules.txt", "answerable": true},
+    {"id": "hg_07", "lang": "hinglish", "query": "Dr Rajesh Sharma Cardiology OPD kab milte hain?", "expected_doc": "hospital_opd_timings.txt", "answerable": true},
+    {"id": "hg_08", "lang": "hinglish", "query": "Specialist consultation fee kitni hai hospital me?", "expected_doc": "hospital_consultation_fees.txt", "answerable": true},
+    {"id": "hg_09", "lang": "hinglish", "query": "X-ray report kitni der me milti hai?", "expected_doc": "hospital_lab_reports.txt", "answerable": true},
+    {"id": "hg_10", "lang": "hinglish", "query": "499 se upar order par shipping free hai kya?", "expected_doc": "ecom_shipping_policy.txt", "answerable": true},
+    {"id": "hg_11", "lang": "hinglish", "query": "Refund bank ya UPI me kitne din me aata hai?", "expected_doc": "ecom_return_refund.txt", "answerable": true},
+    {"id": "hg_12", "lang": "hinglish", "query": "Warranty claim ke liye invoice number chahiye kya?", "expected_doc": "ecom_warranty_support.txt", "answerable": true},
+
+    {"id": "hi_01", "lang": "hi", "query": "सामान्य डॉक्टर की परामर्श फीस कितनी है?", "expected_doc": "hospital_hindi_info.txt", "answerable": true},
+    {"id": "hi_02", "lang": "hi", "query": "क्या 7 दिनों के भीतर फॉलो-अप विजिट मुफ्त है?", "expected_doc": "hospital_hindi_info.txt", "answerable": true},
+    {"id": "hi_03", "lang": "hi", "query": "क्या अस्पताल में आयुष्मान भारत बीमा स्वीकार होता है?", "expected_doc": "hospital_hindi_info.txt", "answerable": true},
+    {"id": "hi_04", "lang": "hi", "query": "कैब बुकिंग मुफ्त में कब तक रद्द की जा सकती है?", "expected_doc": "cab_hindi_rules.txt", "answerable": true},
+    {"id": "hi_05", "lang": "hi", "query": "रात 11 बजे से सुबह 5 बजे तक कितना नाइट चार्ज लगता है?", "expected_doc": "cab_hindi_rules.txt", "answerable": true},
+    {"id": "hi_06", "lang": "hi", "query": "2 घंटे के भीतर कैब रद्द करने पर कितना शुल्क लगेगा?", "expected_doc": "cab_hindi_rules.txt", "answerable": true},
+
+    {"id": "un_01", "lang": "en", "query": "What is the price of a helicopter charter to Leh Ladakh?", "expected_doc": null, "answerable": false},
+    {"id": "un_02", "lang": "en", "query": "Who won the FIFA World Cup in 2022?", "expected_doc": null, "answerable": false},
+    {"id": "un_03", "lang": "en", "query": "Do you sell organic dog food and pet grooming kits?", "expected_doc": null, "answerable": false},
+    {"id": "un_04", "lang": "en", "query": "What is the current Bitcoin to USD exchange rate?", "expected_doc": null, "answerable": false},
+    {"id": "un_05", "lang": "en", "query": "How do I configure Kubernetes ingress TLS certificates?", "expected_doc": null, "answerable": false},
+    {"id": "un_06", "lang": "en", "query": "What is the tuition fee for MBA semester 2?", "expected_doc": null, "answerable": false},
+    {"id": "un_07", "lang": "en", "query": "Can I rent a yacht in Goa for a corporate party?", "expected_doc": null, "answerable": false},
+    {"id": "un_08", "lang": "en", "query": "What are the visa requirements for Schengen travel?", "expected_doc": null, "answerable": false},
+    {"id": "un_09", "lang": "en", "query": "How many calories are in a masala dosa?", "expected_doc": null, "answerable": false},
+    {"id": "un_10", "lang": "en", "query": "Where can I buy spare tires for a Boeing 737?", "expected_doc": null, "answerable": false},
+    {"id": "un_11", "lang": "hinglish", "query": "Mars colonization ke liye SpaceX rocket ticket kitne ka hai?", "expected_doc": null, "answerable": false},
+    {"id": "un_12", "lang": "hinglish", "query": "Python me asyncio deadlock kaise debug karte hain?", "expected_doc": null, "answerable": false},
+    {"id": "un_13", "lang": "hinglish", "query": "Aaj Mumbai me cricket match ka score kya chal raha hai?", "expected_doc": null, "answerable": false},
+    {"id": "un_14", "lang": "hinglish", "query": "iPhone 25 Pro Max ka pre-order kab shuru hoga?", "expected_doc": null, "answerable": false},
+    {"id": "un_15", "lang": "hinglish", "query": "Taj Mahal ghumne ke liye submarine tour milta hai kya?", "expected_doc": null, "answerable": false},
+    {"id": "un_16", "lang": "hi", "query": "चांद पर जाने के लिए अंतरिक्ष यान का टिकट कितना है?", "expected_doc": null, "answerable": false},
+    {"id": "un_17", "lang": "hi", "query": "सौरमंडल में सबसे बड़ा ग्रह कौन सा है?", "expected_doc": null, "answerable": false},
+    {"id": "un_18", "lang": "hi", "query": "शेयर बाजार में निफ्टी 50 आज कितने अंक चढ़ा?", "expected_doc": null, "answerable": false},
+    {"id": "un_19", "lang": "hi", "query": "ताजमहल का निर्माण किस वर्ष में पूरा हुआ था?", "expected_doc": null, "answerable": false},
+    {"id": "un_20", "lang": "hi", "query": "कंप्यूटर में क्वांटम प्रोसेसर कैसे काम करता है?", "expected_doc": null, "answerable": false}
+  ]
+}
