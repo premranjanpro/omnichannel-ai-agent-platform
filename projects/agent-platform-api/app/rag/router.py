@@ -686,6 +686,8 @@ async def _reindex_single_kb(
     kb: KnowledgeBase,
     requested_provider: str,
     requested_model: str,
+    chunk_size_words: int | None = None,
+    overlap_words: int | None = None,
 ) -> tuple[int, str]:
     settings = get_settings()
     target_provider = requested_provider.strip().lower()
@@ -703,6 +705,38 @@ async def _reindex_single_kb(
             select(DocumentChunk).where(DocumentChunk.knowledge_base_id == kb.id)
         )
     ).scalars().all()
+    if chunk_size_words is not None and chunks:
+        from app.rag.chunker import chunk_pages
+        from app.rag.extractor import ExtractedPage
+
+        by_doc: dict[UUID, list[DocumentChunk]] = {}
+        for ch in chunks:
+            by_doc.setdefault(ch.document_id, []).append(ch)
+        new_chunks: list[DocumentChunk] = []
+        for doc_id, doc_chunks in by_doc.items():
+            full_text = "\n\n".join(c.content for c in sorted(doc_chunks, key=lambda x: x.chunk_index))
+            rechunked = chunk_pages(
+                [ExtractedPage(page_number=1, text=full_text)],
+                chunk_size_words=chunk_size_words,
+                overlap_words=overlap_words if overlap_words is not None else 30,
+            )
+            for old_c in doc_chunks:
+                await db.delete(old_c)
+            for rc in rechunked:
+                nc = DocumentChunk(
+                    tenant_id=kb.tenant_id,
+                    knowledge_base_id=kb.id,
+                    document_id=doc_id,
+                    chunk_index=rc.chunk_index,
+                    page_number=rc.page_number,
+                    section_title=rc.section_title,
+                    paragraph_index=rc.paragraph_index,
+                    content=rc.content,
+                    token_count=rc.token_count,
+                )
+                db.add(nc)
+                new_chunks.append(nc)
+        chunks = new_chunks
     if chunks:
         vectors = await embedder.embed_texts(
             [c.content for c in chunks],

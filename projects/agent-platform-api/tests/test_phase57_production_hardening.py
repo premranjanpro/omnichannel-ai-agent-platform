@@ -145,6 +145,20 @@ def test_openapi_non_keyword_risk_classification() -> None:
     assert bundle.tools[0].requires_confirmation is True
 
 
+def test_scoped_rate_limit_and_specialist_contract() -> None:
+    from app.core.rate_limit import check_scoped_rate_limit, scoped_abuse_limiter
+    from app.delegation.broker import SpecialistContract
+
+    scoped_abuse_limiter.reset()
+    assert check_scoped_rate_limit(scope="tool", identifier="t1:book_cab", max_requests=2) is True
+    assert check_scoped_rate_limit(scope="tool", identifier="t1:book_cab", max_requests=2) is True
+    assert check_scoped_rate_limit(scope="tool", identifier="t1:book_cab", max_requests=2) is False
+
+    contract = SpecialistContract(purpose="Handle bookings", allowed_tools=["book_cab"], max_cost_inr=25.0)
+    assert contract.max_cost_inr == 25.0
+    assert "book_cab" in contract.allowed_tools
+
+
 def test_stdio_production_requires_pinned_approved_package() -> None:
     prod_settings = Settings(app_env="production", mcp_stdio_require_pinned=True)
     with patch("app.core.config.get_settings", return_value=prod_settings):

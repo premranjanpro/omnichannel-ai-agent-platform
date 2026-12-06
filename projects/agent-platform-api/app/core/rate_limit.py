@@ -46,3 +46,15 @@ class SlidingWindowRateLimiter:
 public_chat_limiter = SlidingWindowRateLimiter(max_requests=30, window_seconds=60)
 login_limiter = SlidingWindowRateLimiter(max_requests=10, window_seconds=60)
 tenant_api_limiter = SlidingWindowRateLimiter(max_requests=120, window_seconds=60)
+scoped_abuse_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60)
+
+
+def check_scoped_rate_limit(
+    *,
+    scope: str,
+    identifier: str,
+    max_requests: int = 60,
+) -> bool:
+    """Enforce per-user, per-tenant, per-channel, or per-tool rate limits."""
+    clean_scope = (scope or "tenant").strip().lower()
+    return scoped_abuse_limiter.allow_with_limit(f"{clean_scope}:{identifier}", max_requests)

@@ -1,16 +1,29 @@
 import json
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.billing_cost.ledger import record_cost_entry
+from app.billing_cost.ledger import get_today_cost_inr, record_cost_entry
 from app.database.models import Agent, AgentDelegationRule, AgentScheduleConfig, AuditLog
 from app.llm.base import ChatMessage
 from app.llm.factory import resolve_llm_from_config
 from app.tools.discovery import discover_relevant_tools
 from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
+
+
+@dataclass(frozen=True)
+class SpecialistContract:
+    """Formal governance contract for a specialist agent."""
+
+    purpose: str
+    allowed_tools: list[str] = field(default_factory=list)
+    input_schema: dict[str, Any] = field(default_factory=dict)
+    output_schema: dict[str, Any] = field(default_factory=dict)
+    max_cost_inr: float = 50.0
+    escalation_rule: str = "escalate_to_human_on_failure"
 
 
 async def delegate_task_to_specialist(
@@ -23,8 +36,9 @@ async def delegate_task_to_specialist(
     customer_context: str = "",
     conversation_id: UUID | None = None,
     depth: int = 0,
+    contract: SpecialistContract | None = None,
 ) -> dict[str, Any]:
-    """Delegate a sub-task to a specialist agent with its own role-scoped tools, budget, and depth guard."""
+    """Delegate a sub-task to a specialist agent with contract, role-scoped tools, budget, and depth guard."""
     if depth >= 2:
         return {
             "delegated": False,
@@ -63,6 +77,14 @@ async def delegate_task_to_specialist(
     sched_cfg = (
         await db.execute(select(AgentScheduleConfig).where(AgentScheduleConfig.agent_id == target.id))
     ).scalar_one_or_none()
+    if contract is not None:
+        spent_today = await get_today_cost_inr(db, tenant_id=tenant_id, agent_id=target.id)
+        if spent_today >= contract.max_cost_inr:
+            return {
+                "delegated": False,
+                "error": f"Specialist '{target.name}' daily budget ({contract.max_cost_inr} INR) exceeded.",
+                "escalation_rule": contract.escalation_rule,
+            }
     max_steps = min(4, sched_cfg.max_actions_per_run if sched_cfg and sched_cfg.max_actions_per_run else 3)
 
     # Gather ONLY the specialist agent's own allowed tools (strict boundary enforcement)

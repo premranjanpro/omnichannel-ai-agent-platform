@@ -263,3 +263,38 @@ def calculate_plan_overage_inr(plan_name: str, total_tokens: int) -> dict[str, f
         "overage_tokens": overage_tokens,
         "overage_inr": overage_inr,
     }
+
+
+async def create_usage_invoice_preview(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    plan_name: str,
+    days: int = 30,
+) -> dict[str, float | int | str]:
+    """Compute a deterministic monthly invoice preview from verified CostLedgerEntry records."""
+    since = datetime.now(UTC) - timedelta(days=days)
+    total_tokens = int(
+        (
+            await db.execute(
+                select(
+                    func.coalesce(
+                        func.sum(CostLedgerEntry.input_tokens + CostLedgerEntry.output_tokens), 0
+                    )
+                ).where(
+                    CostLedgerEntry.tenant_id == tenant_id,
+                    CostLedgerEntry.created_at >= since,
+                )
+            )
+        ).scalar()
+        or 0
+    )
+    overage = calculate_plan_overage_inr(plan_name, total_tokens)
+    cfg = PLAN_DEFINITIONS.get(str(overage["plan"]), PLAN_DEFINITIONS["starter"])
+    base_inr = float(cfg["monthly_base_inr"])
+    total_inr = round(base_inr + float(overage["overage_inr"]), 2)
+    return {
+        **overage,
+        "base_inr": base_inr,
+        "total_invoice_inr": total_inr,
+    }

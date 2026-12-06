@@ -380,6 +380,7 @@ async def _run_step_executor(
     if binding is None:
         return {"error": f"Tool '{step.tool_name}' not available for agent"}
     args_with_approval = dict(resolved_args)
+    args_with_approval.setdefault("_idempotency_key", f"{run.id}:{step.step_key}")
     if not step.requires_confirmation or step.approval_status == "approved":
         args_with_approval["_confirmed"] = True
     return await execute_unified_tool(
@@ -576,10 +577,16 @@ async def resume_orchestration_run(
                 run.status = "COMPLETED"
             break
 
+        failed_keys = {s.step_key for s in steps if s.status == "FAILED"}
+        for st in pending:
+            if any(dep in failed_keys for dep in (st.depends_on_json or [])):
+                st.status = "SKIPPED"
+                st.error_message = "Skipped due to upstream dependency failure"
+
         ready = [
             st
             for st in pending
-            if all(dep in completed_keys for dep in (st.depends_on_json or []))
+            if st.status in {"PENDING", "FAILED"} and all(dep in completed_keys for dep in (st.depends_on_json or []))
         ]
         if not ready:
             if any(st.status == "WAITING_APPROVAL" for st in steps):
@@ -776,6 +783,12 @@ async def resume_orchestration_run(
     flag_modified(run, "context_json")
     if run.status == "COMPLETED":
         completed_steps = [s for s in steps if s.status == "COMPLETED"]
+        ctx["executed_actions"] = [
+            {"step_key": s.step_key, "tool_name": s.tool_name or "reasoning", "status": s.status}
+            for s in completed_steps
+        ]
+        run.context_json = dict(ctx)
+        flag_modified(run, "context_json")
         refs = ", ".join(f"{s.step_key}({s.tool_name or 'reasoning'})" for s in completed_steps)
         run.final_response = f"Completed {len(completed_steps)} orchestrated step(s): [{refs}]."
     await db.commit()

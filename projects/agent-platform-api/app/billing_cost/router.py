@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, require_tenant
 from app.billing_cost.ledger import (
+    create_usage_invoice_preview,
     enforce_tenant_budget_quota,
     evaluate_subscription_state,
     get_cost_summary,
@@ -39,5 +40,21 @@ async def cost_ledger_budget_check(
         budget_limit_inr=budget_limit_inr,
         hard_stop=hard_stop,
     )
-    sub_state = evaluate_subscription_state(auth.tenant.status, is_trial=auth.tenant.plan == "free")
+    sub_state = evaluate_subscription_state(status=auth.tenant.status)
     return {**quota, "subscription": sub_state}
+
+
+@router.get("/invoice-preview")
+async def cost_ledger_invoice_preview(
+    days: int = Query(default=30, ge=1, le=90),
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Compute monthly usage-based invoice preview from CostLedgerEntry records."""
+    assert auth.tenant is not None
+    return await create_usage_invoice_preview(
+        db,
+        tenant_id=auth.tenant.id,
+        plan_name=auth.tenant.plan,
+        days=days,
+    )

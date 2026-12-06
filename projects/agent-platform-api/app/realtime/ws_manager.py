@@ -132,7 +132,9 @@ class RealtimeHub:
             "delivery_status": "delivered" if self._tenant_inboxes.get(tenant_id) else "buffered",
             "timestamp": event.get("timestamp") or datetime.now(UTC).isoformat(),
         }
-        self._tenant_history[tenant_id].append(enriched)
+        from app.core.redaction import redact_value
+
+        self._tenant_history[tenant_id].append(redact_value(enriched))
         await self._deliver_tenant(tenant_id, enriched)
         if ar is not None:
             try:

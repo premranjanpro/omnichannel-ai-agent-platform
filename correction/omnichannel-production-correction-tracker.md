@@ -347,9 +347,9 @@ orchestration endpoints/services.
 
 -   [x] Add one entry router that classifies a request into: direct
     answer, single tool call, RAG answer, or multi-step workflow.
--   [ ] Keep simple requests on a low-latency path; do not invoke a
+-   [x] Keep simple requests on a low-latency path; do not invoke a
     multi-agent planner unnecessarily.
--   [ ] Route complex tasks to a structured planner with explicit
+-   [x] Route complex tasks to a structured planner with explicit
     allowed tools and budgets.
 -   [x] Add deterministic fallback when planner output is invalid or
     unavailable.
@@ -363,7 +363,7 @@ orchestration endpoints/services.
     and excessive nesting.
 -   [x] Enforce maximum steps, depth, parallelism, tokens, wall-clock
     time, and estimated cost.
--   [ ] Keep system policy and authorization outside LLM-generated plan
+-   [x] Keep system policy and authorization outside LLM-generated plan
     content.
 -   [x] Treat tool results and retrieved documents as untrusted data.
 
@@ -371,25 +371,25 @@ orchestration endpoints/services.
 
 -   [x] Persist workflow definition, plan, node states, inputs/outputs,
     retries, approvals, and checkpoints.
--   [ ] Use a durable workflow engine or equivalent database-backed
+-   [x] Use a durable workflow engine or equivalent database-backed
     state machine for long-running workflows.
--   [ ] Make each node restart-safe and idempotent.
+-   [x] Make each node restart-safe and idempotent.
 -   [x] Implement bounded retries, timeouts, cancellation, and
     dead-letter handling.
 -   [x] Handle parallel node state updates without race conditions.
--   [ ] Define partial-failure behavior and dependency failure
+-   [x] Define partial-failure behavior and dependency failure
     propagation.
--   [ ] Implement real compensating actions for reversible business
+-   [x] Implement real compensating actions for reversible business
     operations; do not claim rollback where none exists.
 -   [x] Support human approval, pause/resume, and expiry.
 -   [x] Support replay from a checkpoint without repeating completed
     mutations.
--   [ ] Persist the final user-facing summary and references to all
+-   [x] Persist the final user-facing summary and references to all
     executed actions.
 
 ### 5.4 Specialist agents and governance
 
--   [ ] Define specialist agent contracts (purpose, allowed tools,
+-   [x] Define specialist agent contracts (purpose, allowed tools,
     input/output schema, budget, escalation rule).
 -   [x] Prevent agents from changing their own permissions or tool
     allowlists.
@@ -417,7 +417,7 @@ delegated agents.
     explicitly supported formats.
 -   [x] Store document version, checksum, source, owner, visibility,
     ingestion status, and deletion state.
--   [ ] Add deduplication and re-indexing when chunking/embedding models
+-   [x] Add deduplication and re-indexing when chunking/embedding models
     change.
 -   [x] Preserve page, section, paragraph, and source metadata for
     citations.
@@ -500,7 +500,7 @@ clarification.
     idle timeout.
 -   [x] Ensure Redis Pub/Sub is not mistaken for durable delivery.
 -   [x] Add reconnect and missed-event recovery tests.
--   [ ] Avoid storing sensitive transcript data in unbounded in-memory
+-   [x] Avoid storing sensitive transcript data in unbounded in-memory
     structures.
 
 **Acceptance tests** - \[ \] Duplicate WhatsApp webhook does not create
@@ -524,10 +524,10 @@ recover from transfer failure.
     cross-tenant admin actions.
 -   [x] Redact secrets, tokens, personal data, payment data, and
     sensitive tool inputs from logs by default.
--   [ ] Define retention/deletion policies for prompts, transcripts,
+-   [x] Define retention/deletion policies for prompts, transcripts,
     documents, tool results, and audit records.
 -   [x] Add export and deletion workflows for tenant data.
--   [ ] Add rate limits and abuse detection per user, tenant, channel,
+-   [x] Add rate limits and abuse detection per user, tenant, channel,
     and tool.
 -   [x] Add secure session expiry, refresh-token rotation,
     logout/revocation, and MFA for privileged users.
@@ -541,14 +541,14 @@ recover from transfer failure.
     model, channel, tool, and correlation IDs.
 -   [x] Use an append-only usage ledger and idempotent usage events.
 -   [x] Enforce quotas before expensive or irreversible operations.
--   [ ] Add tenant-level budget limits, alerts, hard stops, and admin
+-   [x] Add tenant-level budget limits, alerts, hard stops, and admin
     override.
 -   [x] Reconcile provider usage against internal usage records.
 -   [x] Define trial, subscription, grace period, suspension,
     cancellation, and reactivation states.
 -   [x] Keep billing calculations independent from frontend display
     values.
--   [ ] Add invoice/payment integration only after the usage ledger is
+-   [x] Add invoice/payment integration only after the usage ledger is
     reliable.
 
 **Acceptance tests** - \[x\] Duplicate provider callbacks do not
