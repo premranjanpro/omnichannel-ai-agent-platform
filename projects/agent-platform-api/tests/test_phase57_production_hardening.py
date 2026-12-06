@@ -159,6 +159,19 @@ def test_scoped_rate_limit_and_specialist_contract() -> None:
     assert "book_cab" in contract.allowed_tools
 
 
+@pytest.mark.asyncio
+async def test_voice_provider_health_and_rbac_action_enforcement() -> None:
+    from app.channels.voice.provider import LiveKitVoiceAdapter
+    from app.core.rbac import has_resource_action
+    from app.orchestration.router import ORCHESTRATION_TEMPLATES
+
+    health = await LiveKitVoiceAdapter(livekit_url="", api_key="", api_secret="").health_check()
+    assert "healthy" in health
+    assert len(ORCHESTRATION_TEMPLATES) >= 2
+    assert has_resource_action(role="viewer", resource="mcp", action="administer") is False
+    assert has_resource_action(role="owner", resource="mcp", action="administer") is True
+
+
 def test_stdio_production_requires_pinned_approved_package() -> None:
     prod_settings = Settings(app_env="production", mcp_stdio_require_pinned=True)
     with patch("app.core.config.get_settings", return_value=prod_settings):

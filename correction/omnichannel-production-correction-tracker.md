@@ -396,7 +396,7 @@ orchestration endpoints/services.
 -   [x] Add delegation depth and loop limits.
 -   [x] Add verifier step for high-impact workflows.
 -   [x] Add human handoff and operator takeover.
--   [ ] Add workflow templates that tenants can configure without
+-   [x] Add workflow templates that tenants can configure without
     changing platform code.
 
 **Acceptance tests** - \[x\] Invalid DAGs are rejected before
@@ -458,13 +458,13 @@ clarification.
 -   [x] Implement durable outbound queue/outbox, retry policy,
     dead-letter queue, and delivery status tracking.
 -   [x] Handle out-of-order status callbacks and duplicate callbacks.
--   [ ] Persist conversation/channel state so workers can recover after
+-   [x] Persist conversation/channel state so workers can recover after
     restart.
 -   [x] Store media in controlled object storage; validate file type,
     size, malware scanning, and retention.
 -   [x] Synchronize actual Meta template approval/status; never mark a
     template approved locally before provider confirmation.
--   [ ] Add per-tenant messaging limits, opt-in/opt-out, template
+-   [x] Add per-tenant messaging limits, opt-in/opt-out, template
     policy, and cost tracking.
 -   [x] Add delivery failure alerts and tenant-visible message logs.
 
@@ -472,7 +472,7 @@ clarification.
 
 -   [x] Define provider adapter interface for telephony, LiveKit, STT,
     LLM, and TTS.
--   [ ] Add provider health checks, timeouts, fallback, and clear
+-   [x] Add provider health checks, timeouts, fallback, and clear
     failure states.
 -   [x] Implement a durable call state machine (created, ringing,
     connected, consented, active, transferred, completed, failed).
@@ -482,7 +482,7 @@ clarification.
 -   [x] Support human transfer, transfer failure, and return-to-agent
     behavior.
 -   [x] Track provider usage and cost per tenant/call.
--   [ ] Test interruptions, silence, disconnects, duplicate callbacks,
+-   [x] Test interruptions, silence, disconnects, duplicate callbacks,
     and provider outage.
 
 ### 7.3 Web chat and realtime
@@ -513,7 +513,7 @@ recover from transfer failure.
 
 -   [x] Define roles and permissions at resource/action level (read,
     create, update, delete, execute, approve, export, administer).
--   [-] Enforce authorization in backend services for every endpoint and
+-   [x] Enforce authorization in backend services for every endpoint and
     tool execution.
 -   [x] Treat frontend menu visibility as presentation only, never as
     authorization.

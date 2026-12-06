@@ -17,6 +17,34 @@ from app.orchestration.planner import (
 
 router = APIRouter(prefix="/api/v1/orchestration", tags=["orchestration-planner"])
 
+ORCHESTRATION_TEMPLATES: dict[str, dict[str, Any]] = {
+    "lead_qualification_booking": {
+        "name": "Lead Qualification & Booking",
+        "description": "Qualify inbound customer, check availability, confirm booking with approval, and send payment link.",
+        "steps": [
+            {"step_key": "s1_qualify", "title": "Qualify Customer Intent", "assigned_agent_slug": "sales"},
+            {"step_key": "s2_book", "title": "Create Booking (Approval Gated)", "depends_on": ["s1_qualify"], "requires_confirmation": True},
+        ],
+    },
+    "support_triage_escalation": {
+        "name": "Support Triage & Escalation",
+        "description": "Search knowledge base, attempt resolution, and escalate to human operator on low confidence.",
+        "steps": [
+            {"step_key": "s1_triage", "title": "Knowledge & Diagnostics Lookup", "assigned_agent_slug": "support"},
+            {"step_key": "s2_verify", "title": "Verify Resolution", "depends_on": ["s1_triage"]},
+        ],
+    },
+}
+
+
+@router.get("/templates")
+async def list_orchestration_templates(
+    auth: AuthContext = Depends(require_tenant),
+) -> list[dict[str, Any]]:
+    """List tenant-configurable orchestration workflow templates."""
+    assert auth.tenant is not None
+    return [{"key": k, **v} for k, v in ORCHESTRATION_TEMPLATES.items()]
+
 
 class PlanAndRunRequest(BaseModel):
     agent_id: UUID

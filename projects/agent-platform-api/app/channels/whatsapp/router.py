@@ -635,7 +635,24 @@ async def receive_whatsapp_webhook(
                     ),
                 )
                 if not ai_res.paused_for_human and ai_res.reply:
+                    from app.billing_cost.ledger import record_cost_entry
                     from app.channels.outbox import enqueue_outbox_message
+                    from app.channels.whatsapp.client import is_within_24h_window
+
+                    if not is_within_24h_window(wa_session.last_inbound_at):
+                        await enqueue_outbox_message(
+                            db,
+                            tenant_id=tenant.id,
+                            channel="whatsapp",
+                            recipient=from_wa_id,
+                            payload={
+                                "phone_number_id": channel.phone_number_id,
+                                "text": ai_res.reply,
+                                "outside_24h_window": True,
+                            },
+                        )
+                        processed += 1
+                        continue
 
                     try:
                         wa_resp = await send_whatsapp_text(
@@ -661,6 +678,17 @@ async def receive_whatsapp_webhook(
                                 status="SENT",
                                 provider_message_id=out_msg_id or None,
                             )
+                        )
+                        await record_cost_entry(
+                            db,
+                            tenant_id=tenant.id,
+                            agent_id=channel.agent_id,
+                            model_tier="fast",
+                            model_id="whatsapp-cloud",
+                            input_tokens=0,
+                            output_tokens=0,
+                            provider="meta",
+                            channel="whatsapp",
                         )
                         wa_session.last_outbound_at = datetime.now(UTC)
                         await db.commit()

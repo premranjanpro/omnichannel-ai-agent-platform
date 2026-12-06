@@ -7,6 +7,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, require_tenant
+from app.core.rbac import require_action
 from app.core.config import get_settings
 from app.core.vault import encrypt_secret_dict
 from app.database.models import McpConnection, McpExecutionLog, SecretVaultEntry
@@ -362,7 +363,7 @@ async def list_mcp_execution_logs(
 @router.post("/servers/{server_id}/quarantine")
 async def quarantine_mcp_server(
     server_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_action("mcp", "administer")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     """Operator control: quarantine an MCP server and open its circuit breaker."""
@@ -397,7 +398,7 @@ async def quarantine_mcp_server(
 @router.post("/servers/{server_id}/restore")
 async def restore_mcp_server(
     server_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_action("mcp", "administer")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     """Operator control: restore a quarantined MCP server to active."""

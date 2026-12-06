@@ -154,7 +154,13 @@ async def voice_provider_health(
     from app.channels.voice.provider import LiveKitVoiceAdapter
 
     assert auth.tenant is not None
-    return await LiveKitVoiceAdapter().health_check()
+    settings = get_settings()
+    adapter = LiveKitVoiceAdapter(
+        livekit_url=getattr(settings, "livekit_url", ""),
+        api_key=getattr(settings, "livekit_api_key", ""),
+        api_secret=getattr(settings, "livekit_api_secret", ""),
+    )
+    return await adapter.health_check()
 
 
 @router.get("/api/v1/channels/voice")

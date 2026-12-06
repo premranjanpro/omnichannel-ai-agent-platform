@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, require_tenant
+from app.core.rbac import require_action
 from app.billing_cost.ledger import (
     create_usage_invoice_preview,
     enforce_tenant_budget_quota,
@@ -29,7 +30,7 @@ async def cost_ledger_summary(
 async def cost_ledger_budget_check(
     budget_limit_inr: float = Query(default=10000.0, gt=0),
     hard_stop: bool = Query(default=True),
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_action("billing", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Evaluate tenant budget quota and subscription lifecycle state."""
@@ -47,7 +48,7 @@ async def cost_ledger_budget_check(
 @router.get("/invoice-preview")
 async def cost_ledger_invoice_preview(
     days: int = Query(default=30, ge=1, le=90),
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_action("billing", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Compute monthly usage-based invoice preview from CostLedgerEntry records."""
