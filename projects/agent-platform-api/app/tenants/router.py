@@ -1213,7 +1213,7 @@ async def apply_industry_template(
             filename=tpl["kb_doc_title"],
             content_type="text/plain",
             storage_path=f"template://{tpl['kb_doc_title']}",
-            status="ready",
+            status="completed",
         )
         db.add(doc)
         await db.flush()
