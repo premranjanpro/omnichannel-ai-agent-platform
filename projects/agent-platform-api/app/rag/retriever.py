@@ -244,7 +244,11 @@ async def hybrid_search(
     if allowed_roles:
         stmt = stmt.where(KnowledgeBase.audience_role.in_(allowed_roles))
 
-    if is_pg and (pg_lex_scores or any(pg_scores_by_key.values())):
+    # Only pre-filter candidates in SQL when EVERY embedding space in play has a native pgvector
+    # score map. KBs whose vectors are not in the pgvector column (e.g. 128-dim) would otherwise
+    # lose all semantic-only matches, so for those we keep the full (tenant-scoped) candidate set.
+    pg_semantic_covers_all = bool(query_vecs) and all(key in pg_scores_by_key for key in query_vecs)
+    if is_pg and pg_semantic_covers_all and (pg_lex_scores or any(pg_scores_by_key.values())):
         candidate_ids = set(pg_lex_scores.keys())
         for sc_map in pg_scores_by_key.values():
             candidate_ids.update(sc_map.keys())
@@ -255,7 +259,7 @@ async def hybrid_search(
         return []
 
     query_tokens = _tokenize(query)
-    if is_pg and pg_lex_scores:
+    if is_pg and pg_semantic_covers_all and pg_lex_scores:
         lex_scores = [pg_lex_scores.get(chunk.id, 0.0) for chunk, _, _ in rows]
     else:
         docs_tokens = [_tokenize(chunk.content) for chunk, _, _ in rows]

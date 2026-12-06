@@ -32,7 +32,13 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r projects/agent-platform-api/requirements.txt pytest pytest-asyncio httpx aiosqlite
+          pip install -r projects/agent-platform-api/requirements-dev.txt
+      - name: Lint with ruff (advisory)
+        continue-on-error: true
+        run: ruff check projects/agent-platform-api/app projects/agent-platform-api/tests
+      - name: Audit Python dependencies (advisory)
+        continue-on-error: true
+        run: pip-audit -r projects/agent-platform-api/requirements.txt
       - name: Run pytest suite
         working-directory: projects/agent-platform-api
         run: python -m pytest -q
@@ -61,15 +67,16 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r projects/agent-platform-api/requirements.txt pytest pytest-asyncio httpx aiosqlite
+          pip install -r projects/agent-platform-api/requirements-dev.txt
       - name: Run Alembic migrations & PG integration tests
         working-directory: projects/agent-platform-api
         env:
-          DATABASE_URL: postgresql+asyncpg://ai_agent:ci_pg_password@localhost:5432/ai_agent_platform
-          PG_TEST_DATABASE_URL: postgresql+asyncpg://ai_agent:ci_pg_password@localhost:5432/ai_agent_platform
+          DATABASE_URL: postgresql+psycopg://ai_agent:ci_pg_password@localhost:5432/ai_agent_platform
+          PG_TEST_DATABASE_URL: postgresql+psycopg://ai_agent:ci_pg_password@localhost:5432/ai_agent_platform
+          POSTGRES_TEST_URL: postgresql+psycopg://ai_agent:ci_pg_password@localhost:5432/ai_agent_platform
         run: |
           python -m alembic upgrade head
-          python -m pytest tests/test_pg_integration.py -q
+          python -m pytest tests/test_pg_integration.py tests/test_phase48_postgres_rls_live.py -q
 
   frontend-build:
     runs-on: ubuntu-latest
@@ -83,6 +90,10 @@ jobs:
         run: |
           npm ci
           npm run build
+      - name: Audit Admin UI dependencies (advisory)
+        working-directory: projects/admin-ui
+        continue-on-error: true
+        run: npm audit --omit=dev
       - name: Build Public Chat Web
         working-directory: projects/public-chat-web
         run: |

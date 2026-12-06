@@ -16,6 +16,13 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _add_column_if_missing(table: str, column: sa.Column) -> None:
+    """Idempotent add_column: tables created by 0022 from current models already have these columns."""
+    existing = {c["name"] for c in sa.inspect(op.get_bind()).get_columns(table)}
+    if column.name not in existing:
+        op.add_column(table, column)
+
+
 def upgrade() -> None:
     op.add_column("documents", sa.Column("version", sa.Integer(), nullable=False, server_default="1"))
     op.add_column("documents", sa.Column("checksum", sa.String(128), nullable=False, server_default=""))
@@ -31,13 +38,13 @@ def upgrade() -> None:
     op.add_column("api_tools", sa.Column("schema_hash", sa.String(64), nullable=False, server_default=""))
 
     op.add_column("mcp_connections", sa.Column("server_version", sa.String(64), nullable=False, server_default=""))
-    op.add_column("mcp_execution_logs", sa.Column("cost_inr", sa.Float(), nullable=False, server_default="0"))
+    _add_column_if_missing("mcp_execution_logs", sa.Column("cost_inr", sa.Float(), nullable=False, server_default="0"))
 
-    op.add_column("cost_ledger_entries", sa.Column("provider", sa.String(64), nullable=False, server_default=""))
-    op.add_column("cost_ledger_entries", sa.Column("channel", sa.String(32), nullable=False, server_default=""))
-    op.add_column("cost_ledger_entries", sa.Column("tool_name", sa.String(120), nullable=False, server_default=""))
-    op.add_column("cost_ledger_entries", sa.Column("correlation_id", sa.String(64), nullable=False, server_default=""))
-    op.add_column("cost_ledger_entries", sa.Column("idempotency_key", sa.String(128), nullable=True))
+    _add_column_if_missing("cost_ledger_entries", sa.Column("provider", sa.String(64), nullable=False, server_default=""))
+    _add_column_if_missing("cost_ledger_entries", sa.Column("channel", sa.String(32), nullable=False, server_default=""))
+    _add_column_if_missing("cost_ledger_entries", sa.Column("tool_name", sa.String(120), nullable=False, server_default=""))
+    _add_column_if_missing("cost_ledger_entries", sa.Column("correlation_id", sa.String(64), nullable=False, server_default=""))
+    _add_column_if_missing("cost_ledger_entries", sa.Column("idempotency_key", sa.String(128), nullable=True))
     op.create_index("ix_cost_ledger_idem", "cost_ledger_entries", ["idempotency_key"], unique=False, if_not_exists=True)
 
     op.create_table(

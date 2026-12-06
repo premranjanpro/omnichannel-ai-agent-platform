@@ -77,7 +77,36 @@ def build_strict_rls_sql(table: str) -> str:
     )
 
 
+def _ensure_startup_only_tables() -> None:
+    """Create tables that historically existed only via startup ``create_all``.
+
+    Without this, ``alembic upgrade head`` fails on a fresh database (0023 ALTERs these tables)
+    and the RLS loop below silently skips them, leaving them without tenant isolation policies.
+    Uses ``checkfirst`` so existing databases are untouched.
+    """
+    from app.database.models import Base
+
+    wanted = [
+        "agent_schedule_configs",
+        "agent_routines",
+        "agent_delegation_rules",
+        "agent_execution_runs",
+        "agent_execution_steps",
+        "agent_run_logs",
+        "channel_outbox",
+        "cost_ledger_entries",
+        "mcp_execution_logs",
+        "platform_default_configs",
+        "platform_incidents",
+        "tenant_control_configs",
+        "tool_idempotency_records",
+    ]
+    tables = [Base.metadata.tables[name] for name in wanted if name in Base.metadata.tables]
+    Base.metadata.create_all(bind=op.get_bind(), tables=tables, checkfirst=True)
+
+
 def upgrade() -> None:
+    _ensure_startup_only_tables()
     for table in ALL_TENANT_SCOPED_TABLES:
         policy_sql = build_strict_rls_sql(table).replace("'", "''")
         op.execute(
