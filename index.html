@@ -246,7 +246,7 @@
       <section class="card" id="sec-issues">
         <h2>7. Production Audit &amp; Known Issues (Honest Status)</h2>
         <div class="callout">
-          <strong>Phases 1–5 Stabilization &amp; Capability Upgrades Verified (142 passed):</strong> Calibrated <code>[0, 1]</code> RAG confidence gate (<code>min_confidence=0.35</code>), PostgreSQL <code>tsvector</code> + <code>pgvector</code> retrieval &amp; idempotent retry ingestion, OpenAPI <code>allOf</code> constraint preservation, schema-aware deterministic planner with unified chat-to-DAG pause/resume, WhatsApp template <code>pending → approved</code> Meta sync, Universal Business Capability Engine, API Contract Intelligence (<code>apply-openapi</code>), Intelligent Onboarding Pipeline (<code>/onboarding-pipeline</code>), Pre-Publish Playground Verification (<code>/playground-verify</code>), and CI <code>pgvector/pgvector:pg16</code> migration/integration gate.
+          <strong>Phases A–F Stabilization &amp; Capability Upgrades Verified (151 backend passed, admin-ui tests + build green):</strong> 64-case EN/HI/Hinglish RAG eval (<code>Recall@1=0.9773</code>, <code>MRR=0.9773</code>, <code>min_confidence=0.45</code>), 1536-dim live embeddings + PostgreSQL <code>tsvector</code> &amp; <code>pgvector</code>, checksum dedup, conflict-aware OpenAPI <code>allOf</code> &amp; <code>apply-openapi</code>, <code>dry_run</code> playground mode, <code>WAITING_INPUT</code> + TTL, LLM entity extraction, Meta WhatsApp submit/webhook/24h fallback, Redis-backed HTTP circuit breaker, Capability Graph &amp; Onboarding Pipeline UI, <code>EvalSuite</code> publish regression gate, Orchestration Metrics, and CI <code>pgvector/pgvector:pg16</code> gate.
         </div>
         <ol>
           <li><strong>MCP STDIO Isolation</strong>: STDIO transport is disabled by default; per-request containerized STDIO sandboxing requires Docker socket/runtime configuration (use Streamable HTTP for production).</li>
@@ -258,9 +258,9 @@
 
       <section class="card" id="sec-future">
         <h2>8. Roadmap &amp; Newly Shipped Capabilities</h2>
-        <div class="callout">See <a href="./features/STABILIZATION_AND_ROADMAP_PLAN.md">STABILIZATION_AND_ROADMAP_PLAN.md</a> &amp; <a href="./docs/FUTURE_FEATURES.md">docs/FUTURE_FEATURES.md</a>:</div>
+        <div class="callout">See <a href="./features/FULL_CODE_ANALYSIS_AND_MASTER_PLAN.md">FULL_CODE_ANALYSIS_AND_MASTER_PLAN.md</a>, <a href="./features/STABILIZATION_AND_ROADMAP_PLAN.md">STABILIZATION_AND_ROADMAP_PLAN.md</a> &amp; <a href="./docs/FUTURE_FEATURES.md">docs/FUTURE_FEATURES.md</a>:</div>
         <ul>
-          <li><strong>Newly Shipped</strong>: Universal Business Capability Engine (<code>/capabilities</code>, <code>/auto-configure-agent</code>), API Contract Intelligence (<code>/apply-openapi</code>), Intelligent Onboarding Pipeline (<code>/onboarding-pipeline</code>), and Pre-Publish Playground Verification (<code>/playground-verify</code>).</li>
+          <li><strong>Newly Shipped (Phases A–F)</strong>: Universal Capability Graph &amp; Safe Sync UI, Pre-Publish Verify (<code>dry_run</code>) + <code>EvalSuite</code> Publish Gate, Onboarding Pipeline + Status Tracking, Orchestration Metrics (<code>/ops/orchestration-metrics</code>), and Meta WhatsApp Template Submit/Webhook/24h Fallback.</li>
           <li><strong>Mid-Term</strong>: Hindi/English/Hinglish RAG &amp; Tool-Selection Eval Suite, Agent Performance Dashboard, live embedding upgrades.</li>
           <li><strong>Long-Term</strong>: Temporal durable worker adapter, OpenTelemetry distributed tracing, multi-agent visual canvas, metered subscription billing.</li>
         </ul>
