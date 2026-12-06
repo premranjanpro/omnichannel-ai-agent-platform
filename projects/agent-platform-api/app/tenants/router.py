@@ -1217,6 +1217,15 @@ async def apply_industry_template(
         )
         db.add(doc)
         await db.flush()
+
+        from app.embeddings.factory import get_embedding_provider
+
+        embedder = get_embedding_provider(kb.embedding_provider)
+        vectors = await embedder.embed_texts(
+            [tpl["kb_doc_text"]],
+            model=kb.embedding_model,
+            dimensions=kb.embedding_dimensions,
+        )
         db.add(
             DocumentChunk(
                 tenant_id=tid,
@@ -1226,6 +1235,8 @@ async def apply_industry_template(
                 page_number=1,
                 content=tpl["kb_doc_text"],
                 token_count=len(tpl["kb_doc_text"].split()),
+                embedding_vector=vectors[0],
+                metadata_json={"filename": tpl["kb_doc_title"], "page": 1},
             )
         )
 
