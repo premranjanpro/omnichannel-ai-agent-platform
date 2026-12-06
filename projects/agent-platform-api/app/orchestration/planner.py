@@ -606,7 +606,12 @@ async def resume_orchestration_run(
         batch: list[AgentExecutionStep] = []
         for st in active_ready:
             meta = plan_meta.get(st.step_key) or {}
-            if meta.get("requires_confirmation") and not ctx.get(f"{st.step_key}_approved"):
+            binding = bindings.get(st.tool_name) if st.tool_name else None
+            needs_confirm = bool(
+                meta.get("requires_confirmation")
+                or (binding is not None and getattr(binding, "requires_confirmation", False))
+            )
+            if needs_confirm and not ctx.get(f"{st.step_key}_approved"):
                 continue
             batch.append(st)
 
@@ -628,39 +633,52 @@ async def resume_orchestration_run(
         async def _exec_one(st: AgentExecutionStep) -> tuple[AgentExecutionStep, dict[str, Any], int]:
             resolved_args = resolve_step_inputs(st.input_json or {}, ctx)
             t0 = time.perf_counter()
-            try:
-                if len(batch) > 1 and custom_executor is None:
-                    sf = session_factory or AsyncSessionLocal
-                    async with sf() as task_db:
-                        task_bindings = (
-                            await collect_agent_tools(
-                                task_db,
-                                tenant_id=run.tenant_id,
-                                agent_id=run.agent_id,
-                                audience_role="all",
+            out: dict[str, Any] = {"error": "Step failed"}
+            for attempt in range(2):  # bounded 1 retry on transient error/timeout
+                try:
+                    if len(batch) > 1 and custom_executor is None:
+                        sf = session_factory or AsyncSessionLocal
+                        async with sf() as task_db:
+                            task_bindings = (
+                                await collect_agent_tools(
+                                    task_db,
+                                    tenant_id=run.tenant_id,
+                                    agent_id=run.agent_id,
+                                    audience_role="all",
+                                )
+                                if run.agent_id
+                                else {}
                             )
-                            if run.agent_id
-                            else {}
+                            out = await asyncio.wait_for(
+                                _run_step_executor(
+                                    task_db,
+                                    run=run,
+                                    step=st,
+                                    bindings=task_bindings,
+                                    resolved_args=resolved_args,
+                                    custom_executor=None,
+                                ),
+                                timeout=30.0,
+                            )
+                    else:
+                        out = await asyncio.wait_for(
+                            _run_step_executor(
+                                db,
+                                run=run,
+                                step=st,
+                                bindings=bindings,
+                                resolved_args=resolved_args,
+                                custom_executor=custom_executor,
+                            ),
+                            timeout=30.0,
                         )
-                        out = await _run_step_executor(
-                            task_db,
-                            run=run,
-                            step=st,
-                            bindings=task_bindings,
-                            resolved_args=resolved_args,
-                            custom_executor=None,
-                        )
-                else:
-                    out = await _run_step_executor(
-                        db,
-                        run=run,
-                        step=st,
-                        bindings=bindings,
-                        resolved_args=resolved_args,
-                        custom_executor=custom_executor,
-                    )
-            except Exception as exc:
-                out = {"error": str(exc)}
+                    break
+                except TimeoutError:
+                    out = {"error": f"Step '{st.step_key}' timed out after 30s"}
+                except Exception as exc:
+                    out = {"error": str(exc)}
+                    if attempt == 0:
+                        await asyncio.sleep(0.1)
             lat = int((time.perf_counter() - t0) * 1000)
             return st, out, lat
 

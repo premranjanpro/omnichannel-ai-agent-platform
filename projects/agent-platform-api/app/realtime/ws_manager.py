@@ -51,6 +51,13 @@ class RealtimeHub:
         r = get_sync_redis()
         if r is not None:
             try:
+                stream_items = r.xrange(f"agentos:rt:stream:{tenant_id}", "-", "+")
+                if stream_items:
+                    parsed = [json.loads(fields.get("payload", "{}")) for _, fields in stream_items]
+                    return [ev for ev in parsed if int(ev.get("seq", 0)) > after_seq]
+            except Exception:
+                pass
+            try:
                 raw_items = r.lrange(f"agentos:rt:hist:{tenant_id}", 0, -1)
                 if raw_items:
                     parsed = [json.loads(x) for x in raw_items]
@@ -107,8 +114,18 @@ class RealtimeHub:
             await self._deliver_public(msg["public_slug"], msg["session_id"], msg["event"])
 
     async def broadcast_to_tenant(self, tenant_id: UUID, event: dict[str, Any]) -> dict[str, Any]:
-        self._tenant_seq[tenant_id] += 1
-        seq = self._tenant_seq[tenant_id]
+        ar = get_async_redis()
+        seq: int | None = None
+        if ar is not None:
+            try:
+                seq = int(await ar.incr(f"agentos:rt:seq:{tenant_id}"))
+            except Exception:
+                seq = None
+        if seq is None:
+            self._tenant_seq[tenant_id] += 1
+            seq = self._tenant_seq[tenant_id]
+        else:
+            self._tenant_seq[tenant_id] = max(self._tenant_seq[tenant_id], seq)
         enriched = {
             **event,
             "seq": seq,
@@ -117,13 +134,22 @@ class RealtimeHub:
         }
         self._tenant_history[tenant_id].append(enriched)
         await self._deliver_tenant(tenant_id, enriched)
-        ar = get_async_redis()
         if ar is not None:
             try:
                 await ar.publish(
                     REALTIME_CHANNEL,
                     json.dumps({"target": "tenant", "tenant_id": str(tenant_id), "event": enriched}),
                 )
+            except Exception:
+                pass
+            try:
+                await ar.xadd(
+                    f"agentos:rt:stream:{tenant_id}",
+                    {"payload": json.dumps(enriched)},
+                    maxlen=500,
+                    approximate=True,
+                )
+                await ar.expire(f"agentos:rt:stream:{tenant_id}", 86400)
             except Exception:
                 pass
             try:

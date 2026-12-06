@@ -357,3 +357,74 @@ async def list_mcp_execution_logs(
         }
         for l in res.scalars().all()
     ]
+
+
+@router.post("/servers/{server_id}/quarantine")
+async def quarantine_mcp_server(
+    server_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """Operator control: quarantine an MCP server and open its circuit breaker."""
+    from app.core.rbac import record_audit_event
+
+    assert auth.tenant is not None
+    conn = (
+        await db.execute(
+            select(McpConnection).where(
+                McpConnection.id == server_id,
+                McpConnection.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conn is None:
+        raise HTTPException(status_code=404, detail="MCP server not found")
+    conn.status = "quarantined"
+    conn.circuit_state = "open"
+    conn.health_status = "quarantined"
+    await record_audit_event(
+        db,
+        tenant_id=auth.tenant.id,
+        actor_user_id=auth.user.id,
+        action="mcp.server.quarantined",
+        target_type="mcp_connection",
+        target_id=str(conn.id),
+    )
+    await db.commit()
+    return {"id": str(conn.id), "status": conn.status}
+
+
+@router.post("/servers/{server_id}/restore")
+async def restore_mcp_server(
+    server_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """Operator control: restore a quarantined MCP server to active."""
+    from app.core.rbac import record_audit_event
+
+    assert auth.tenant is not None
+    conn = (
+        await db.execute(
+            select(McpConnection).where(
+                McpConnection.id == server_id,
+                McpConnection.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conn is None:
+        raise HTTPException(status_code=404, detail="MCP server not found")
+    conn.status = "active"
+    conn.circuit_state = "closed"
+    conn.health_status = "healthy"
+    conn.consecutive_failures = 0
+    await record_audit_event(
+        db,
+        tenant_id=auth.tenant.id,
+        actor_user_id=auth.user.id,
+        action="mcp.server.restored",
+        target_type="mcp_connection",
+        target_id=str(conn.id),
+    )
+    await db.commit()
+    return {"id": str(conn.id), "status": conn.status}

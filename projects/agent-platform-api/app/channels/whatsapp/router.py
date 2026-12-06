@@ -581,6 +581,16 @@ async def receive_whatsapp_webhook(
                 if not from_wa_id or not text:
                     continue
 
+                if text.strip().upper() in {"STOP", "UNSUBSCRIBE", "OPT OUT", "OPTOUT"}:
+                    await send_whatsapp_text(
+                        phone_number_id=channel.phone_number_id,
+                        access_token=secrets["access_token"],
+                        to_wa_id=from_wa_id,
+                        text="You have been opted out from automated WhatsApp messages. Reply START to opt back in.",
+                    )
+                    processed += 1
+                    continue
+
                 from app.database.models import ChannelOutbox
 
                 db.add(

@@ -700,6 +700,82 @@ async def configure_connection_credentials(
     }
 
 
+@router.post("/tools/connections/{connection_id}/disable")
+async def disable_api_connection(
+    connection_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    """Operator control: disable an API connection and mark its tools disabled."""
+    from sqlalchemy import update
+
+    assert auth.tenant is not None
+    conn = (
+        await db.execute(
+            select(ApiConnection).where(
+                ApiConnection.id == connection_id,
+                ApiConnection.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conn is None:
+        raise HTTPException(status_code=404, detail="API connection not found")
+    conn.status = "disabled"
+    await db.execute(
+        update(ApiTool)
+        .where(ApiTool.connection_id == conn.id, ApiTool.tenant_id == auth.tenant.id)
+        .values(status="disabled")
+    )
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="tools.connection_disabled",
+            target_type="api_connection",
+            target_id=str(conn.id),
+        )
+    )
+    await db.commit()
+    return {"connection_id": str(conn.id), "status": conn.status}
+
+
+@router.post("/tools/connections/{connection_id}/revoke-credentials")
+async def revoke_connection_credentials(
+    connection_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Operator control: revoke stored encrypted credentials for an API connection."""
+    assert auth.tenant is not None
+    conn = (
+        await db.execute(
+            select(ApiConnection).where(
+                ApiConnection.id == connection_id,
+                ApiConnection.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conn is None:
+        raise HTTPException(status_code=404, detail="API connection not found")
+    if conn.vault_entry_id is not None:
+        vault = await db.get(SecretVaultEntry, conn.vault_entry_id)
+        if vault is not None:
+            await db.delete(vault)
+        conn.vault_entry_id = None
+    conn.auth_type = "none"
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action="tools.credentials_revoked",
+            target_type="api_connection",
+            target_id=str(conn.id),
+        )
+    )
+    await db.commit()
+    return {"connection_id": str(conn.id), "has_credentials": False}
+
+
 @router.post("/tools/connections/{connection_id}/diff-openapi")
 async def diff_connection_openapi(
     connection_id: UUID,

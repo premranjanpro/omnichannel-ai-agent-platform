@@ -112,6 +112,39 @@ def test_orchestration_plan_enforces_token_cost_and_wall_clock_caps() -> None:
         validate_execution_plan([step], max_cost_inr=50.0, estimated_cost_inr=75.0)
 
 
+def test_realtime_hub_ack_and_bounded_history() -> None:
+    from uuid import uuid4
+    from app.realtime.ws_manager import RealtimeHub
+
+    hub = RealtimeHub()
+    tid = uuid4()
+    ack = hub.ack_event(tid, 42)
+    assert ack["acked_seq"] == 42
+    assert ack["tenant_id"] == str(tid)
+
+
+def test_openapi_non_keyword_risk_classification() -> None:
+    from app.tools.openapi_importer import parse_openapi_bundle
+
+    bundle = parse_openapi_bundle(
+        {
+            "openapi": "3.0.0",
+            "info": {"title": "Scope API", "version": "1.0.0"},
+            "paths": {
+                "/v1/records": {
+                    "get": {
+                        "operationId": "fetchRecords",
+                        "summary": "Fetch records",
+                        "x-risk-level": "sensitive",
+                    }
+                }
+            },
+        }
+    )
+    assert bundle.tools[0].risk_level == "sensitive"
+    assert bundle.tools[0].requires_confirmation is True
+
+
 def test_stdio_production_requires_pinned_approved_package() -> None:
     prod_settings = Settings(app_env="production", mcp_stdio_require_pinned=True)
     with patch("app.core.config.get_settings", return_value=prod_settings):

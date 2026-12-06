@@ -374,7 +374,7 @@ orchestration endpoints/services.
 -   [ ] Use a durable workflow engine or equivalent database-backed
     state machine for long-running workflows.
 -   [ ] Make each node restart-safe and idempotent.
--   [ ] Implement bounded retries, timeouts, cancellation, and
+-   [x] Implement bounded retries, timeouts, cancellation, and
     dead-letter handling.
 -   [x] Handle parallel node state updates without race conditions.
 -   [ ] Define partial-failure behavior and dependency failure
@@ -391,7 +391,7 @@ orchestration endpoints/services.
 
 -   [ ] Define specialist agent contracts (purpose, allowed tools,
     input/output schema, budget, escalation rule).
--   [ ] Prevent agents from changing their own permissions or tool
+-   [x] Prevent agents from changing their own permissions or tool
     allowlists.
 -   [x] Add delegation depth and loop limits.
 -   [x] Add verifier step for high-impact workflows.
@@ -492,7 +492,7 @@ clarification.
 
 -   [x] Replace in-memory-only replay history with Redis Streams or a
     durable event store.
--   [-] Add monotonic event sequence IDs, acknowledgements, replay
+-   [x] Add monotonic event sequence IDs, acknowledgements, replay
     cursor, and retention.
 -   [x] Authenticate WebSocket connections and authorize
     tenant/conversation membership.
@@ -586,7 +586,7 @@ tool/channel/provider events.
 ## 11. Frontend and operator experience
 
 -   [x] Verify frontend build, type checks, lint, and tests in CI.
--   [ ] Add clear tenant onboarding: create workspace, verify domain,
+-   [x] Add clear tenant onboarding: create workspace, verify domain,
     add API, import OpenAPI, configure credentials, test connection,
     review permissions, activate tools.
 -   [x] Add import preview and API connection test before activation.
@@ -594,14 +594,14 @@ tool/channel/provider events.
     test result.
 -   [x] Add workflow run timeline with node status, retry, approval, and
     error details.
--   [ ] Add conversation timeline across WhatsApp, voice, and web chat
+-   [x] Add conversation timeline across WhatsApp, voice, and web chat
     with channel-specific state.
 -   [x] Add integration health and webhook delivery status.
--   [ ] Add safe credential rotation UI; never reveal stored secrets.
--   [ ] Add tenant usage, quotas, billing, and audit views.
--   [ ] Add operator controls for pause, resume, disable integration,
+-   [x] Add safe credential rotation UI; never reveal stored secrets.
+-   [x] Add tenant usage, quotas, billing, and audit views.
+-   [x] Add operator controls for pause, resume, disable integration,
     revoke credential, and quarantine MCP server.
--   [ ] Ensure every destructive or high-impact action has confirmation
+-   [x] Ensure every destructive or high-impact action has confirmation
     and audit trail.
 
 ## 12. Testing and quality gates

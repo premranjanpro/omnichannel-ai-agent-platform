@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { apiRequest } from './api';
+import OperatorGovernancePanel from './OperatorGovernancePanel';
 
 const COLOR_SWATCHES = ['#4f46e5', '#0ea5e9', '#10b981', '#f59e0b', '#db2777', '#0f172a'];
 
@@ -440,46 +441,43 @@ export default function SettingsPanel({
       )}
 
       {subTab === 'operations' && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-          <div className="card" style={{ display: 'grid', gap: 10 }}>
-            <h3 style={{ marginTop: 0 }}>Platform &amp; Integration Health</h3>
-            {healthData ? (
-              <div style={{ display: 'grid', gap: 6, fontSize: 13 }}>
-                {Object.entries(healthData).map(([k, v]) => (
-                  <div key={k} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', background: '#f8fafc', borderRadius: 6 }}>
-                    <strong>{k}</strong>
-                    <span className="badge">{String(v)}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p style={{ fontSize: 13, color: '#64748b', margin: 0 }}>Loading health readiness...</p>
-            )}
-            <h4 style={{ margin: '8px 0 0' }}>Tenant Onboarding Checklist</h4>
-            <div style={{ display: 'grid', gap: 6, fontSize: 12.5 }}>
-              <button type="button" className="btn" onClick={() => setSubTab('branding')}>1. Verify Custom Domain &amp; Branding</button>
-              <button type="button" className="btn" onClick={() => onNavigate('plugins')}>2. Import OpenAPI / MCP &amp; Test Connection</button>
-              <button type="button" className="btn" onClick={() => onNavigate('team')}>3. Review RBAC Permissions &amp; IP Policy</button>
+        <div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
+            <div className="card" style={{ display: 'grid', gap: 10 }}>
+              <h3 style={{ marginTop: 0 }}>Platform &amp; Integration Health</h3>
+              {healthData ? (
+                <div style={{ display: 'grid', gap: 6, fontSize: 13 }}>
+                  {Object.entries(healthData).map(([k, v]) => (
+                    <div key={k} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', background: '#f8fafc', borderRadius: 6 }}>
+                      <strong>{k}</strong>
+                      <span className="badge">{String(v)}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p style={{ fontSize: 13, color: '#64748b', margin: 0 }}>Loading health readiness...</p>
+              )}
+            </div>
+
+            <div className="card" style={{ display: 'grid', gap: 10 }}>
+              <h3 style={{ marginTop: 0 }}>WhatsApp Delivery Logs ({waLogs.length})</h3>
+              {waLogs.length === 0 ? (
+                <p style={{ fontSize: 13, color: '#64748b', margin: 0 }}>No WhatsApp inbox/outbox delivery logs yet.</p>
+              ) : (
+                <div style={{ display: 'grid', gap: 6, maxHeight: 320, overflowY: 'auto' }}>
+                  {waLogs.map((l) => (
+                    <div key={l.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, padding: '6px 10px', background: '#f8fafc', borderRadius: 6 }}>
+                      <div>
+                        <strong>{l.recipient}</strong> <span style={{ color: '#64748b' }}>({l.channel})</span>
+                      </div>
+                      <span className="badge">{l.status} · #{l.attempts}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
-
-          <div className="card" style={{ display: 'grid', gap: 10 }}>
-            <h3 style={{ marginTop: 0 }}>WhatsApp Delivery Logs ({waLogs.length})</h3>
-            {waLogs.length === 0 ? (
-              <p style={{ fontSize: 13, color: '#64748b', margin: 0 }}>No WhatsApp inbox/outbox delivery logs yet.</p>
-            ) : (
-              <div style={{ display: 'grid', gap: 6, maxHeight: 320, overflowY: 'auto' }}>
-                {waLogs.map((l) => (
-                  <div key={l.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, padding: '6px 10px', background: '#f8fafc', borderRadius: 6 }}>
-                    <div>
-                      <strong>{l.recipient}</strong> <span style={{ color: '#64748b' }}>({l.channel})</span>
-                    </div>
-                    <span className="badge">{l.status} · #{l.attempts}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <OperatorGovernancePanel onNavigate={onNavigate} />
         </div>
       )}
     </div>
