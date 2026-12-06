@@ -74,18 +74,17 @@ async def _create_model_entry(
         pass
     vault_id: UUID | None = None
     if body.api_key:
+        from uuid import uuid4
+
         vault = SecretVaultEntry(
-            tenant_id=tenant_id or actor_user_id,
+            tenant_id=tenant_id,
             scope="model",
-            name=f"{body.provider}-{body.model_id}-{body.display_name[:24]}",
+            name=f"{body.provider}-{body.model_id}-{uuid4().hex[:6]}"[:120],
             encrypted_blob=encrypt_secret_dict({"api_key": body.api_key}),
         )
-        # Note: SecretVaultEntry.tenant_id has FK to tenants.id when non-null; for global models without tenant,
-        # only store vault_entry if tenant_id is set or skip FK issue on Postgres by requiring tenant or env fallback.
-        if tenant_id is not None:
-            db.add(vault)
-            await db.flush()
-            vault_id = vault.id
+        db.add(vault)
+        await db.flush()
+        vault_id = vault.id
 
     cfg = AIModelConfig(
         tenant_id=tenant_id,
