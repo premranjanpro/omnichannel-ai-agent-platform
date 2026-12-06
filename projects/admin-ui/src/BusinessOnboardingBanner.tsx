@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api';
+import { OnboardingPipelineResponse, runTenantOnboardingPipeline } from './apiContracts';
 import Modal from './Modal';
 
 interface TenantProfile {
@@ -33,6 +34,22 @@ export default function BusinessOnboardingBanner({
   const [description, setDescription] = useState('');
   const [saving, setSaving] = useState(false);
   const [applyingTpl, setApplyingTpl] = useState<string | null>(null);
+  const [pipelineResult, setPipelineResult] = useState<OnboardingPipelineResponse | null>(null);
+  const [runningPipeline, setRunningPipeline] = useState(false);
+
+  async function handleRunFullPipeline(tplKey: string) {
+    setRunningPipeline(true);
+    try {
+      const res = await runTenantOnboardingPipeline({ template_key: tplKey, auto_publish: false }, token);
+      setPipelineResult(res);
+      onNotice(`Onboarding pipeline completed for ${tplKey} (${res.steps.length} steps).`);
+      await onApplied();
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Onboarding pipeline failed');
+    } finally {
+      setRunningPipeline(false);
+    }
+  }
 
   const loadProfile = useCallback(async () => {
     if (!token || !hasTenantContext) return;
@@ -148,14 +165,29 @@ export default function BusinessOnboardingBanner({
                   key={tpl}
                   type="button"
                   className="btn"
-                  disabled={Boolean(applyingTpl)}
+                  disabled={Boolean(applyingTpl) || runningPipeline}
                   onClick={() => void applyTemplate(tpl)}
                   style={{ fontSize: 12, padding: '5px 10px' }}
                 >
                   {applyingTpl === tpl ? 'Applying...' : `Switch to ${tpl.charAt(0).toUpperCase() + tpl.slice(1)}`}
                 </button>
               ))}
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={runningPipeline}
+                onClick={() => void handleRunFullPipeline(industry === 'general' ? 'cab' : industry)}
+                style={{ fontSize: 12, padding: '5px 10px' }}
+              >
+                {runningPipeline ? 'Running Pipeline...' : 'Run Full Onboarding Pipeline'}
+              </button>
             </div>
+            {pipelineResult && (
+              <div style={{ marginTop: 8, fontSize: 11.5, background: '#fff', border: '1px solid #cbd5e1', borderRadius: 6, padding: 8 }}>
+                <strong>Pipeline Steps:</strong>{' '}
+                {pipelineResult.steps.map((s) => `${s.step} (${s.status})`).join(' → ')}
+              </div>
+            )}
           </div>
 
           <form onSubmit={saveProfile} style={{ display: 'grid', gap: 10 }}>

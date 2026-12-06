@@ -1,5 +1,6 @@
 import { FormEvent, useMemo, useState } from 'react';
 import { apiRequest } from './api';
+import { applyConnectionOpenApi, CapabilityGraphResponse, fetchConnectionCapabilities } from './apiContracts';
 import Modal from './Modal';
 import { ApiToolItem } from './PluginsApisPanel';
 
@@ -90,7 +91,9 @@ export default function BusinessApisPage({
   const [showDiffModal, setShowDiffModal] = useState(false);
   const [diffConnId, setDiffConnId] = useState('');
   const [diffSpecUrl, setDiffSpecUrl] = useState('');
+  const [diffSpecRaw, setDiffSpecRaw] = useState<string | undefined>(undefined);
   const [diffResult, setDiffResult] = useState<Record<string, unknown> | null>(null);
+  const [capGraph, setCapGraph] = useState<CapabilityGraphResponse | null>(null);
   const [showExecLogsModal, setShowExecLogsModal] = useState(false);
   const [execLogs, setExecLogs] = useState<{ id: string; tool_name: string; status: string; latency_ms: number; response_summary: string; created_at: string }[]>([]);
 
@@ -191,6 +194,7 @@ export default function BusinessApisPage({
 
   async function handleRunDiff(specRaw?: string) {
     if (!diffConnId) return;
+    setDiffSpecRaw(specRaw);
     try {
       const res = await apiRequest<Record<string, unknown>>(
         `/api/v1/tools/connections/${diffConnId}/diff-openapi`,
@@ -203,6 +207,31 @@ export default function BusinessApisPage({
       setDiffResult(res);
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Version diff failed');
+    }
+  }
+
+  async function handleApplyOpenApi() {
+    if (!diffConnId) return;
+    try {
+      const res = await applyConnectionOpenApi(
+        diffConnId,
+        diffSpecRaw ? { spec_raw: diffSpecRaw } : { spec_url: diffSpecUrl.trim() },
+        token
+      );
+      setDiffResult(res);
+      onNotice('Applied OpenAPI contract update safely (breaking/removed tools disabled).');
+      await onRefresh();
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Contract apply failed');
+    }
+  }
+
+  async function handleLoadCapabilities(connId: string) {
+    try {
+      const res = await fetchConnectionCapabilities(connId, token);
+      setCapGraph(res);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Failed to load capability graph');
     }
   }
 
@@ -840,11 +869,24 @@ export default function BusinessApisPage({
                 <div style={{ fontSize: 12 }}>
                   Tools: <strong>{c.tools_count ?? 0}</strong> • Approved: <strong>{c.approved_count ?? 0}</strong> • Tested Passed: <strong>{c.tested_passed_count ?? 0}</strong>
                 </div>
-                <div style={{ fontSize: 11, color: '#64748b' }}>
-                  Last Tested: {c.last_tested_at ? new Date(c.last_tested_at).toLocaleString() : 'Never'}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: '#64748b' }}>
+                  <span>Last Tested: {c.last_tested_at ? new Date(c.last_tested_at).toLocaleString() : 'Never'}</span>
+                  <button type="button" className="btn" style={{ padding: '2px 8px', fontSize: 11 }} onClick={() => void handleLoadCapabilities(c.id)}>
+                    Capability Graph
+                  </button>
                 </div>
               </div>
             ))
+          )}
+          {capGraph && (
+            <div style={{ border: '1px solid #c7d2fe', background: '#eef2ff', borderRadius: 8, padding: 10, fontSize: 12 }}>
+              <strong>Capability Graph ({Object.entries(capGraph.capability_counts).map(([k, v]) => `${k}:${v}`).join(', ')})</strong>
+              <div style={{ marginTop: 6, display: 'grid', gap: 4 }}>
+                {capGraph.dependencies.map((d, i) => (
+                  <div key={i}>• {d.source_tool} → {d.target_tool}</div>
+                ))}
+              </div>
+            </div>
           )}
         </div>
       </Modal>
@@ -858,7 +900,8 @@ export default function BusinessApisPage({
           </select>
           <div style={{ display: 'flex', gap: 8 }}>
             <input value={diffSpecUrl} onChange={(e) => setDiffSpecUrl(e.target.value)} placeholder="Updated Swagger/OpenAPI URL" style={{ flex: 1 }} />
-            <button type="button" className="btn btn-primary" onClick={() => void handleRunDiff()}>Compare URL</button>
+            <button type="button" className="btn" onClick={() => void handleRunDiff()}>Compare URL</button>
+            <button type="button" className="btn btn-primary" onClick={() => void handleApplyOpenApi()}>Apply Safe Sync</button>
           </div>
           <label style={{ fontSize: 12, color: '#4f46e5', fontWeight: 600 }}>
             Or upload updated JSON/YAML spec:{' '}

@@ -193,11 +193,11 @@ Each phase ends with: tests green locally, CI green on GitHub (I will check the 
 **Exit:** templates go draft → pending → approved with no manual DB edits.
 
 ### Phase E — Frontend for new capabilities (4–6 days)
-- [ ] Onboarding wizard UI backed by a resumable `OnboardingRun` job.
-- [ ] Capability graph & contract-diff/apply screen.
-- [ ] Playground-verify results panel (tools, args, citations, confidence, pass/fail).
-- [ ] Split `App.tsx` into routed feature modules.
-- [ ] Add Vitest + React Testing Library; add Playwright e2e to CI against compose.
+- [x] Onboarding Pipeline UI (`Run Full Onboarding Pipeline` in `BusinessOnboardingBanner.tsx`).
+- [x] Capability Graph & Contract Safe Sync UI (`BusinessApisPage.tsx`).
+- [x] Pre-Publish Playground Verify results panel (`AgentsPage.tsx` showing `ready_to_publish`, confidence, tools, citations).
+- [x] Typed API contracts module (`apiContracts.ts`) + frontend unit tests (`npm test` in CI `frontend-build`).
+- [ ] Split `App.tsx` (1998 lines) into routed feature modules & wire Playwright e2e into CI.
 **Exit:** every Phase 3–5 backend endpoint is reachable from the UI and has at least one test.
 
 ### Phase F — Product differentiators (ongoing)

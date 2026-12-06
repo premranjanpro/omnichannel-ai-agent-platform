@@ -85,10 +85,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Build Admin UI
+      - name: Build & Test Admin UI
         working-directory: projects/admin-ui
         run: |
           npm ci
+          npm test
           npm run build
       - name: Audit Admin UI dependencies (advisory)
         working-directory: projects/admin-ui

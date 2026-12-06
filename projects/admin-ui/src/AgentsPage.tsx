@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { apiRequest } from './api';
+import { PlaygroundVerifyResponse, runAgentPlaygroundVerify } from './apiContracts';
 import Modal from './Modal';
 
 export interface StudioAgentItem {
@@ -207,6 +208,22 @@ export default function AgentsPage({
   const [pgConversationId, setPgConversationId] = useState<string | null>(null);
   const [pgRole, setPgRole] = useState('customer');
   const [pgSending, setPgSending] = useState(false);
+  const [pgVerifyResult, setPgVerifyResult] = useState<PlaygroundVerifyResponse | null>(null);
+  const [pgVerifying, setPgVerifying] = useState(false);
+
+  async function handleRunPlaygroundVerify() {
+    if (!playgroundAgent || pgVerifying) return;
+    setPgVerifying(true);
+    try {
+      const prompts = pgInput.trim() ? [pgInput.trim()] : ['What services and pricing do you offer?'];
+      const res = await runAgentPlaygroundVerify(playgroundAgent.id, prompts, token);
+      setPgVerifyResult(res);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : 'Pre-publish verify failed');
+    } finally {
+      setPgVerifying(false);
+    }
+  }
 
   async function loadCapabilitiesAndKbs(agentId?: string) {
     setLoadingCapKb(true);
@@ -1048,17 +1065,42 @@ export default function AgentsPage({
                   <option value="all">all</option>
                 </select>
               </div>
-              <button
-                type="button"
-                style={{ fontSize: 11, padding: '3px 8px' }}
-                onClick={() => {
-                  setPgMessages([]);
-                  setPgConversationId(null);
-                }}
-              >
-                New Session
-              </button>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ fontSize: 11, padding: '3px 8px' }}
+                  disabled={pgVerifying}
+                  onClick={() => void handleRunPlaygroundVerify()}
+                >
+                  {pgVerifying ? 'Verifying...' : 'Pre-Publish Verify (Dry-Run)'}
+                </button>
+                <button
+                  type="button"
+                  style={{ fontSize: 11, padding: '3px 8px' }}
+                  onClick={() => {
+                    setPgMessages([]);
+                    setPgConversationId(null);
+                    setPgVerifyResult(null);
+                  }}
+                >
+                  New Session
+                </button>
+              </div>
             </div>
+
+            {pgVerifyResult && (
+              <div style={{ border: `1px solid ${pgVerifyResult.ready_to_publish ? '#86efac' : '#fde047'}`, background: pgVerifyResult.ready_to_publish ? '#f0fdf4' : '#fefce8', borderRadius: 8, padding: 10, fontSize: 12 }}>
+                <strong>
+                  Pre-Publish Gate: {pgVerifyResult.ready_to_publish ? 'READY TO PUBLISH' : 'NEEDS REVIEW'} ({pgVerifyResult.passed_cases}/{pgVerifyResult.total_cases})
+                </strong>
+                {pgVerifyResult.results.map((r) => (
+                  <div key={r.case} style={{ marginTop: 4, fontSize: 11.5 }}>
+                    • Confidence: <strong>{r.rag_confidence}</strong> | Tools: {r.tools_called.length} | Citations: {r.rag_citations.length}
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div style={{ height: 320, overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: 8, padding: 10, display: 'grid', gap: 10, alignContent: 'start', background: '#fff' }}>
               {pgMessages.length === 0 ? (
