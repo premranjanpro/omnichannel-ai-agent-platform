@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -27,6 +28,8 @@ class ParsedOpenAPITool:
     content_type: str = "application/json"
     example_input: dict[str, Any] = field(default_factory=dict)
     example_output: dict[str, Any] = field(default_factory=dict)
+    operation_id: str = ""
+    schema_hash: str = ""
 
 
 @dataclass
@@ -314,7 +317,27 @@ def _example_from_schema(spec: dict[str, Any], schema: Any, depth: int = 0) -> A
     return "sample"
 
 
-def _classify_risk(method: str, path: str, name: str, description: str) -> tuple[str, bool]:
+def _classify_risk(
+    method: str,
+    path: str,
+    name: str,
+    description: str,
+    *,
+    op_meta: dict[str, Any] | None = None,
+) -> tuple[str, bool]:
+    """Classify tool risk using explicit OpenAPI extensions, OAuth scopes, HTTP method, and keywords."""
+    if op_meta:
+        explicit = str(op_meta.get("x-risk-level") or "").strip().lower()
+        if explicit in {"read", "write", "write_confirm", "sensitive", "restricted"}:
+            return explicit, explicit in {"write_confirm", "sensitive", "restricted"}
+        for sec in op_meta.get("security") or []:
+            if isinstance(sec, dict):
+                for scopes in sec.values():
+                    if isinstance(scopes, list) and any(
+                        any(w in str(sc).lower() for w in ("admin", "write:all", "delete", "billing"))
+                        for sc in scopes
+                    ):
+                        return "sensitive", True
     text = f"{path} {name} {description}".lower()
     if any(k in text for k in _RESTRICTED_KEYWORDS):
         return "restricted", True
@@ -449,24 +472,35 @@ def parse_openapi_bundle(raw_spec: str | dict[str, Any]) -> ParsedOpenAPISpec:
                     elif ex is not None:
                         example_output = {"result": ex}
 
-            risk_level, requires_confirmation = _classify_risk(method, path, name, description)
+            risk_level, requires_confirmation = _classify_risk(
+                method, path, name, description, op_meta=op
+            )
+            params_schema = {
+                "type": "object",
+                "properties": properties,
+                "required": required,
+                "x_content_type": content_type,
+            }
+            raw_op_id = str(op.get("operationId") or name)
+            canon = json.dumps(
+                {"method": method.upper(), "path": path, "schema": params_schema},
+                sort_keys=True,
+            ).encode("utf-8")
+            schema_hash = hashlib.sha256(canon).hexdigest()[:32]
             tools.append(
                 ParsedOpenAPITool(
                     name=name,
                     description=description,
                     http_method=method.upper(),
                     path=path,
-                    parameters_schema={
-                        "type": "object",
-                        "properties": properties,
-                        "required": required,
-                        "x_content_type": content_type,
-                    },
+                    parameters_schema=params_schema,
                     risk_level=risk_level,
                     requires_confirmation=requires_confirmation,
                     example_input=example_input,
                     example_output=example_output,
                     content_type=content_type,
+                    operation_id=raw_op_id,
+                    schema_hash=schema_hash,
                 )
             )
 

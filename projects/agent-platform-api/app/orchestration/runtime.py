@@ -26,6 +26,7 @@ from app.database.models import (
 )
 from app.llm.base import ChatMessage
 from app.llm.factory import resolve_llm_from_config
+from app.orchestration.planner import classify_intent_route
 from app.rag.pipeline import run_rag_pipeline
 from app.realtime.ws_manager import realtime_hub
 from app.tools.discovery import discover_relevant_tools, search_tools_catalog
@@ -598,6 +599,11 @@ async def run_agent_turn(
             "rag_low_confidence": rag_res.low_confidence,
             "rag_original_query": rag_res.original_query,
             "rag_rewritten_query": rag_res.rewritten_query,
+            "intent_route": classify_intent_route(
+                msg.text,
+                has_rag=bool(kb_ids),
+                tool_count=len(tool_bindings),
+            ),
             "flow_state": flow_meta,
         },
     )

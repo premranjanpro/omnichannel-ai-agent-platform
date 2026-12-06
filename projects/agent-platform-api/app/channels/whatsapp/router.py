@@ -255,12 +255,17 @@ async def create_whatsapp_template(
 
 @router.get("/api/v1/channels/whatsapp/templates")
 async def list_whatsapp_templates(
+    limit: int = 50,
+    offset: int = 0,
     auth: AuthContext = Depends(require_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
     assert auth.tenant is not None
     res = await db.execute(
-        select(WhatsAppTemplate).where(WhatsAppTemplate.tenant_id == auth.tenant.id)
+        select(WhatsAppTemplate)
+        .where(WhatsAppTemplate.tenant_id == auth.tenant.id)
+        .limit(min(max(limit, 1), 200))
+        .offset(max(offset, 0))
     )
     return [
         {
@@ -352,6 +357,18 @@ async def send_tenant_whatsapp_template(
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
     tpl, channel = row
+    if (tpl.status or "").lower() != "approved":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Template '{tpl.name}' is '{tpl.status}' and cannot be sent until approved by Meta.",
+        )
+
+    from app.core.rate_limit import SlidingWindowRateLimiter
+    from app.database.models import ChannelOutbox
+
+    wa_send_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60)
+    if not wa_send_limiter.allow(f"wa_tpl:{auth.tenant.id}"):
+        raise HTTPException(status_code=429, detail="Tenant WhatsApp template rate limit exceeded")
 
     vault = await db.get(SecretVaultEntry, channel.vault_entry_id)
     if vault is None:

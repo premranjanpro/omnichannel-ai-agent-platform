@@ -62,6 +62,54 @@ def test_ssrf_resolve_and_pin_url() -> None:
         resolve_and_pin_url("http://127.0.0.1:8000/admin")
     with pytest.raises(SSRFBlockedError):
         resolve_and_pin_url("http://169.254.169.254/latest/meta-data")
+    # Public hostname resolving to a private IP is blocked
+    with patch("app.tools.ssrf.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.0.0.5", 443))]):
+        with pytest.raises(SSRFBlockedError, match="disallowed IP"):
+            resolve_and_pin_url("https://rebind.example.com/hook")
+
+
+def test_openapi_operation_id_and_schema_hash() -> None:
+    from app.tools.openapi_importer import parse_openapi_bundle
+
+    bundle = parse_openapi_bundle(
+        {
+            "openapi": "3.0.0",
+            "info": {"title": "Test", "version": "1.0.0"},
+            "paths": {
+                "/orders": {
+                    "get": {
+                        "operationId": "listOrders",
+                        "summary": "List orders",
+                    }
+                }
+            },
+        }
+    )
+    assert bundle.tools[0].operation_id == "listOrders"
+    assert len(bundle.tools[0].schema_hash) == 32
+
+
+def test_rag_chunker_extracts_section_and_paragraph_metadata() -> None:
+    from app.rag.chunker import chunk_pages
+    from app.rag.extractor import ExtractedPage
+
+    pages = [ExtractedPage(page_number=1, text="# Refund Policy\nCustomers can cancel within 24 hours.")]
+    chunks = chunk_pages(pages, chunk_size_words=50, overlap_words=10)
+    assert len(chunks) == 1
+    assert chunks[0].section_title == "Refund Policy"
+    assert chunks[0].paragraph_index == 0
+
+
+def test_orchestration_plan_enforces_token_cost_and_wall_clock_caps() -> None:
+    from app.orchestration.planner import PlannedStep, validate_execution_plan
+
+    step = PlannedStep(step_key="s1", step_order=1, title="Test", assigned_agent_slug="a")
+    with pytest.raises(ValueError, match="wall-clock"):
+        validate_execution_plan([step], max_wall_clock_sec=60, estimated_wall_clock_sec=120)
+    with pytest.raises(ValueError, match="tokens"):
+        validate_execution_plan([step], max_tokens=1000, estimated_tokens=2500)
+    with pytest.raises(ValueError, match="cost"):
+        validate_execution_plan([step], max_cost_inr=50.0, estimated_cost_inr=75.0)
 
 
 def test_stdio_production_requires_pinned_approved_package() -> None:

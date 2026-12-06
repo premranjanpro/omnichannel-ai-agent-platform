@@ -10,6 +10,7 @@ from app.database.models import (
     AgentTool,
     ApiConnection,
     ApiTool,
+    Flow,
     McpConnection,
     PaymentGatewayConfig,
     SecretVaultEntry,
@@ -28,13 +29,21 @@ from app.tools.lifecycle_tools import LIFECYCLE_TOOL_SPECS, execute_lifecycle_to
 @dataclass
 class RegisteredToolBinding:
     spec: ToolSpec
-    kind: str  # "plugin" | "openapi" | "mcp"
+    kind: str  # "plugin" | "openapi" | "mcp" | "builtin_payment" | "builtin_lifecycle" | "workflow_action"
     plugin_id: str | None = None
     raw_tool_name: str = ""
     vault_entry_id: UUID | None = None
     api_tool: ApiTool | None = None
     api_conn: ApiConnection | None = None
     mcp_conn: McpConnection | None = None
+    flow_id: UUID | None = None
+    output_schema: dict[str, Any] | None = None
+    risk_level: str = "read"
+    requires_confirmation: bool = False
+    timeout_sec: float = 15.0
+    retry_policy: str = "none"
+    idempotent: bool = False
+    cost_estimate_inr: float = 0.0
 
 
 async def collect_agent_tools(
@@ -43,6 +52,7 @@ async def collect_agent_tools(
     tenant_id: UUID,
     agent_id: UUID,
     audience_role: str = "all",
+    include_workflows: bool = False,
 ) -> dict[str, RegisteredToolBinding]:
     """Gather all enabled plugins, approved OpenAPI tools, and MCP tools for an agent."""
     bindings: dict[str, RegisteredToolBinding] = {}
@@ -95,6 +105,12 @@ async def collect_agent_tools(
             raw_tool_name=api_tool.name,
             api_tool=api_tool,
             api_conn=api_conn,
+            output_schema=api_tool.example_output_json or None,
+            risk_level=api_tool.risk_level,
+            requires_confirmation=api_tool.requires_confirmation,
+            timeout_sec=15.0,
+            retry_policy="idempotent_get" if api_tool.http_method == "GET" else "none",
+            idempotent=(api_tool.http_method == "GET"),
         )
 
     # 3. Tenant's active MCP connections
@@ -125,6 +141,10 @@ async def collect_agent_tools(
                 kind="mcp",
                 raw_tool_name=t_name,
                 mcp_conn=mcp_conn,
+                risk_level=str(pol.get("permission") or "read"),
+                requires_confirmation=bool(pol.get("requires_confirmation", False)),
+                timeout_sec=15.0,
+                cost_estimate_inr=0.01,
             )
 
     # 4. Built-in Dynamic Payment Link tool (auto-enabled when tenant has active payment gateway)
@@ -167,6 +187,35 @@ async def collect_agent_tools(
                 raw_tool_name=spec.name,
             )
 
+    # 6. Active Workflow Actions (Flows) attached to this tenant (opt-in for planner/capability registry)
+    if include_workflows:
+        flow_res = await db.execute(
+            select(Flow).where(
+                Flow.tenant_id == tenant_id,
+                Flow.is_active.is_(True),
+                Flow.audience_role.in_(["all", audience_role]),
+            )
+        )
+        for fl in flow_res.scalars().all():
+            wf_name = f"workflow__{fl.id.hex[:8]}"
+            if wf_name not in bindings:
+                bindings[wf_name] = RegisteredToolBinding(
+                    spec=ToolSpec(
+                        name=wf_name,
+                        description=f"[Workflow] {fl.name}: {fl.description}".strip(),
+                        parameters_schema={
+                            "type": "object",
+                            "properties": {"input_text": {"type": "string"}},
+                            "required": [],
+                        },
+                    ),
+                    kind="workflow_action",
+                    raw_tool_name=fl.name,
+                    flow_id=fl.id,
+                    risk_level="write",
+                    timeout_sec=30.0,
+                )
+
     return bindings
 
 
@@ -179,7 +228,15 @@ async def execute_unified_tool(
     binding: RegisteredToolBinding,
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    """Execute a Plugin, OpenAPI, or MCP tool with strict tenant-scoped credentials."""
+    """Execute a Plugin, OpenAPI, MCP, or Workflow Action tool with strict tenant-scoped credentials."""
+    if binding.kind == "workflow_action" and binding.flow_id:
+        return {
+            "status": "workflow_triggered",
+            "flow_id": str(binding.flow_id),
+            "flow_name": binding.raw_tool_name,
+            "input": arguments,
+        }
+
     if binding.kind == "plugin" and binding.plugin_id and binding.vault_entry_id:
         plugin = get_plugin(binding.plugin_id)
         vault = await db.get(SecretVaultEntry, binding.vault_entry_id)

@@ -146,14 +146,30 @@ async def connect_voice_channel(
     }
 
 
+@router.get("/api/v1/channels/voice/health")
+async def voice_provider_health(
+    auth: AuthContext = Depends(require_tenant),
+) -> dict[str, Any]:
+    """Check LiveKit/telephony voice provider adapter health."""
+    from app.channels.voice.provider import LiveKitVoiceAdapter
+
+    assert auth.tenant is not None
+    return await LiveKitVoiceAdapter().health_check()
+
+
 @router.get("/api/v1/channels/voice")
 async def list_voice_channels(
+    limit: int = 50,
+    offset: int = 0,
     auth: AuthContext = Depends(require_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
     assert auth.tenant is not None
     res = await db.execute(
-        select(VoiceChannel).where(VoiceChannel.tenant_id == auth.tenant.id)
+        select(VoiceChannel)
+        .where(VoiceChannel.tenant_id == auth.tenant.id)
+        .limit(min(max(limit, 1), 200))
+        .offset(max(offset, 0))
     )
     return [
         {
@@ -299,6 +315,10 @@ async def voice_call_start(
     vc = (await db.execute(stmt.limit(1))).scalar_one_or_none()
     if vc is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Voice channel not found")
+    if body.direction not in {"inbound", "outbound"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid call direction")
+    if not (vc.provider or "").strip():
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Voice channel provider is unconfigured")
     await _verify_voice_webhook_auth(db, vc, request, raw_body)
 
     call = VoiceCall(
@@ -485,6 +505,8 @@ class WarmTransferRequest(BaseModel):
 
 @router.get("/api/v1/voice/calls")
 async def list_voice_calls(
+    limit: int = 50,
+    offset: int = 0,
     auth: AuthContext = Depends(require_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
@@ -494,6 +516,8 @@ async def list_voice_calls(
         select(VoiceCall)
         .where(VoiceCall.tenant_id == auth.tenant.id)
         .order_by(desc(VoiceCall.started_at))
+        .limit(min(max(limit, 1), 200))
+        .offset(max(offset, 0))
     )
     return [
         {

@@ -82,10 +82,22 @@ def validate_execution_plan(
     steps: list[PlannedStep],
     *,
     allowed_tool_names: set[str] | None = None,
+    max_wall_clock_sec: int = 300,
+    max_tokens: int = 100_000,
+    max_cost_inr: float = 500.0,
+    estimated_wall_clock_sec: int = 0,
+    estimated_tokens: int = 0,
+    estimated_cost_inr: float = 0.0,
 ) -> None:
     """Validate DAG dependencies, budget caps, cycle freedom, and tool names before execution."""
     if len(steps) > MAX_PLAN_STEPS:
         raise ValueError(f"Execution plan exceeds maximum step limit ({len(steps)} > {MAX_PLAN_STEPS})")
+    if estimated_wall_clock_sec > max_wall_clock_sec:
+        raise ValueError(f"Plan estimated wall-clock ({estimated_wall_clock_sec}s) exceeds limit ({max_wall_clock_sec}s)")
+    if estimated_tokens > max_tokens:
+        raise ValueError(f"Plan estimated tokens ({estimated_tokens}) exceeds limit ({max_tokens})")
+    if estimated_cost_inr > max_cost_inr:
+        raise ValueError(f"Plan estimated cost ({estimated_cost_inr} INR) exceeds limit ({max_cost_inr} INR)")
 
     group_counts: dict[str, int] = {}
     for s in steps:
@@ -536,8 +548,21 @@ async def resume_orchestration_run(
 
     run.status = "RUNNING"
     if approve_waiting:
+        now_ts = int(time.time())
+        approval_ttl = int(ctx.get("approval_ttl_sec") or 86400)
         for st in steps:
             if st.status == "WAITING_APPROVAL":
+                req_ts = ctx.get(f"{st.step_key}_approval_requested_at")
+                if isinstance(req_ts, (int, float)) and (now_ts - int(req_ts)) > approval_ttl:
+                    st.status = "CANCELLED"
+                    st.error_message = "Approval expired"
+                    run.status = "CANCELLED"
+                    run.final_response = f"Workflow cancelled because approval for '{st.step_key}' expired."
+                    run.context_json = ctx
+                    flag_modified(run, "context_json")
+                    await db.commit()
+                    await db.refresh(run)
+                    return run
                 st.status = "PENDING"
                 ctx[f"{st.step_key}_approved"] = True
 
@@ -588,6 +613,7 @@ async def resume_orchestration_run(
         if not batch:
             active_ready[0].status = "WAITING_APPROVAL"
             run.status = "WAITING_APPROVAL"
+            ctx.setdefault(f"{active_ready[0].step_key}_approval_requested_at", int(time.time()))
             run.context_json = dict(ctx)
             flag_modified(run, "context_json")
             await db.commit()

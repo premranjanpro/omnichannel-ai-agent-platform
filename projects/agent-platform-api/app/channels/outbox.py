@@ -17,8 +17,9 @@ async def enqueue_outbox_message(
     recipient: str,
     payload: dict[str, Any],
     max_attempts: int = 3,
+    commit: bool = True,
 ) -> ChannelOutbox:
-    """Persist an outbound channel message in PENDING state before delivery (Outbox pattern)."""
+    """Persist an outbound channel message in PENDING state (supports caller transaction boundary via commit=False)."""
     row = ChannelOutbox(
         tenant_id=tenant_id,
         channel=channel,
@@ -29,18 +30,23 @@ async def enqueue_outbox_message(
         max_attempts=max_attempts,
     )
     db.add(row)
-    await db.commit()
-    await db.refresh(row)
+    if commit:
+        await db.commit()
+        await db.refresh(row)
+    else:
+        await db.flush()
     return row
 
 
 async def process_outbox_batch(
     db: AsyncSession,
     *,
-    sender_fn: Callable[[ChannelOutbox], Awaitable[None]],
+    sender_fn: Callable[[ChannelOutbox], Awaitable[None]] | None = None,
     limit: int = 50,
 ) -> dict[str, int]:
     """Deliver PENDING/RETRY outbox messages with backoff and dead-letter escalation."""
+    if sender_fn is None:
+        return {"processed": 0, "sent": 0, "retried": 0, "dead_letter": 0}
     now = datetime.now(UTC)
     rows = list(
         (

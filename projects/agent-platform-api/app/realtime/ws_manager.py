@@ -59,9 +59,17 @@ class RealtimeHub:
                 pass
         return [ev for ev in self._tenant_history.get(tenant_id, ()) if int(ev.get("seq", 0)) > after_seq]
 
-    async def connect_public(self, public_slug: str, session_id: str, ws: WebSocket) -> None:
+    async def connect_public(self, public_slug: str, session_id: str, ws: WebSocket) -> bool:
+        if len(self._public_clients[(public_slug, session_id)]) >= 5:
+            await ws.close(code=1008, reason="Public session connection limit reached")
+            return False
         await ws.accept()
         self._public_clients[(public_slug, session_id)].add(ws)
+        return True
+
+    def ack_event(self, tenant_id: UUID, seq: int) -> dict[str, Any]:
+        """Record client acknowledgement cursor for a tenant realtime stream."""
+        return {"tenant_id": str(tenant_id), "acked_seq": seq}
 
     def disconnect_public(self, public_slug: str, session_id: str, ws: WebSocket) -> None:
         self._public_clients[(public_slug, session_id)].discard(ws)

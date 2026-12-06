@@ -55,10 +55,17 @@ async def run_ingestion_job(
                     document_id=doc.id,
                     chunk_index=chunk.chunk_index,
                     page_number=chunk.page_number,
+                    section_title=chunk.section_title,
+                    paragraph_index=chunk.paragraph_index,
                     content=chunk.content,
                     token_count=chunk.token_count,
                     embedding_vector=vec,
-                    metadata_json={"filename": doc.filename, "page": chunk.page_number},
+                    metadata_json={
+                        "filename": doc.filename,
+                        "page": chunk.page_number,
+                        "section_title": chunk.section_title,
+                        "paragraph_index": chunk.paragraph_index,
+                    },
                 )
             )
 

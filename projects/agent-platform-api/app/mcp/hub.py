@@ -131,6 +131,10 @@ async def refresh_mcp_connection(
         conn.discovered_tools_json = bundle["tools"]
         conn.discovered_resources_json = bundle["resources"]
         conn.discovered_prompts_json = bundle["prompts"]
+        if bundle.get("server_version"):
+            conn.server_version = str(bundle["server_version"])[:64]
+        elif not conn.server_version:
+            conn.server_version = "1.0"
         conn.consecutive_failures = 0
         conn.circuit_state = "closed"
         conn.health_status = "healthy"
@@ -287,7 +291,15 @@ async def invoke_mcp_with_governance(
                     kind=kind,
                     target_name=target_name,
                     input_summary=redact_sensitive(arguments or {}),
-                    output_summary=redact_sensitive(res),
+                    output_summary=redact_sensitive(
+                        {
+                            "server_id": str(conn.id),
+                            "transport": conn.transport_type,
+                            "server_version": conn.server_version or "1.0",
+                            "exit_status": 1 if res.get("is_error") else 0,
+                            "result": res,
+                        }
+                    ),
                     status="error" if res.get("is_error") else "success",
                     latency_ms=latency_ms,
                     cost_inr=round(0.01 + (latency_ms / 10000.0), 4),

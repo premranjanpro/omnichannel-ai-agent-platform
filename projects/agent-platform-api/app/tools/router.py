@@ -217,6 +217,8 @@ async def import_openapi(
             tenant_id=auth.tenant.id,
             connection_id=conn.id,
             name=pt.name,
+            operation_id=pt.operation_id,
+            schema_hash=pt.schema_hash,
             description=pt.description,
             http_method=pt.http_method,
             path=pt.path,

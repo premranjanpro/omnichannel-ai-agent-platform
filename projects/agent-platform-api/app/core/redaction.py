@@ -102,14 +102,18 @@ async def prune_old_execution_logs(
     *,
     retention_days: int = 30,
 ) -> dict[str, int]:
-    """Delete ToolExecution and McpExecutionLog records older than retention_days."""
-    from app.database.models import McpExecutionLog, ToolExecution
+    """Delete ToolExecution, McpExecutionLog, ApiRequestLog, and VoiceCallEvent older than retention_days."""
+    from app.database.models import ApiRequestLog, McpExecutionLog, ToolExecution, VoiceCallEvent
 
     cutoff = datetime.now(UTC) - timedelta(days=max(1, retention_days))
     t_res = await db.execute(delete(ToolExecution).where(ToolExecution.created_at < cutoff))
     m_res = await db.execute(delete(McpExecutionLog).where(McpExecutionLog.created_at < cutoff))
+    a_res = await db.execute(delete(ApiRequestLog).where(ApiRequestLog.created_at < cutoff))
+    v_res = await db.execute(delete(VoiceCallEvent).where(VoiceCallEvent.created_at < cutoff))
     await db.commit()
     return {
         "tool_executions_deleted": t_res.rowcount or 0,
         "mcp_logs_deleted": m_res.rowcount or 0,
+        "api_request_logs_deleted": a_res.rowcount or 0,
+        "voice_call_events_deleted": v_res.rowcount or 0,
     }

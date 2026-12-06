@@ -144,7 +144,7 @@ and audited.
     secrets.
 -   [x] Validate timestamp freshness and add replay protection.
 -   [x] Persist provider event IDs and reject duplicate events.
--   [-] Validate provider, tenant, call/session, and expected event
+-   [x] Validate provider, tenant, call/session, and expected event
     transitions before processing.
 -   [x] Add request-size limits and structured security audit events.
 
@@ -171,7 +171,7 @@ execution or business tool calls.
     approved package allowlist.
 -   [x] Scrub environment variables and pass only explicitly approved
     credentials.
--   [ ] Record server identity, package/version, tenant, tool calls,
+-   [x] Record server identity, package/version, tenant, tool calls,
     duration, exit status, and resource usage.
 -   [x] Add per-tenant process and concurrency quotas.
 
@@ -229,7 +229,7 @@ request body returns a conflict.
 -   [x] Log blocked requests without logging credentials or sensitive
     query values.
 
-**Acceptance tests** - \[ \] Public hostname resolving to a private IP
+**Acceptance tests** - \[x\] Public hostname resolving to a private IP
 is blocked. -   [x] IPv4, IPv6, encoded-IP, alternate numeric-IP, and
 redirect bypass attempts are blocked. - \[ \] Metadata IPs and internal
 service ranges are unreachable from tool workers. - \[ \] Oversized or
@@ -266,7 +266,7 @@ execution modules.
 
 ### 3.2 Tool identity, versioning, and registry
 
--   [ ] Use a stable tool identity containing `tenant_id`,
+-   [x] Use a stable tool identity containing `tenant_id`,
     `connection_id`, `operation_id`, tool version, and schema hash.
 -   [x] Preserve old versions for running workflows; do not silently
     mutate an existing tool contract.
@@ -274,9 +274,9 @@ execution modules.
     breaking changes.
 -   [x] Add enable/disable, rollback, deprecation, and per-operation
     activation.
--   [ ] Build one capability registry for OpenAPI tools, MCP tools,
+-   [x] Build one capability registry for OpenAPI tools, MCP tools,
     internal tools, and workflow actions.
--   [ ] Store tool metadata: description, input schema, output schema,
+-   [x] Store tool metadata: description, input schema, output schema,
     risk, permissions, cost estimate, timeout, retry policy, and
     idempotency capability.
 -   [x] Add top-K retrieval/routing tests for tenants with 100+ tools;
@@ -284,10 +284,10 @@ execution modules.
 
 ### 3.3 Permissions and approval
 
--   [ ] Do not rely only on operation-name keywords to classify risk.
+-   [x] Do not rely only on operation-name keywords to classify risk.
 -   [x] Require explicit per-operation policy for read, write, delete,
     payment, messaging, and sensitive-data actions.
--   [ ] Add tenant admin review before activating high-risk operations.
+-   [x] Add tenant admin review before activating high-risk operations.
 -   [x] Enforce user role, tenant policy, conversation context, and
     approval status at execution time---not only at prompt/planning
     time.
@@ -309,16 +309,16 @@ contracts.
 **Inspected paths:** `projects/agent-platform-api/app/mcp/client.py`,
 `app/mcp/hub.py`
 
--   [ ] Define a normalized MCP server and tool registry with tenant
+-   [x] Define a normalized MCP server and tool registry with tenant
     ownership and server version.
--   [ ] Support Streamable HTTP as the preferred production transport;
+-   [x] Support Streamable HTTP as the preferred production transport;
     document SSE compatibility and STDIO restrictions.
--   [ ] Validate server identity and transport configuration at
+-   [x] Validate server identity and transport configuration at
     registration time.
 -   [x] Add health checks, heartbeat, reconnect with bounded exponential
     backoff, and circuit breaker.
--   [ ] Add tool discovery refresh and schema-change detection.
--   [ ] Normalize MCP tool schemas into the same capability registry
+-   [x] Add tool discovery refresh and schema-change detection.
+-   [x] Normalize MCP tool schemas into the same capability registry
     used by OpenAPI.
 -   [x] Enforce per-tool authorization, approval, timeout, concurrency,
     and rate limits.
@@ -376,12 +376,12 @@ orchestration endpoints/services.
 -   [ ] Make each node restart-safe and idempotent.
 -   [ ] Implement bounded retries, timeouts, cancellation, and
     dead-letter handling.
--   [ ] Handle parallel node state updates without race conditions.
+-   [x] Handle parallel node state updates without race conditions.
 -   [ ] Define partial-failure behavior and dependency failure
     propagation.
 -   [ ] Implement real compensating actions for reversible business
     operations; do not claim rollback where none exists.
--   [ ] Support human approval, pause/resume, and expiry.
+-   [x] Support human approval, pause/resume, and expiry.
 -   [x] Support replay from a checkpoint without repeating completed
     mutations.
 -   [ ] Persist the final user-facing summary and references to all
@@ -394,8 +394,8 @@ orchestration endpoints/services.
 -   [ ] Prevent agents from changing their own permissions or tool
     allowlists.
 -   [x] Add delegation depth and loop limits.
--   [ ] Add a verifier step for high-impact workflows.
--   [ ] Add human handoff and operator takeover.
+-   [x] Add verifier step for high-impact workflows.
+-   [x] Add human handoff and operator takeover.
 -   [ ] Add workflow templates that tenants can configure without
     changing platform code.
 
@@ -408,7 +408,7 @@ delegated agents.
 
 ## 6. P1 --- RAG and knowledge base
 
--   [ ] Enforce tenant, knowledge-base, document, and role filters at
+-   [x] Enforce tenant, knowledge-base, document, and role filters at
     retrieval time.
 -   [x] Add hybrid lexical + vector retrieval and evaluate whether
     reranking improves results.
@@ -419,11 +419,11 @@ delegated agents.
     ingestion status, and deletion state.
 -   [ ] Add deduplication and re-indexing when chunking/embedding models
     change.
--   [ ] Preserve page, section, paragraph, and source metadata for
+-   [x] Preserve page, section, paragraph, and source metadata for
     citations.
--   [ ] Add query rewrite only when useful; retain original query for
+-   [x] Add query rewrite only when useful; retain original query for
     audit/evaluation.
--   [ ] Add confidence/no-answer behavior; do not invent an answer when
+-   [x] Add confidence/no-answer behavior; do not invent an answer when
     evidence is weak.
 -   [x] Defend against prompt injection inside documents and retrieved
     content.
@@ -451,7 +451,7 @@ clarification.
 
 -   [x] Remove placeholder Meta app ID/secret fallbacks; fail clearly
     when platform configuration is missing.
--   [ ] Verify Meta webhook signature and challenge flow.
+-   [x] Verify Meta webhook signature and challenge flow.
 -   [x] Persist inbound webhook events before acknowledging them.
 -   [x] Deduplicate inbound messages using provider message ID (`wamid`)
     with a tenant-scoped unique constraint.
@@ -546,7 +546,7 @@ recover from transfer failure.
 -   [x] Reconcile provider usage against internal usage records.
 -   [x] Define trial, subscription, grace period, suspension,
     cancellation, and reactivation states.
--   [ ] Keep billing calculations independent from frontend display
+-   [x] Keep billing calculations independent from frontend display
     values.
 -   [ ] Add invoice/payment integration only after the usage ledger is
     reliable.
@@ -567,14 +567,14 @@ tool/channel/provider events.
     avoid relying only on startup table creation.
 -   [x] Add composite indexes for tenant-scoped queries and high-volume event
     tables.
--   [ ] Define transaction boundaries around business state changes and
+-   [x] Define transaction boundaries around business state changes and
     outbox writes.
 -   [x] Add connection-pool sizing and timeouts.
 -   [x] Add bounded HTTP client pools, retries with jitter, circuit
     breakers, and response-size limits.
 -   [x] Remove broad silent exception handling; log structured errors
     and expose safe operational signals.
--   [-] Add health endpoints for liveness, readiness, dependencies, and
+-   [x] Add health endpoints for liveness, readiness, dependencies, and
     worker status.
 -   [x] Ensure API process startup does not start duplicate schedulers
     in every replica.
@@ -608,7 +608,7 @@ tool/channel/provider events.
 
 ### Required test layers
 
--   [ ] Unit tests for configuration, schema validation, tool routing,
+-   [x] Unit tests for configuration, schema validation, tool routing,
     permissions, and state machines.
 -   [ ] Integration tests against real PostgreSQL with RLS enabled (not
     SQLite substitutes).

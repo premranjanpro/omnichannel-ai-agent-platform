@@ -234,7 +234,40 @@ async def upload_document(
         tenant_id=auth.tenant.id, kb_id=kb.id, filename=safe_name, data=raw_bytes
     )
 
-    from sqlalchemy import update
+    import hashlib
+    from sqlalchemy import func, update
+
+    checksum = hashlib.sha256(raw_bytes).hexdigest()
+    dup_res = await db.execute(
+        select(Document).where(
+            Document.tenant_id == auth.tenant.id,
+            Document.knowledge_base_id == kb.id,
+            Document.checksum == checksum,
+            Document.status == "completed",
+            Document.deleted_at.is_(None),
+        ).limit(1)
+    )
+    existing_doc = dup_res.scalar_one_or_none()
+    if existing_doc is not None:
+        return DocumentUploadResponse(
+            document_id=existing_doc.id,
+            job_id=existing_doc.id,
+            filename=existing_doc.filename,
+            status=existing_doc.status,
+        )
+
+    prev_ver = int(
+        (
+            await db.execute(
+                select(func.coalesce(func.max(Document.version), 0)).where(
+                    Document.tenant_id == auth.tenant.id,
+                    Document.knowledge_base_id == kb.id,
+                    Document.filename == safe_name,
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
 
     # Supersede older versions of the same filename in this KB so stale chunks are excluded
     await db.execute(
@@ -256,6 +289,11 @@ async def upload_document(
         file_size_bytes=len(raw_bytes),
         storage_path=str(dest_path),
         status="pending",
+        version=prev_ver + 1,
+        checksum=checksum,
+        source="upload",
+        owner=auth.user.email,
+        visibility="tenant",
     )
     db.add(doc)
     await db.flush()
