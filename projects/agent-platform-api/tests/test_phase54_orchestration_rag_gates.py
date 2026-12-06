@@ -184,14 +184,15 @@ async def test_rag_isolation_deletion_dlq_citations_and_reranking(test_session_f
         b_hits = await hybrid_search(db_session, tenant_id=t2.id, knowledge_base_ids=[kb1.id], query="airport cab cancellation")
         assert b_hits == []
 
-        # Tenant A gets citation + sanitized injection
+        # Tenant A gets citation + sanitized injection with default calibrated confidence gate
         rag_res = await run_rag_pipeline(
             db_session,
             tenant_id=t1.id,
             knowledge_base_ids=[kb1.id],
             query="airport cab cancellation",
-            config=RagPipelineConfig(min_confidence=0.01),
         )
+        assert rag_res.low_confidence is False
+        assert rag_res.confidence >= 0.35
         assert len(rag_res.citations) == 1
         assert rag_res.citations[0]["filename"] == "refund.txt"
         assert rag_res.citations[0]["page_number"] == 2
@@ -231,3 +232,42 @@ async def test_rag_isolation_deletion_dlq_citations_and_reranking(test_session_f
     c2 = RetrievedChunk(chunk_id=uuid4(), knowledge_base_id=kb_dummy, document_id=uuid4(), chunk_index=1, filename="b.txt", page_number=1, content="airport cab fare is 500", lexical_score=0.45, semantic_score=0.45, hybrid_score=0.45)
     reranked = rerank_chunks("airport cab fare", [c1, c2])
     assert reranked[0].filename == "b.txt"
+
+
+@pytest.mark.asyncio
+async def test_rag_ingestion_retry_is_idempotent_no_duplicate_chunks(test_session_factory):
+    from sqlalchemy import func, select
+    from app.database.models import Document, DocumentChunk, IngestionJob, KnowledgeBase, Tenant
+    from app.rag.ingestion import run_ingestion_job
+
+    async with test_session_factory() as db_session:
+        t = Tenant(name="IdemTenant", slug=f"idem-{uuid4().hex[:6]}", industry="cab", status="active")
+        db_session.add(t)
+        await db_session.flush()
+        kb = KnowledgeBase(
+            tenant_id=t.id,
+            name="KB",
+            audience_role="all",
+            embedding_provider="mock",
+            embedding_model="text-embedding-3-small",
+            embedding_dimensions=128,
+        )
+        db_session.add(kb)
+        await db_session.flush()
+        doc = Document(tenant_id=t.id, knowledge_base_id=kb.id, filename="rates.txt", storage_path="local://rates.txt", status="queued")
+        db_session.add(doc)
+        await db_session.flush()
+        job = IngestionJob(tenant_id=t.id, knowledge_base_id=kb.id, document_id=doc.id, status="queued")
+        db_session.add(job)
+        await db_session.commit()
+
+        payload = b"Airport sedan fare is 900 INR. Outstation SUV rate is 18 INR per km."
+        first = await run_ingestion_job(db_session, job_id=job.id, file_bytes=payload)
+        assert first.status == "completed"
+        count_1 = (await db_session.execute(select(func.count(DocumentChunk.id)).where(DocumentChunk.document_id == doc.id))).scalar_one()
+
+        # Re-run ingestion on the same job/document -> should replace, not duplicate
+        second = await run_ingestion_job(db_session, job_id=job.id, file_bytes=payload)
+        assert second.status == "completed"
+        count_2 = (await db_session.execute(select(func.count(DocumentChunk.id)).where(DocumentChunk.document_id == doc.id))).scalar_one()
+        assert count_2 == count_1 and count_2 >= 1

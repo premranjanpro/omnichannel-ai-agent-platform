@@ -60,7 +60,25 @@ async def test_tenant_block_silent_login_exit_and_meta_templates(client, monkeyp
         },
     )
     assert tpl_res.status_code == 201
+    assert tpl_res.json()["status"] == "pending"
     tpl_id = tpl_res.json()["id"]
+
+    # Unapproved template cannot be sent until Meta approves
+    blocked_send = await client.post(
+        f"/api/v1/channels/whatsapp/templates/{tpl_id}/send",
+        headers=t_headers,
+        json={"to_wa_id": "919998887776"},
+    )
+    assert blocked_send.status_code == 400
+
+    # Sync approval status from Meta -> now send succeeds
+    sync_res = await client.post(
+        f"/api/v1/channels/whatsapp/templates/{tpl_id}/sync",
+        headers=t_headers,
+        json={"provider_status": "approved"},
+    )
+    assert sync_res.status_code == 200
+    assert sync_res.json()["status"] == "approved"
 
     send_res = await client.post(
         f"/api/v1/channels/whatsapp/templates/{tpl_id}/send",

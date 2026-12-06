@@ -123,28 +123,64 @@ def _resolve_ref(
         return _resolve_ref(spec, target, seen, depth + 1)
 
     if "allOf" in node and isinstance(node["allOf"], list):
+        _CONSTRAINT_KEYS = (
+            "minLength",
+            "maxLength",
+            "minimum",
+            "maximum",
+            "exclusiveMinimum",
+            "exclusiveMaximum",
+            "multipleOf",
+            "pattern",
+            "enum",
+            "format",
+            "default",
+            "minItems",
+            "maxItems",
+            "uniqueItems",
+            "minProperties",
+            "maxProperties",
+            "additionalProperties",
+            "nullable",
+            "readOnly",
+            "writeOnly",
+        )
         merged_props: dict[str, Any] = {}
         merged_req: list[str] = []
         merged_desc = node.get("description", "")
-        extra_meta: dict[str, Any] = {}
+        merged_type = node.get("type")
+        extra_meta: dict[str, Any] = {k: node[k] for k in _CONSTRAINT_KEYS if k in node}
         for sub in node["allOf"]:
             resolved_sub = _resolve_ref(spec, sub, seen, depth + 1)
             if isinstance(resolved_sub, dict):
-                merged_props.update(resolved_sub.get("properties") or {})
+                if not merged_type and resolved_sub.get("type"):
+                    merged_type = resolved_sub["type"]
+                for prop_name, prop_schema in (resolved_sub.get("properties") or {}).items():
+                    if (
+                        prop_name in merged_props
+                        and isinstance(merged_props[prop_name], dict)
+                        and isinstance(prop_schema, dict)
+                    ):
+                        merged_props[prop_name] = {**merged_props[prop_name], **prop_schema}
+                    else:
+                        merged_props[prop_name] = prop_schema
                 for r in resolved_sub.get("required") or []:
                     if r not in merged_req:
                         merged_req.append(r)
                 if not merged_desc and resolved_sub.get("description"):
                     merged_desc = resolved_sub["description"]
-                if "additionalProperties" in resolved_sub:
-                    extra_meta["additionalProperties"] = resolved_sub["additionalProperties"]
-        return {
-            "type": "object",
+                for k in _CONSTRAINT_KEYS:
+                    if k in resolved_sub:
+                        extra_meta[k] = resolved_sub[k]
+        result: dict[str, Any] = {
+            "type": merged_type or "object",
             "description": _normalize_description(str(merged_desc)),
-            "properties": merged_props,
-            "required": merged_req,
             **extra_meta,
         }
+        if merged_props or (merged_type in (None, "object")):
+            result["properties"] = merged_props
+            result["required"] = merged_req
+        return result
 
     for composite_key in ("oneOf", "anyOf"):
         if composite_key in node and isinstance(node[composite_key], list):

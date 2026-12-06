@@ -21,6 +21,7 @@ from app.database.models import (
     ToolExecution,
 )
 from app.database.session import get_db
+from app.tools.capability_engine import build_capability_graph, classify_capability_group
 from app.tools.executor import execute_api_tool
 from app.tools.openapi_importer import (
     diff_openapi_tools,
@@ -875,6 +876,219 @@ async def diff_connection_openapi(
         "connection_id": str(conn.id),
         "current_version": conn.spec_version,
         "new_version": bundle.version,
+        **diff,
+    }
+
+
+@router.get("/tools/connections/{connection_id}/capabilities")
+async def get_connection_capabilities(
+    connection_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return auto-classified business capability groups and inferred tool dependencies for a connection."""
+    assert auth.tenant is not None
+    conn = (
+        await db.execute(
+            select(ApiConnection).where(
+                ApiConnection.id == connection_id,
+                ApiConnection.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conn is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API connection not found")
+
+    tools = (
+        await db.execute(
+            select(ApiTool).where(
+                ApiTool.connection_id == conn.id,
+                ApiTool.tenant_id == auth.tenant.id,
+                ApiTool.status == "active",
+            )
+        )
+    ).scalars().all()
+    tool_dicts = [
+        {
+            "id": str(t.id),
+            "name": t.name,
+            "http_method": t.http_method,
+            "path": t.path,
+            "description": t.description,
+            "capability_group": t.capability_group or classify_capability_group(t.name, t.path, t.http_method, t.description),
+            "parameters_schema": t.parameters_schema,
+        }
+        for t in tools
+    ]
+    return {"connection_id": str(conn.id), **build_capability_graph(tool_dicts)}
+
+
+@router.post("/tools/connections/{connection_id}/auto-configure-agent/{agent_id}")
+async def auto_configure_agent_capabilities(
+    connection_id: UUID,
+    agent_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Automatically bind relevant capability tools from a connection to an agent."""
+    assert auth.tenant is not None
+    agent = (
+        await db.execute(
+            select(Agent).where(Agent.id == agent_id, Agent.tenant_id == auth.tenant.id)
+        )
+    ).scalar_one_or_none()
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    tools = (
+        await db.execute(
+            select(ApiTool).where(
+                ApiTool.connection_id == connection_id,
+                ApiTool.tenant_id == auth.tenant.id,
+                ApiTool.status == "active",
+            )
+        )
+    ).scalars().all()
+    existing_bindings = {
+        row.tool_id
+        for row in (
+            await db.execute(
+                select(AgentTool).where(
+                    AgentTool.tenant_id == auth.tenant.id,
+                    AgentTool.agent_id == agent.id,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    }
+    added_names: list[str] = []
+    for t in tools:
+        if t.id not in existing_bindings:
+            db.add(AgentTool(tenant_id=auth.tenant.id, agent_id=agent.id, tool_id=t.id))
+            added_names.append(t.name)
+    await db.commit()
+    return {"agent_id": str(agent.id), "bound_tools": added_names, "total_active_tools": len(tools)}
+
+
+@router.post("/tools/connections/{connection_id}/apply-openapi")
+async def apply_connection_openapi_update(
+    connection_id: UUID,
+    body: DiffOpenAPIRequest,
+    disable_breaking_tools: bool = True,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """API Contract Intelligence: apply Swagger updates safely, disabling removed/incompatible tools."""
+    assert auth.tenant is not None
+    conn = (
+        await db.execute(
+            select(ApiConnection).where(
+                ApiConnection.id == connection_id,
+                ApiConnection.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conn is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API connection not found")
+
+    raw_spec: dict[str, Any] | str | None = body.spec_json or body.spec_raw
+    if raw_spec is None:
+        if not body.spec_url:
+            raise HTTPException(status_code=400, detail="Provide spec_url, spec_raw, or spec_json")
+        try:
+            validate_outbound_url(body.spec_url, allow_private_network=conn.allow_private_network)
+        except SSRFBlockedError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+            resp = await client.get(body.spec_url)
+            resp.raise_for_status()
+            raw_spec = resp.text
+
+    bundle = parse_openapi_bundle(raw_spec)
+    existing = (
+        await db.execute(
+            select(ApiTool).where(
+                ApiTool.connection_id == conn.id,
+                ApiTool.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalars().all()
+
+    old_by_key = {f"{t.http_method.upper()} {t.path}": t for t in existing}
+    new_by_key = {f"{t.http_method.upper()} {t.path}": t for t in bundle.tools}
+    diff = diff_openapi_tools(
+        [
+            {"name": t.name, "http_method": t.http_method, "path": t.path, "parameters_schema": t.parameters_schema}
+            for t in existing
+        ],
+        bundle.tools,
+    )
+
+    disabled_tools: list[str] = []
+    updated_tools: list[str] = []
+    added_tools: list[str] = []
+
+    for key, ot in old_by_key.items():
+        if key not in new_by_key:
+            ot.status = "disabled"
+            disabled_tools.append(ot.name)
+        else:
+            nt = new_by_key[key]
+            old_req = set((ot.parameters_schema or {}).get("required") or [])
+            new_req = set((nt.parameters_schema or {}).get("required") or [])
+            is_breaking = bool(new_req - old_req)
+            ot.parameters_schema = nt.parameters_schema
+            ot.description = nt.description
+            ot.capability_group = classify_capability_group(nt.name, nt.path, nt.http_method, nt.description)
+            if is_breaking and disable_breaking_tools:
+                ot.status = "disabled"
+                disabled_tools.append(ot.name)
+            else:
+                updated_tools.append(ot.name)
+
+    for key, nt in new_by_key.items():
+        if key not in old_by_key:
+            db.add(
+                ApiTool(
+                    tenant_id=auth.tenant.id,
+                    connection_id=conn.id,
+                    name=nt.name,
+                    description=nt.description,
+                    http_method=nt.http_method,
+                    path=nt.path,
+                    parameters_schema=nt.parameters_schema,
+                    capability_group=classify_capability_group(nt.name, nt.path, nt.http_method, nt.description),
+                    risk_level=nt.risk_level,
+                    requires_confirmation=nt.requires_confirmation,
+                    status="active",
+                )
+            )
+            added_tools.append(nt.name)
+
+    conn.spec_version = bundle.version
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id if auth.user else None,
+            action="openapi.contract_applied",
+            target_type="api_connection",
+            target_id=str(conn.id),
+            details_json={
+                "added": added_tools,
+                "updated": updated_tools,
+                "disabled": disabled_tools,
+                "has_breaking_changes": diff["has_breaking_changes"],
+            },
+        )
+    )
+    await db.commit()
+    return {
+        "connection_id": str(conn.id),
+        "new_version": bundle.version,
+        "added_tools": added_tools,
+        "updated_tools": updated_tools,
+        "disabled": disabled_tools,
         **diff,
     }
 

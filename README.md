@@ -191,7 +191,7 @@ Customer Message (Web / WhatsApp / Voice / Playground)
 - **RBAC, Correlation IDs, Cost Ledger & GDPR**: Resource/action RBAC (`require_action`), `X-Correlation-ID` propagation into `AuditLog` and `CostLedgerEntry` (with `provider`, `channel`, `correlation_id`, and DB `idempotency_key`), audited superadmin cross-tenant reads, and audited GDPR export/delete (`GET /api/v1/tenants/me/export`, `DELETE /api/v1/tenants/me/data?confirm=DELETE`).
 - **Admin UI Operations & Production Compose**: `SettingsPanel.tsx` includes TOTP MFA setup/verify and an **Operations & Health** tab (`/health/ready`, WhatsApp delivery logs, onboarding checklist); `docker-compose.prod.yml` provides Caddy TLS, internal-only DB/Redis network, Redis AOF persistence, and CPU/memory limits.
 
-> **Production Readiness Status**: P0 security gates and core P1 hardening (config/bootstrap/MFA, vault rotation, strict RLS + `agentos_app`, fail-closed voice/WhatsApp webhooks, durable tool idempotency, STDIO pinning/sandbox, SSRF IP pinning, OpenAPI policy gate, RAG soft-delete, production compose & runbooks) are implemented and tested. See [docs/FUTURE_FEATURES.md](docs/FUTURE_FEATURES.md) for the remaining roadmap.
+> **Production Readiness Status**: P0/P1 stabilization and core capability upgrades are implemented and verified — calibrated `[0.0, 1.0]` RAG confidence gate (`min_confidence=0.35`), PostgreSQL `tsvector` + `pgvector` hybrid retrieval and idempotent retry ingestion, OpenAPI `allOf` constraint preservation, schema-aware deterministic planner with chat-to-DAG pause/resume, WhatsApp template `pending → approved` Meta sync, Universal Business Capability Engine (`app/tools/capability_engine.py`), API Contract Intelligence (`apply-openapi`), Intelligent Onboarding Pipeline (`/api/v1/tenants/me/onboarding-pipeline`), Pre-Publish Playground Verification (`/api/v1/agents/{id}/playground-verify`), and PostgreSQL `pgvector` CI integration testing. See [features/STABILIZATION_AND_ROADMAP_PLAN.md](features/STABILIZATION_AND_ROADMAP_PLAN.md) and [docs/FUTURE_FEATURES.md](docs/FUTURE_FEATURES.md).
 
 ---
 
@@ -220,10 +220,10 @@ docker compose up -d --build
 
 ```bash
 cd projects/agent-platform-api
-..\..\.venv\Scripts\python.exe -m pytest -q
+python -m pytest -q
 ```
 
-Latest verified test suite result: **`130 passed, 1 skipped`** (unit/API integration suite across Swagger/OpenAPI validation/versioning/rollback, MCP Hub & Quarantine, Orchestration Planner & Replay/Cancellation, Workflows, WhatsApp Outbox/DLQ/Media Scan, Voice Cost/Transfer Recovery, WebSocket Auth/Replay, RAG DLQ/Reranking/Isolation, Incidents, Heartbeats, P0/P1 security gates, RBAC, Quotas, Billing Plans/Reconciliation, Operation Policy Engine, SSRF IP Pinning, Auth Revocation/MFA, Agent Capabilities/KB/Playground, Onboarding Templates, and 3-Industry E2E flows), plus **`admin-ui` (`tsc -b && vite build`) passing with 0 errors**. Live PostgreSQL RLS isolation (`tests/test_phase48_postgres_rls_live.py`) runs when `POSTGRES_TEST_URL` is provided.
+Latest verified test suite result: **`142 passed, 2 skipped`** (unit/API integration suite across calibrated RAG confidence & idempotent ingestion, Swagger/OpenAPI `allOf` & contract sync, Universal Capability Engine, Onboarding Pipeline & Pre-Publish Playground, MCP Hub & Quarantine, Orchestration Planner & Chat Pause/Resume, Workflows, WhatsApp Template Sync/Outbox/DLQ, Voice Cost/Transfer Recovery, WebSocket Auth/Replay, Incidents, Heartbeats, P0/P1 security gates, RBAC, Quotas, Billing, SSRF IP Pinning, Auth Revocation/MFA, and 3-Industry E2E flows), plus **`admin-ui` (`tsc -b && vite build`) passing**. CI also runs `backend-pg-tests` against `pgvector/pgvector:pg16` with `alembic upgrade head` (`tests/test_pg_integration.py`).
 
 ---
 

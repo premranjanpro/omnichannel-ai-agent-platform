@@ -12,6 +12,7 @@ target-version = "py311"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = [
   "projects/agent-platform-api/tests",
   "projects/business-api/tests",

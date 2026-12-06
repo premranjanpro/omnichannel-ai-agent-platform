@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.models import Document, DocumentChunk, IngestionJob, KnowledgeBase
@@ -47,6 +47,14 @@ async def run_ingestion_job(
             dimensions=kb.embedding_dimensions,
         )
 
+        # Idempotency: remove any prior chunks for this document before inserting new ones
+        await db.execute(
+            delete(DocumentChunk).where(
+                DocumentChunk.tenant_id == job.tenant_id,
+                DocumentChunk.document_id == doc.id,
+            )
+        )
+
         for chunk, vec in zip(chunks, vectors, strict=True):
             db.add(
                 DocumentChunk(
@@ -69,16 +77,9 @@ async def run_ingestion_job(
                 )
             )
 
-        doc.status = "completed"
-        job.status = "completed"
-        await resolve_incident_by_key(
-            db, tenant_id=job.tenant_id, source="rag", fingerprint_key=f"kb:{kb.id}"
-        )
-        job.chunks_created = len(chunks)
-        job.completed_at = datetime.now(UTC)
-        await db.commit()
+        await db.flush()
 
-        # Sync native pgvector HNSW column when running on PostgreSQL
+        # Sync native pgvector HNSW column atomically in the same transaction on PostgreSQL
         bind = db.get_bind()
         if bind is not None and bind.dialect.name == "postgresql":
             for chunk, vec in zip(chunks, vectors, strict=True):
@@ -92,8 +93,19 @@ async def run_ingestion_job(
                         ),
                         {"vec": vec_literal, "doc_id": str(doc.id), "idx": chunk.chunk_index},
                     )
-            await db.commit()
+
+        doc.status = "completed"
+        job.status = "completed"
+        await resolve_incident_by_key(
+            db, tenant_id=job.tenant_id, source="rag", fingerprint_key=f"kb:{kb.id}"
+        )
+        job.chunks_created = len(chunks)
+        job.completed_at = datetime.now(UTC)
+        await db.commit()
     except Exception as exc:
+        await db.rollback()
+        job = await db.get(IngestionJob, job_id) or job
+        doc = await db.get(Document, job.document_id) or doc
         doc.status = "failed"
         doc.error_message = str(exc)
         job.status = "failed"

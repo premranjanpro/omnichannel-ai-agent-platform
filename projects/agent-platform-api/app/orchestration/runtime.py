@@ -1,4 +1,5 @@
 import json
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -28,6 +29,8 @@ from app.llm.base import ChatMessage
 from app.llm.factory import resolve_llm_from_config
 from app.orchestration.planner import classify_intent_route
 from app.rag.pipeline import run_rag_pipeline
+
+logger = logging.getLogger(__name__)
 from app.realtime.ws_manager import realtime_hub
 from app.tools.discovery import _tokenize, discover_relevant_tools, infer_intent_groups, search_tools_catalog
 from app.tools.policy import requires_tool_confirmation
@@ -460,39 +463,118 @@ async def run_agent_turn(
     llm_error_occurred = False
     dag_handled = False
 
-    if msg.channel != "eval" and _is_compound_multi_step_request(msg.text, tool_bindings):
+    if msg.channel != "eval":
         try:
-            from app.database.models import AgentExecutionStep
-            from app.orchestration.planner import create_and_run_orchestration
-
-            dag_run = await create_and_run_orchestration(
-                db,
-                tenant_id=msg.tenant_id,
-                agent_id=agent.id,
-                user_request=msg.text,
-                channel=msg.channel,
-                conversation_id=conversation.id,
-                intent="compound_multi_step",
+            from sqlalchemy.orm.attributes import flag_modified
+            from app.database.models import AgentExecutionRun, AgentExecutionStep
+            from app.orchestration.planner import (
+                _populate_step_arguments,
+                create_and_run_orchestration,
+                extract_entities_from_text,
+                resume_orchestration_run,
             )
-            step_rows = (
+
+            paused_run = (
                 await db.execute(
-                    select(AgentExecutionStep)
-                    .where(AgentExecutionStep.run_id == dag_run.id)
-                    .order_by(AgentExecutionStep.step_order)
-                )
-            ).scalars().all()
-            if step_rows:
-                for sr in step_rows:
-                    actions_performed.append(
-                        {
-                            "tool_name": sr.tool_name or sr.step_key,
-                            "status": sr.status.lower(),
-                            "execution_run_id": str(dag_run.id),
-                        }
+                    select(AgentExecutionRun)
+                    .where(
+                        AgentExecutionRun.tenant_id == msg.tenant_id,
+                        AgentExecutionRun.conversation_id == conversation.id,
+                        AgentExecutionRun.status == "WAITING_APPROVAL",
                     )
-                final_reply = dag_run.final_response or f"Completed {len(step_rows)} workflow step(s) (Run {dag_run.status})."
-                dag_handled = True
-        except Exception:
+                    .order_by(AgentExecutionRun.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+
+            dag_run: AgentExecutionRun | None = None
+            if paused_run is not None:
+                low_text = (msg.text or "").strip().lower()
+                is_confirm = low_text in {"yes", "y", "confirm", "confirmed", "approve", "ok", "okay", "proceed", "haan", "ha"}
+                is_reject = low_text in {"no", "n", "cancel", "reject", "stop", "nahi", "na"}
+                p_ctx = dict(paused_run.context_json or {})
+                if is_reject:
+                    dag_run = await resume_orchestration_run(db, run=paused_run, reject_waiting=True)
+                elif p_ctx.get("needs_clarification"):
+                    new_entities = extract_entities_from_text(msg.text, p_ctx)
+                    p_ctx.update(new_entities)
+                    p_steps = (
+                        await db.execute(
+                            select(AgentExecutionStep)
+                            .where(AgentExecutionStep.run_id == paused_run.id)
+                            .order_by(AgentExecutionStep.step_order)
+                        )
+                    ).scalars().all()
+                    still_missing: list[str] = []
+                    for st in p_steps:
+                        b = tool_bindings.get(st.tool_name or "")
+                        schema = b.spec.parameters_schema if (b and getattr(b, "spec", None) and isinstance(b.spec.parameters_schema, dict)) else {}
+                        pop_args, miss = _populate_step_arguments(schema, p_ctx)
+                        merged_in = dict(st.input_json or {})
+                        for k, v in pop_args.items():
+                            if k not in merged_in or merged_in[k] in (None, ""):
+                                merged_in[k] = v
+                        st.input_json = merged_in
+                        flag_modified(st, "input_json")
+                        for mf in miss:
+                            if mf not in merged_in and mf not in still_missing:
+                                still_missing.append(mf)
+                    if still_missing:
+                        paused_run.context_json = p_ctx
+                        flag_modified(paused_run, "context_json")
+                        paused_run.final_response = f"Thanks! I still need: {', '.join(still_missing)}."
+                        await db.commit()
+                        dag_run = paused_run
+                    else:
+                        p_ctx["needs_clarification"] = False
+                        p_ctx.pop("missing_arguments", None)
+                        paused_run.context_json = p_ctx
+                        flag_modified(paused_run, "context_json")
+                        await db.commit()
+                        dag_run = await resume_orchestration_run(db, run=paused_run, approve_waiting=True)
+                elif is_confirm:
+                    dag_run = await resume_orchestration_run(db, run=paused_run, approve_waiting=True)
+
+            if dag_run is None and _is_compound_multi_step_request(msg.text, tool_bindings):
+                init_ctx: dict[str, Any] = {
+                    "customer_name": getattr(customer_profile, "display_name", None) or getattr(customer_profile, "name", None) if customer_profile else None,
+                    "customer_phone": getattr(customer_profile, "phone", None) if customer_profile else None,
+                    "customer_email": getattr(customer_profile, "email", None) if customer_profile else None,
+                    "recent_history": history_user_texts[-3:] if history_user_texts else [],
+                }
+                dag_run = await create_and_run_orchestration(
+                    db,
+                    tenant_id=msg.tenant_id,
+                    agent_id=agent.id,
+                    user_request=msg.text,
+                    channel=msg.channel,
+                    conversation_id=conversation.id,
+                    intent="compound_multi_step",
+                    initial_context=init_ctx,
+                )
+
+            if dag_run is not None:
+                step_rows = (
+                    await db.execute(
+                        select(AgentExecutionStep)
+                        .where(AgentExecutionStep.run_id == dag_run.id)
+                        .order_by(AgentExecutionStep.step_order)
+                    )
+                ).scalars().all()
+                if step_rows:
+                    for sr in step_rows:
+                        actions_performed.append(
+                            {
+                                "tool_name": sr.tool_name or sr.step_key,
+                                "status": sr.status.lower(),
+                                "execution_run_id": str(dag_run.id),
+                            }
+                        )
+                    final_reply = dag_run.final_response or f"Completed {len(step_rows)} workflow step(s) (Run {dag_run.status})."
+                    dag_handled = True
+        except Exception as dag_exc:
+            logger.warning("Durable orchestration path failed; falling back to tool loop: %s", dag_exc)
+            actions_performed.append({"tool_name": "orchestration_fallback", "status": "error", "error": str(dag_exc)[:200]})
             dag_handled = False
 
     from app.incidents.service import report_incident, resolve_incident_by_key

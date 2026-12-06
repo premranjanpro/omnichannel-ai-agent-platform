@@ -13,7 +13,7 @@ class RagPipelineConfig:
     """Configurable thresholds and behavior for the modular RAG pipeline."""
 
     top_k: int = 4
-    min_confidence: float = 0.08
+    min_confidence: float = 0.35
     enable_query_rewrite: bool = True
     enable_confidence_gate: bool = True
 

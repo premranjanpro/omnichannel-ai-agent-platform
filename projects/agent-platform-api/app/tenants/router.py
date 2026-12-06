@@ -1335,3 +1335,177 @@ async def apply_industry_template(
         "agent_id": str(agent.id),
         "knowledge_base_id": str(kb.id),
     }
+
+
+class OnboardingPipelineRequest(BaseModel):
+    template_key: str = Field(default="cab", min_length=2, max_length=60)
+    api_name: str = Field(default="Business API", max_length=120)
+    base_url: str = Field(default="https://api.example.com", max_length=500)
+    spec_json: dict[str, Any] | None = None
+    rag_title: str | None = Field(default=None, max_length=200)
+    rag_text: str | None = None
+    test_prompt: str = Field(default="What services and pricing do you offer?", min_length=2, max_length=500)
+    auto_publish: bool = False
+
+
+@router.post("/me/onboarding-pipeline")
+async def run_intelligent_onboarding_pipeline(
+    body: OnboardingPipelineRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """One-call Intelligent Business Onboarding: Template -> Swagger/Capabilities -> RAG -> Verify -> Publish."""
+    from app.database.models import AgentTool, ApiConnection, ApiTool, Document, DocumentChunk
+    from app.orchestration.runtime import CanonicalMessage, run_agent_turn
+    from app.tools.capability_engine import build_capability_graph, classify_capability_group
+    from app.tools.openapi_importer import parse_openapi_bundle
+
+    assert auth.tenant is not None
+    # 1. Apply industry template (Agent + Starter KB)
+    applied = await apply_industry_template(
+        ApplyTemplateRequest(template_key=body.template_key),
+        auth=auth,
+        db=db,
+    )
+    agent_id = UUID(applied["agent_id"])
+    kb_id = UUID(applied["knowledge_base_id"])
+    steps_summary: list[dict[str, Any]] = [
+        {"step": "industry_template", "status": "completed", "template_key": body.template_key}
+    ]
+
+    # 2. Optional Swagger/OpenAPI import + capability auto-binding
+    bound_tools: list[str] = []
+    capability_counts: dict[str, int] = {}
+    if body.spec_json:
+        bundle = parse_openapi_bundle(body.spec_json)
+        conn = ApiConnection(
+            tenant_id=auth.tenant.id,
+            name=body.api_name,
+            base_url=bundle.base_url or body.base_url,
+            auth_type="none",
+            spec_version=bundle.version,
+            status="active",
+        )
+        db.add(conn)
+        await db.flush()
+        tool_dicts: list[dict[str, Any]] = []
+        for pt in bundle.tools:
+            cap = classify_capability_group(pt.name, pt.path, pt.http_method, pt.description)
+            tool = ApiTool(
+                tenant_id=auth.tenant.id,
+                connection_id=conn.id,
+                name=pt.name,
+                description=pt.description,
+                http_method=pt.http_method,
+                path=pt.path,
+                parameters_schema=pt.parameters_schema,
+                capability_group=cap,
+                risk_level=pt.risk_level,
+                requires_confirmation=pt.requires_confirmation,
+                status="active",
+            )
+            db.add(tool)
+            await db.flush()
+            db.add(AgentTool(tenant_id=auth.tenant.id, agent_id=agent_id, tool_id=tool.id))
+            bound_tools.append(tool.name)
+            tool_dicts.append(
+                {
+                    "name": tool.name,
+                    "http_method": tool.http_method,
+                    "path": tool.path,
+                    "capability_group": cap,
+                    "parameters_schema": tool.parameters_schema,
+                }
+            )
+        cap_graph = build_capability_graph(tool_dicts)
+        capability_counts = cap_graph["capability_counts"]
+        steps_summary.append(
+            {
+                "step": "swagger_capabilities",
+                "status": "completed",
+                "tools_bound": bound_tools,
+                "capability_counts": capability_counts,
+            }
+        )
+
+    # 3. Optional extra RAG text ingestion
+    if body.rag_text and body.rag_text.strip():
+        kb = await db.get(KnowledgeBase, kb_id)
+        if kb is not None:
+            from app.embeddings.factory import get_embedding_provider
+
+            embedder = get_embedding_provider(kb.embedding_provider)
+            vec = (
+                await embedder.embed_texts(
+                    [body.rag_text.strip()],
+                    model=kb.embedding_model,
+                    dimensions=kb.embedding_dimensions,
+                )
+            )[0]
+            doc = Document(
+                tenant_id=auth.tenant.id,
+                knowledge_base_id=kb.id,
+                filename=body.rag_title or "onboarding_faq.txt",
+                storage_path="onboarding://inline",
+                status="completed",
+            )
+            db.add(doc)
+            await db.flush()
+            db.add(
+                DocumentChunk(
+                    tenant_id=auth.tenant.id,
+                    knowledge_base_id=kb.id,
+                    document_id=doc.id,
+                    chunk_index=0,
+                    page_number=1,
+                    content=body.rag_text.strip(),
+                    token_count=len(body.rag_text.split()),
+                    embedding_vector=vec,
+                    metadata_json={"filename": doc.filename, "page": 1},
+                )
+            )
+            steps_summary.append({"step": "rag_ingest", "status": "completed", "document": doc.filename})
+
+    await db.commit()
+
+    # 4. Run automated verification conversation
+    verify_turn = await run_agent_turn(
+        db,
+        msg=CanonicalMessage(
+            tenant_id=auth.tenant.id,
+            agent_id=agent_id,
+            channel="playground",
+            text=body.test_prompt,
+            external_user_id=f"onboarding-{agent_id}",
+        ),
+    )
+    steps_summary.append(
+        {
+            "step": "test_conversation",
+            "status": "completed" if verify_turn.reply else "warning",
+            "rag_confidence": verify_turn.rag_confidence,
+            "citations_count": len(verify_turn.citations),
+        }
+    )
+
+    # 5. Optional auto-publish
+    published = False
+    if body.auto_publish and verify_turn.reply:
+        agent_obj = await db.get(Agent, agent_id)
+        if agent_obj is not None:
+            agent_obj.is_public = True
+            agent_obj.status = "active"
+            await db.commit()
+            published = True
+    steps_summary.append({"step": "publish", "status": "completed" if published else "skipped"})
+
+    return {
+        "status": "completed",
+        "agent_id": str(agent_id),
+        "knowledge_base_id": str(kb_id),
+        "published": published,
+        "bound_tools": bound_tools,
+        "capability_counts": capability_counts,
+        "verification_reply": verify_turn.reply,
+        "steps": steps_summary,
+    }

@@ -909,3 +909,73 @@ async def rollback_agent_version(
     await db.commit()
     await db.refresh(agent)
     return _to_out(agent, cfg)
+
+
+class PlaygroundVerifyRequest(BaseModel):
+    prompts: list[str] = Field(
+        default_factory=lambda: ["What services and pricing do you offer?"],
+        min_length=1,
+        max_length=10,
+    )
+    expected_keywords: list[str] = Field(default_factory=list)
+
+
+@router.post("/{agent_id}/playground-verify")
+async def playground_verify_agent(
+    agent_id: UUID,
+    body: PlaygroundVerifyRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Pre-publish verification runner: tests prompts and surfaces exact tools, args, RAG hits, and grounding."""
+    from app.orchestration.runtime import CanonicalMessage, run_agent_turn
+
+    assert auth.tenant is not None
+    agent = (
+        await db.execute(select(Agent).where(Agent.id == agent_id, Agent.tenant_id == auth.tenant.id))
+    ).scalar_one_or_none()
+    if agent is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    results: list[dict[str, Any]] = []
+    all_passed = True
+    for idx, prompt in enumerate(body.prompts, start=1):
+        turn = await run_agent_turn(
+            db,
+            msg=CanonicalMessage(
+                tenant_id=auth.tenant.id,
+                agent_id=agent.id,
+                channel="playground",
+                text=prompt,
+                external_user_id=f"playground-verify-{agent.id}",
+            ),
+        )
+        reply_low = (turn.reply or "").lower()
+        keyword_ok = (
+            all(k.lower() in reply_low for k in body.expected_keywords)
+            if body.expected_keywords
+            else True
+        )
+        passed = bool(turn.reply and not turn.rag_low_confidence and keyword_ok)
+        if not passed:
+            all_passed = False
+        results.append(
+            {
+                "case": idx,
+                "prompt": prompt,
+                "reply": turn.reply,
+                "tools_called": turn.actions_performed,
+                "rag_citations": turn.citations,
+                "rag_confidence": turn.rag_confidence,
+                "low_confidence": turn.rag_low_confidence,
+                "passed": passed,
+            }
+        )
+
+    return {
+        "agent_id": str(agent.id),
+        "ready_to_publish": all_passed,
+        "total_cases": len(results),
+        "passed_cases": sum(1 for r in results if r["passed"]),
+        "results": results,
+    }

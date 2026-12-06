@@ -35,7 +35,41 @@ jobs:
           pip install -r projects/agent-platform-api/requirements.txt pytest pytest-asyncio httpx aiosqlite
       - name: Run pytest suite
         working-directory: projects/agent-platform-api
-        run: pytest -q
+        run: python -m pytest -q
+
+  backend-pg-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: ai_agent
+          POSTGRES_PASSWORD: ci_pg_password
+          POSTGRES_DB: ai_agent_platform
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r projects/agent-platform-api/requirements.txt pytest pytest-asyncio httpx aiosqlite
+      - name: Run Alembic migrations & PG integration tests
+        working-directory: projects/agent-platform-api
+        env:
+          DATABASE_URL: postgresql+asyncpg://ai_agent:ci_pg_password@localhost:5432/ai_agent_platform
+          PG_TEST_DATABASE_URL: postgresql+asyncpg://ai_agent:ci_pg_password@localhost:5432/ai_agent_platform
+        run: |
+          python -m alembic upgrade head
+          python -m pytest tests/test_pg_integration.py -q
 
   frontend-build:
     runs-on: ubuntu-latest

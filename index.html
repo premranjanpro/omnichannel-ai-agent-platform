@@ -246,21 +246,21 @@
       <section class="card" id="sec-issues">
         <h2>7. Production Audit &amp; Known Issues (Honest Status)</h2>
         <div class="callout">
-          <strong>P0/P1 Hardening Implemented:</strong> Production startup secret validation, Vault <code>v1:</code> key rotation, Strict PostgreSQL RLS, fail-closed Voice webhook auth + terminal state machine, durable PostgreSQL Tool Idempotency + crash recovery, containerized STDIO MCP sandbox option + server quarantine, OpenAPI external <code>$ref</code> rejection, RAG prompt-injection sanitization, resource/action RBAC, <code>X-Correlation-ID</code> audit tracing, and hard token quotas.
+          <strong>Phases 1–5 Stabilization &amp; Capability Upgrades Verified (142 passed):</strong> Calibrated <code>[0, 1]</code> RAG confidence gate (<code>min_confidence=0.35</code>), PostgreSQL <code>tsvector</code> + <code>pgvector</code> retrieval &amp; idempotent retry ingestion, OpenAPI <code>allOf</code> constraint preservation, schema-aware deterministic planner with unified chat-to-DAG pause/resume, WhatsApp template <code>pending → approved</code> Meta sync, Universal Business Capability Engine, API Contract Intelligence (<code>apply-openapi</code>), Intelligent Onboarding Pipeline (<code>/onboarding-pipeline</code>), Pre-Publish Playground Verification (<code>/playground-verify</code>), and CI <code>pgvector/pgvector:pg16</code> migration/integration gate.
         </div>
         <ol>
-          <li><strong>MCP STDIO Isolation</strong>: STDIO transport is disabled by default; per-request containerized STDIO sandboxing is still pending (use Streamable HTTP for production).</li>
-          <li><strong>Planner vs Live Chat</strong>: <code>create_and_run_orchestration</code> runs via <code>/api/v1/orchestration/plan-and-run</code>; live chat (<code>run_agent_turn</code>) still uses the single-turn tool loop + specialist delegation.</li>
-          <li><strong>App DB Role &amp; Deployment Gates</strong>: Local Docker uses default <code>postgres</code> role; production deployment requires a non-superuser app DB role, TLS reverse proxy, managed backups, and CI/CD release gates.</li>
-          <li><strong>LiveKit Media Daemon</strong>: Always-on LiveKit audio streaming worker container is not yet in <code>docker-compose.yml</code>.</li>
+          <li><strong>MCP STDIO Isolation</strong>: STDIO transport is disabled by default; per-request containerized STDIO sandboxing requires Docker socket/runtime configuration (use Streamable HTTP for production).</li>
+          <li><strong>Planner &amp; Live Chat</strong>: Compound multi-step requests in <code>run_agent_turn()</code> now auto-route to <code>create_and_run_orchestration()</code> with entity extraction, missing-argument clarification, and confirmation resume across turns.</li>
+          <li><strong>App DB Role &amp; Deployment Gates</strong>: Local Docker uses default <code>postgres</code> role; production deployment uses <code>agentos_app</code> non-superuser role, Caddy TLS, and CI/CD release gates.</li>
+          <li><strong>LiveKit Media Daemon</strong>: Always-on LiveKit audio streaming worker container is optional in <code>docker-compose.yml</code>.</li>
         </ol>
       </section>
 
       <section class="card" id="sec-future">
-        <h2>8. Future Features Roadmap</h2>
-        <div class="callout">See <a href="./docs/FUTURE_FEATURES.md">docs/FUTURE_FEATURES.md</a> for the full roadmap:</div>
+        <h2>8. Roadmap &amp; Newly Shipped Capabilities</h2>
+        <div class="callout">See <a href="./features/STABILIZATION_AND_ROADMAP_PLAN.md">STABILIZATION_AND_ROADMAP_PLAN.md</a> &amp; <a href="./docs/FUTURE_FEATURES.md">docs/FUTURE_FEATURES.md</a>:</div>
         <ul>
-          <li><strong>Near-Term</strong>: Wire remaining 3 UI controls, move idempotency &amp; replay buffers to Redis, auto-route complex chat intents to Option C Planner.</li>
+          <li><strong>Newly Shipped</strong>: Universal Business Capability Engine (<code>/capabilities</code>, <code>/auto-configure-agent</code>), API Contract Intelligence (<code>/apply-openapi</code>), Intelligent Onboarding Pipeline (<code>/onboarding-pipeline</code>), and Pre-Publish Playground Verification (<code>/playground-verify</code>).</li>
           <li><strong>Mid-Term</strong>: Hindi/English/Hinglish RAG &amp; Tool-Selection Eval Suite, Agent Performance Dashboard, live embedding upgrades.</li>
           <li><strong>Long-Term</strong>: Temporal durable worker adapter, OpenTelemetry distributed tracing, multi-agent visual canvas, metered subscription billing.</li>
         </ul>

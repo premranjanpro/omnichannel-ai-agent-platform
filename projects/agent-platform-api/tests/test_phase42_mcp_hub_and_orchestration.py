@@ -208,3 +208,63 @@ async def test_durable_orchestration_parallel_verify_compensate_and_replay(db_se
     assert len(replay["timeline"]) == 4
     assert "***REDACTED***" in replay["timeline"][0]["output_summary"]
     assert "secret-should-redact" not in replay["timeline"][0]["output_summary"]
+
+
+def test_deterministic_planner_populates_arguments_and_detects_missing_fields():
+    schemas = {
+        "search_cabs": {
+            "type": "object",
+            "required": ["pickup", "drop", "date"],
+            "properties": {
+                "pickup": {"type": "string"},
+                "drop": {"type": "string"},
+                "date": {"type": "string"},
+                "vehicle_type": {"type": "string"},
+                "passengers": {"type": "integer"},
+            },
+        },
+        "calculate_fare": {
+            "type": "object",
+            "required": ["pickup", "drop"],
+            "properties": {
+                "pickup": {"type": "string"},
+                "drop": {"type": "string"},
+            },
+        },
+        "create_booking": {
+            "type": "object",
+            "required": ["pickup", "drop", "date", "customer_phone"],
+            "properties": {
+                "pickup": {"type": "string"},
+                "drop": {"type": "string"},
+                "date": {"type": "string"},
+                "customer_phone": {"type": "string"},
+                "fare": {"type": "number"},
+            },
+        },
+        "create_payment_link": {
+            "type": "object",
+            "required": ["booking_id", "amount"],
+            "properties": {
+                "booking_id": {"type": "string"},
+                "amount": {"type": "number"},
+            },
+        },
+    }
+    missing: dict[str, list[str]] = {}
+    intent, steps = create_dynamic_plan_from_tools(
+        user_request="Book a sedan cab from Noida to IGI Airport tomorrow for 3 passengers",
+        available_tool_names=list(schemas.keys()),
+        tool_schemas=schemas,
+        missing_fields_out=missing,
+    )
+    assert intent == "booking_workflow"
+    by_key = {s.step_key: s for s in steps}
+    assert by_key["s1_search"].arguments["pickup"] == "Noida"
+    assert by_key["s1_search"].arguments["drop"] == "IGI Airport"
+    assert by_key["s1_search"].arguments["date"] == "tomorrow"
+    assert by_key["s1_search"].arguments["vehicle_type"] == "sedan"
+    assert by_key["s1_search"].arguments["passengers"] == 3
+    assert by_key["s3_book"].arguments["fare"] == "$.steps.s2_fare.output.fare"
+    assert by_key["s4_payment"].arguments["booking_id"] == "$.steps.s3_book.output.booking_id"
+    assert missing == {"s3_book": ["customer_phone"]}

@@ -162,3 +162,44 @@ async def test_mcp_hub_5_acceptance_gates(test_session_factory) -> None:
         # 3. Server B open circuit does not affect Server A
         b_err = await invoke_mcp_with_governance(db_session, conn=conn_b_open, kind="tool", target_name="ping")
         assert b_err["is_error"] is True and "circuit breaker open" in b_err["error"].lower()
+
+
+def test_openapi_allof_preserves_schema_validation_constraints():
+    from app.tools.openapi_importer import _resolve_ref
+
+    spec = {
+        "components": {
+            "schemas": {
+                "BasePhone": {
+                    "type": "object",
+                    "required": ["phone"],
+                    "properties": {
+                        "phone": {"type": "string", "pattern": "^\\+?[0-9]{10,15}$", "minLength": 10},
+                    },
+                },
+                "BookingExt": {
+                    "type": "object",
+                    "required": ["passengers"],
+                    "properties": {
+                        "passengers": {"type": "integer", "minimum": 1, "maximum": 8},
+                    },
+                    "additionalProperties": False,
+                },
+                "CombinedBooking": {
+                    "allOf": [
+                        {"$ref": "#/components/schemas/BasePhone"},
+                        {"$ref": "#/components/schemas/BookingExt"},
+                        {"minProperties": 2},
+                    ]
+                },
+            }
+        }
+    }
+    resolved = _resolve_ref(spec, spec["components"]["schemas"]["CombinedBooking"])
+    assert set(resolved["required"]) == {"phone", "passengers"}
+    assert resolved["additionalProperties"] is False
+    assert resolved["minProperties"] == 2
+    assert resolved["properties"]["phone"]["pattern"] == "^\\+?[0-9]{10,15}$"
+    assert resolved["properties"]["phone"]["minLength"] == 10
+    assert resolved["properties"]["passengers"]["minimum"] == 1
+    assert resolved["properties"]["passengers"]["maximum"] == 8

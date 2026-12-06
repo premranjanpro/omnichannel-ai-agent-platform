@@ -239,7 +239,7 @@ async def create_whatsapp_template(
         language=body.language,
         body_text=body.body_text,
         components_json=body.components,
-        status="approved",
+        status="pending",
     )
     db.add(tpl)
     await db.commit()
@@ -327,13 +327,75 @@ async def seed_default_whatsapp_templates(
             category=cat,
             language="en",
             body_text=body_text,
-            status="approved",
+            status="pending",
         )
         db.add(tpl)
         await db.flush()
-        created.append({"id": str(tpl.id), "name": tpl.name, "category": tpl.category})
+        created.append({"id": str(tpl.id), "name": tpl.name, "category": tpl.category, "status": tpl.status})
     await db.commit()
     return created
+
+
+class SyncTemplateStatusRequest(BaseModel):
+    provider_status: str | None = Field(default=None, max_length=32)
+
+
+@router.post("/api/v1/channels/whatsapp/templates/{template_id}/sync")
+async def sync_tenant_whatsapp_template(
+    template_id: UUID,
+    body: SyncTemplateStatusRequest | None = None,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Synchronize a WhatsApp template's approval status from Meta Graph API (or explicit status update)."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(WhatsAppTemplate, WhatsAppChannel)
+        .join(WhatsAppChannel, WhatsAppChannel.id == WhatsAppTemplate.channel_id)
+        .where(
+            WhatsAppTemplate.id == template_id,
+            WhatsAppTemplate.tenant_id == auth.tenant.id,
+        )
+    )
+    row = res.first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
+    tpl, channel = row
+
+    provider_status = body.provider_status if (body and body.provider_status) else None
+    if not provider_status:
+        vault = await db.get(SecretVaultEntry, channel.vault_secret_id)
+        if vault is None:
+            raise HTTPException(status_code=500, detail="Channel vault entry missing")
+        creds = decrypt_secret_dict(vault.encrypted_payload)
+        access_token = creds.get("access_token", "")
+        url = f"{META_GRAPH_BASE}/{channel.waba_id}/message_templates"
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(
+                url,
+                params={"name": tpl.name},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            if resp.status_code >= 400:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=f"Meta template status fetch failed: {resp.text[:300]}",
+                )
+            data = resp.json().get("data") or []
+            matched = next((item for item in data if item.get("name") == tpl.name), None)
+            if matched is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Template '{tpl.name}' not found on Meta WABA '{channel.waba_id}'",
+                )
+            provider_status = str(matched.get("status") or "pending")
+
+    await sync_whatsapp_template_status(db, template=tpl, provider_status=provider_status)
+    return {
+        "id": str(tpl.id),
+        "name": tpl.name,
+        "status": tpl.status,
+    }
 
 
 @router.post("/api/v1/channels/whatsapp/templates/{template_id}/send")

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, field
@@ -20,6 +21,128 @@ from app.tools.discovery import discover_relevant_tools
 from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
 
 _JSONPATH_RE = re.compile(r"^\$\.([a-zA-Z0-9_.]+)$")
+logger = logging.getLogger(__name__)
+
+_FROM_TO_RE = re.compile(
+    r"\bfrom\s+([A-Za-z0-9][A-Za-z0-9\s\-]{1,40}?)\s+to\s+([A-Za-z0-9][A-Za-z0-9\s\-]{1,40}?)(?=\s+(?:on|for|with|at|by|in|and|tomorrow|today|\d)|[,.!?]|$)",
+    re.IGNORECASE,
+)
+_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4}|today|tomorrow)\b", re.IGNORECASE)
+_PASSENGERS_RE = re.compile(r"\b(\d{1,2})\s*(?:passengers?|pax|people|persons?|guests?|seats?)\b", re.IGNORECASE)
+_PHONE_RE = re.compile(r"(?:\+?\d[\d\-\s]{8,14}\d)")
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_VEHICLE_RE = re.compile(r"\b(sedan|suv|ertiga|innova|hatchback|mini|prime|tempo|auto)\b", re.IGNORECASE)
+
+
+def extract_entities_from_text(
+    text: str,
+    initial_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Extract structured booking/appointment/payment entities from user text and context."""
+    entities: dict[str, Any] = {}
+    for k, v in (initial_context or {}).items():
+        if v is not None and v != "":
+            entities[k] = v
+
+    raw = (text or "").strip()
+    if not raw:
+        return entities
+
+    m_route = _FROM_TO_RE.search(raw)
+    if m_route:
+        pickup = m_route.group(1).strip(" ,.")
+        drop = m_route.group(2).strip(" ,.")
+        entities.setdefault("pickup", pickup)
+        entities.setdefault("origin", pickup)
+        entities.setdefault("from", pickup)
+        entities.setdefault("from_location", pickup)
+        entities.setdefault("drop", drop)
+        entities.setdefault("destination", drop)
+        entities.setdefault("to", drop)
+        entities.setdefault("to_location", drop)
+
+    m_date = _DATE_RE.search(raw)
+    if m_date:
+        dt = m_date.group(1).lower()
+        entities.setdefault("date", dt)
+        entities.setdefault("travel_date", dt)
+        entities.setdefault("appointment_date", dt)
+
+    m_pax = _PASSENGERS_RE.search(raw)
+    if m_pax:
+        pax = int(m_pax.group(1))
+        entities.setdefault("passengers", pax)
+        entities.setdefault("guests", pax)
+        entities.setdefault("seats", pax)
+
+    m_veh = _VEHICLE_RE.search(raw)
+    if m_veh:
+        veh = m_veh.group(1).lower()
+        entities.setdefault("vehicle_type", veh)
+        entities.setdefault("cab_type", veh)
+        entities.setdefault("car_type", veh)
+
+    m_email = _EMAIL_RE.search(raw)
+    if m_email:
+        entities.setdefault("email", m_email.group(0))
+        entities.setdefault("customer_email", m_email.group(0))
+
+    m_phone = _PHONE_RE.search(raw)
+    if m_phone:
+        phone = re.sub(r"[\s\-]", "", m_phone.group(0))
+        entities.setdefault("phone", phone)
+        entities.setdefault("customer_phone", phone)
+
+    return entities
+
+
+_FIELD_ALIASES: dict[str, tuple[str, ...]] = {
+    "pickup": ("pickup", "pickup_location", "origin", "from", "from_location", "source"),
+    "drop": ("drop", "drop_location", "destination", "to", "to_location"),
+    "date": ("date", "travel_date", "appointment_date", "booking_date", "pickup_date"),
+    "passengers": ("passengers", "passenger_count", "guests", "seats"),
+    "vehicle_type": ("vehicle_type", "cab_type", "car_type", "vehicle"),
+    "phone": ("phone", "customer_phone", "mobile", "contact_number"),
+    "email": ("email", "customer_email"),
+    "name": ("name", "customer_name", "passenger_name"),
+    "amount": ("amount", "fare", "total_amount", "price"),
+}
+
+
+def _populate_step_arguments(
+    schema: dict[str, Any] | None,
+    entities: dict[str, Any],
+    upstream_mappings: dict[str, str] | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Populate tool arguments from extracted entities + upstream step mappings and report missing required fields."""
+    if not isinstance(schema, dict):
+        return {}, []
+    props = schema.get("properties") or {}
+    required = list(schema.get("required") or [])
+    args: dict[str, Any] = {}
+    missing: list[str] = []
+
+    for prop_name in props:
+        low = prop_name.lower()
+        if prop_name in entities:
+            args[prop_name] = entities[prop_name]
+            continue
+        if low in entities:
+            args[prop_name] = entities[low]
+            continue
+        matched = False
+        for canonical, aliases in _FIELD_ALIASES.items():
+            if low in aliases and canonical in entities:
+                args[prop_name] = entities[canonical]
+                matched = True
+                break
+        if not matched and upstream_mappings and low in upstream_mappings:
+            args[prop_name] = upstream_mappings[low]
+
+    for req_field in required:
+        if req_field not in args or args[req_field] in (None, ""):
+            missing.append(req_field)
+    return args, missing
 
 
 class PlanStepSchema(BaseModel):
@@ -212,11 +335,16 @@ def create_dynamic_plan_from_tools(
     user_request: str,
     available_tool_names: list[str],
     specialist_slugs: list[str] | None = None,
+    tool_schemas: dict[str, dict[str, Any]] | None = None,
+    initial_context: dict[str, Any] | None = None,
+    missing_fields_out: dict[str, list[str]] | None = None,
 ) -> tuple[str, list[PlannedStep]]:
-    """Build a structured multi-step ExecutionPlan from intent + available tools/specialists."""
+    """Build a structured multi-step ExecutionPlan from intent + available tools/specialists with schema-aware args."""
     q = user_request.lower()
     steps: list[PlannedStep] = []
     specs = specialist_slugs or []
+    entities = extract_entities_from_text(user_request, initial_context)
+    schemas = tool_schemas or {}
     booking_agent = next((s for s in specs if "book" in s or "sales" in s), "default")
     payment_agent = next((s for s in specs if "pay" in s or "bill" in s), "default")
     ops_agent = next((s for s in specs if "ops" in s or "driver" in s or "follow" in s), "default")
@@ -245,6 +373,9 @@ def create_dynamic_plan_from_tools(
 
     parallel_deps: list[str] = []
     if search_tool:
+        s_args, s_missing = _populate_step_arguments(schemas.get(search_tool), entities)
+        if s_missing and missing_fields_out is not None:
+            missing_fields_out["s1_search"] = s_missing
         steps.append(
             PlannedStep(
                 step_key="s1_search",
@@ -252,6 +383,7 @@ def create_dynamic_plan_from_tools(
                 title=f"Search availability ({search_tool})",
                 assigned_agent_slug=booking_agent,
                 tool_name=search_tool,
+                arguments=s_args,
                 parallel_group="pg_discover",
             )
         )
@@ -259,6 +391,9 @@ def create_dynamic_plan_from_tools(
         order += 1
 
     if fare_tool:
+        f_args, f_missing = _populate_step_arguments(schemas.get(fare_tool), entities)
+        if f_missing and missing_fields_out is not None:
+            missing_fields_out["s2_fare"] = f_missing
         steps.append(
             PlannedStep(
                 step_key="s2_fare",
@@ -266,6 +401,7 @@ def create_dynamic_plan_from_tools(
                 title=f"Calculate fare / quotation ({fare_tool})",
                 assigned_agent_slug=booking_agent,
                 tool_name=fare_tool,
+                arguments=f_args,
                 parallel_group="pg_discover",
             )
         )
@@ -273,6 +409,18 @@ def create_dynamic_plan_from_tools(
         order += 1
 
     if book_tool:
+        book_mappings: dict[str, str] = {}
+        if fare_tool:
+            book_mappings.update(
+                {
+                    "fare": "$.steps.s2_fare.output.fare",
+                    "amount": "$.steps.s2_fare.output.fare",
+                    "quote_id": "$.steps.s2_fare.output.quote_id",
+                }
+            )
+        b_args, b_missing = _populate_step_arguments(schemas.get(book_tool), entities, book_mappings)
+        if b_missing and missing_fields_out is not None:
+            missing_fields_out["s3_book"] = b_missing
         steps.append(
             PlannedStep(
                 step_key="s3_book",
@@ -280,6 +428,7 @@ def create_dynamic_plan_from_tools(
                 title=f"Create booking ({book_tool})",
                 assigned_agent_slug=booking_agent,
                 tool_name=book_tool,
+                arguments=b_args,
                 depends_on=list(parallel_deps),
                 requires_confirmation=True,
                 verify_tool_name=verify_tool,
@@ -290,6 +439,20 @@ def create_dynamic_plan_from_tools(
         order += 1
 
     if pay_tool:
+        pay_mappings: dict[str, str] = {}
+        if book_tool:
+            pay_mappings.update(
+                {
+                    "booking_id": "$.steps.s3_book.output.booking_id",
+                    "reference_id": "$.steps.s3_book.output.booking_id",
+                    "amount": "$.steps.s3_book.output.amount",
+                }
+            )
+        elif fare_tool:
+            pay_mappings.update({"amount": "$.steps.s2_fare.output.fare", "fare": "$.steps.s2_fare.output.fare"})
+        p_args, p_missing = _populate_step_arguments(schemas.get(pay_tool), entities, pay_mappings)
+        if p_missing and missing_fields_out is not None:
+            missing_fields_out["s4_payment"] = p_missing
         steps.append(
             PlannedStep(
                 step_key="s4_payment",
@@ -297,6 +460,7 @@ def create_dynamic_plan_from_tools(
                 title=f"Generate payment link ({pay_tool})",
                 assigned_agent_slug=payment_agent,
                 tool_name=pay_tool,
+                arguments=p_args,
                 depends_on=["s3_book"] if book_tool else list(parallel_deps),
                 compensation_tool_name=cancel_tool,
                 compensation_policy="pending_payment",
@@ -324,6 +488,10 @@ async def build_structured_llm_plan(
     user_request: str,
     available_tool_names: list[str],
     specialist_slugs: list[str],
+    tool_schemas: dict[str, dict[str, Any]] | None = None,
+    initial_context: dict[str, Any] | None = None,
+    missing_fields_out: dict[str, list[str]] | None = None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> tuple[str, list[PlannedStep]]:
     """Ask the configured LLM for a structured JSON ExecutionPlan; validate with Pydantic + DAG checker."""
     try:
@@ -334,10 +502,15 @@ async def build_structured_llm_plan(
             fallback_model=agent.llm_model,
         )
         if provider.provider_name == "mock":
+            if diagnostics is not None:
+                diagnostics["planner_mode"] = "deterministic_mock"
             return create_dynamic_plan_from_tools(
                 user_request=user_request,
                 available_tool_names=available_tool_names,
                 specialist_slugs=specialist_slugs,
+                tool_schemas=tool_schemas,
+                initial_context=initial_context,
+                missing_fields_out=missing_fields_out,
             )
 
         prompt = (
@@ -375,12 +548,21 @@ async def build_structured_llm_plan(
             for s in parsed.steps
         ]
         validate_execution_plan(steps, allowed_tool_names=set(available_tool_names))
+        if diagnostics is not None:
+            diagnostics["planner_mode"] = "llm_structured"
         return parsed.intent, steps
-    except Exception:
+    except Exception as exc:
+        logger.warning("Structured LLM plan failed; falling back to deterministic planner: %s", exc)
+        if diagnostics is not None:
+            diagnostics["planner_mode"] = "deterministic_fallback"
+            diagnostics["planner_fallback_reason"] = str(exc)
         return create_dynamic_plan_from_tools(
             user_request=user_request,
             available_tool_names=available_tool_names,
             specialist_slugs=specialist_slugs,
+            tool_schemas=tool_schemas,
+            initial_context=initial_context,
+            missing_fields_out=missing_fields_out,
         )
 
 
@@ -430,6 +612,12 @@ async def create_and_run_orchestration(
     """Create a validated durable AgentExecutionRun with PostgreSQL step checkpoints and execute ready/parallel steps."""
     bindings = await collect_agent_tools(db, tenant_id=tenant_id, agent_id=agent_id, audience_role="all")
     relevant_specs = discover_relevant_tools(user_request, bindings, top_k=12)
+    tool_schemas = {
+        name: (b.spec.parameters_schema if (getattr(b, "spec", None) and isinstance(b.spec.parameters_schema, dict)) else {})
+        for name, b in bindings.items()
+    }
+    missing_fields: dict[str, list[str]] = {}
+    diagnostics: dict[str, Any] = {}
 
     if planned_steps is None:
         agent_obj = await db.get(Agent, agent_id)
@@ -453,12 +641,19 @@ async def create_and_run_orchestration(
                 user_request=user_request,
                 available_tool_names=[s.name for s in relevant_specs],
                 specialist_slugs=specialists,
+                tool_schemas=tool_schemas,
+                initial_context=initial_context,
+                missing_fields_out=missing_fields,
+                diagnostics=diagnostics,
             )
         else:
             detected_intent, planned_steps = create_dynamic_plan_from_tools(
                 user_request=user_request,
                 available_tool_names=[s.name for s in relevant_specs],
                 specialist_slugs=specialists,
+                tool_schemas=tool_schemas,
+                initial_context=initial_context,
+                missing_fields_out=missing_fields,
             )
         intent = intent or detected_intent
 
@@ -466,6 +661,12 @@ async def create_and_run_orchestration(
         planned_steps,
         allowed_tool_names=None if custom_executor is not None else set(bindings.keys()),
     )
+
+    merged_ctx = dict(initial_context or {})
+    merged_ctx.update(diagnostics)
+    if missing_fields:
+        merged_ctx["missing_arguments"] = missing_fields
+        merged_ctx["needs_clarification"] = True
 
     run = AgentExecutionRun(
         tenant_id=tenant_id,
@@ -491,7 +692,7 @@ async def create_and_run_orchestration(
             }
             for s in planned_steps
         ],
-        context_json=dict(initial_context or {}),
+        context_json=merged_ctx,
     )
     db.add(run)
     await db.flush()
@@ -514,6 +715,19 @@ async def create_and_run_orchestration(
         )
     await db.commit()
     await db.refresh(run)
+    if missing_fields and custom_executor is None:
+        all_missing: list[str] = []
+        for fields in missing_fields.values():
+            for f in fields:
+                if f not in all_missing:
+                    all_missing.append(f)
+        run.status = "WAITING_APPROVAL"
+        run.final_response = (
+            f"Before I proceed with this workflow, could you please provide: {', '.join(all_missing)}?"
+        )
+        await db.commit()
+        await db.refresh(run)
+        return run
     return await resume_orchestration_run(
         db,
         run=run,

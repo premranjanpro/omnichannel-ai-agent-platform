@@ -117,6 +117,55 @@ async def _pgvector_semantic_scores(
     return {UUID(str(row[0])): float(row[1]) for row in res.all()}
 
 
+async def _pg_lexical_scores(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    knowledge_base_ids: list[UUID],
+    query: str,
+    limit: int = 50,
+    document_ids: list[UUID] | None = None,
+    allowed_roles: list[str] | None = None,
+) -> dict[UUID, float]:
+    """Run PostgreSQL full-text lexical pre-filtering (tsvector + ts_rank_cd) to avoid full-KB memory scans."""
+    if not query.strip() or not knowledge_base_ids:
+        return {}
+    filters = [
+        "dc.tenant_id = :tenant_id",
+        "dc.knowledge_base_id = ANY(:kb_ids)",
+        "d.status = 'completed'",
+        "d.deleted_at IS NULL",
+        "to_tsvector('simple', dc.content) @@ plainto_tsquery('simple', :query)",
+    ]
+    params: dict[str, object] = {
+        "tenant_id": str(tenant_id),
+        "kb_ids": [str(k) for k in knowledge_base_ids],
+        "query": query,
+        "limit": limit,
+    }
+    if document_ids:
+        filters.append("dc.document_id = ANY(:doc_ids)")
+        params["doc_ids"] = [str(d) for d in document_ids]
+    if allowed_roles:
+        filters.append("kb.audience_role = ANY(:roles)")
+        params["roles"] = list(allowed_roles)
+
+    where_sql = " AND ".join(filters)
+    sql = text(
+        f"""
+        SELECT dc.id, ts_rank_cd(to_tsvector('simple', dc.content), plainto_tsquery('simple', :query)) AS lex_score
+        FROM document_chunks dc
+        JOIN documents d ON d.id = dc.document_id
+        JOIN knowledge_bases kb ON kb.id = dc.knowledge_base_id
+        WHERE {where_sql}
+        ORDER BY lex_score DESC
+        LIMIT :limit
+        """
+    )
+    res = await db.execute(sql, params)
+    return {UUID(str(row[0])): float(row[1]) for row in res.all()}
+
+
 async def hybrid_search(
     db: AsyncSession,
     *,
@@ -128,9 +177,56 @@ async def hybrid_search(
     document_ids: list[UUID] | None = None,
     allowed_roles: list[str] | None = None,
 ) -> list[RetrievedChunk]:
-    """Run tenant-scoped hybrid retrieval (BM25 + vector cosine + RRF) with optional document/role filters."""
+    """Run tenant-scoped hybrid retrieval (BM25/tsvector + vector cosine + RRF) with optional document/role filters."""
     if not knowledge_base_ids:
         return []
+
+    bind = db.get_bind()
+    is_pg = bind is not None and bind.dialect.name == "postgresql"
+    candidate_limit = max(top_k * 8, 40)
+
+    pg_lex_scores: dict[UUID, float] = {}
+    pg_scores_by_key: dict[tuple[str, str, int], dict[UUID, float]] = {}
+    query_vecs: dict[tuple[str, str, int], list[float]] = {}
+
+    if is_pg:
+        kb_stmt = select(KnowledgeBase).where(
+            KnowledgeBase.tenant_id == tenant_id,
+            KnowledgeBase.id.in_(knowledge_base_ids),
+        )
+        if allowed_roles:
+            kb_stmt = kb_stmt.where(KnowledgeBase.audience_role.in_(allowed_roles))
+        kbs = (await db.execute(kb_stmt)).scalars().all()
+        if not kbs:
+            return []
+
+        for kb in kbs:
+            key = (kb.embedding_provider, kb.embedding_model, kb.embedding_dimensions)
+            if key not in query_vecs:
+                embedder = get_embedding_provider(kb.embedding_provider)
+                vecs = await embedder.embed_texts(
+                    [query], model=kb.embedding_model, dimensions=kb.embedding_dimensions
+                )
+                query_vecs[key] = vecs[0]
+
+        pg_lex_scores = await _pg_lexical_scores(
+            db,
+            tenant_id=tenant_id,
+            knowledge_base_ids=knowledge_base_ids,
+            query=query,
+            limit=candidate_limit,
+            document_ids=document_ids,
+            allowed_roles=allowed_roles,
+        )
+        for key, q_vec in query_vecs.items():
+            if key[2] == 1536:
+                pg_scores_by_key[key] = await _pgvector_semantic_scores(
+                    db,
+                    tenant_id=tenant_id,
+                    knowledge_base_ids=knowledge_base_ids,
+                    query_vec=q_vec,
+                    limit=candidate_limit,
+                )
 
     stmt = (
         select(DocumentChunk, Document.filename, KnowledgeBase)
@@ -147,16 +243,25 @@ async def hybrid_search(
         stmt = stmt.where(DocumentChunk.document_id.in_(document_ids))
     if allowed_roles:
         stmt = stmt.where(KnowledgeBase.audience_role.in_(allowed_roles))
+
+    if is_pg and (pg_lex_scores or any(pg_scores_by_key.values())):
+        candidate_ids = set(pg_lex_scores.keys())
+        for sc_map in pg_scores_by_key.values():
+            candidate_ids.update(sc_map.keys())
+        stmt = stmt.where(DocumentChunk.id.in_(candidate_ids))
+
     rows = (await db.execute(stmt)).all()
     if not rows:
         return []
 
     query_tokens = _tokenize(query)
-    docs_tokens = [_tokenize(chunk.content) for chunk, _, _ in rows]
-    lex_scores = _bm25_scores(query_tokens, docs_tokens)
+    if is_pg and pg_lex_scores:
+        lex_scores = [pg_lex_scores.get(chunk.id, 0.0) for chunk, _, _ in rows]
+    else:
+        docs_tokens = [_tokenize(chunk.content) for chunk, _, _ in rows]
+        lex_scores = _bm25_scores(query_tokens, docs_tokens)
 
-    # Embed query once per distinct (provider, model, dimensions)
-    query_vecs: dict[tuple[str, str, int], list[float]] = {}
+    # Embed query once per distinct (provider, model, dimensions) if not already embedded
     for _, _, kb in rows:
         key = (kb.embedding_provider, kb.embedding_model, kb.embedding_dimensions)
         if key not in query_vecs:
@@ -165,20 +270,6 @@ async def hybrid_search(
                 [query], model=kb.embedding_model, dimensions=kb.embedding_dimensions
             )
             query_vecs[key] = vecs[0]
-
-    # Use native pgvector HNSW <=> query on PostgreSQL when available, else Python cosine
-    bind = db.get_bind()
-    pg_scores_by_key: dict[tuple[str, str, int], dict[UUID, float]] = {}
-    if bind is not None and bind.dialect.name == "postgresql":
-        for key, q_vec in query_vecs.items():
-            if key[2] == 1536:
-                pg_scores_by_key[key] = await _pgvector_semantic_scores(
-                    db,
-                    tenant_id=tenant_id,
-                    knowledge_base_ids=knowledge_base_ids,
-                    query_vec=q_vec,
-                    limit=max(top_k * 8, 40),
-                )
 
     sem_scores: list[float] = []
     for chunk, _, kb in rows:
@@ -198,12 +289,28 @@ async def hybrid_search(
     sem_rank = {idx: r + 1 for r, idx in enumerate(sem_order)}
 
     rrf_k = 60.0
+    max_rrf = 2.0 / (rrf_k + 1.0)
+    q_terms = set(query_tokens)
     candidates: list[RetrievedChunk] = []
     for i, (chunk, filename, _) in enumerate(rows):
-        if lex_scores[i] <= 0.0 and sem_scores[i] <= 0.05:
+        has_lex = lex_scores[i] > 0.0
+        has_sem = sem_scores[i] > 0.05
+        if not has_lex and not has_sem:
             continue
-        rrf = (1.0 / (rrf_k + lex_rank[i])) + (1.0 / (rrf_k + sem_rank[i]))
-        if rrf >= min_score:
+        rrf = (
+            (1.0 / (rrf_k + lex_rank[i]) if has_lex else 0.0)
+            + (1.0 / (rrf_k + sem_rank[i]) if has_sem else 0.0)
+        )
+        rrf_norm = min(1.0, rrf / max_rrf)
+        c_terms = set(_tokenize(chunk.content))
+        coverage = (len(q_terms & c_terms) / max(1, len(q_terms))) if q_terms else 0.0
+        sem_signal = max(0.0, min(1.0, sem_scores[i]))
+        lex_signal = 1.0 - math.exp(-max(0.0, lex_scores[i]))
+        calibrated_score = round(
+            min(1.0, (0.50 * rrf_norm) + (0.30 * coverage) + (0.20 * max(sem_signal, lex_signal))),
+            6,
+        )
+        if calibrated_score >= min_score:
             candidates.append(
                 RetrievedChunk(
                     chunk_id=chunk.id,
@@ -215,16 +322,9 @@ async def hybrid_search(
                     content=chunk.content,
                     lexical_score=round(lex_scores[i], 4),
                     semantic_score=round(sem_scores[i], 4),
-                    hybrid_score=round(rrf, 6),
+                    hybrid_score=calibrated_score,
                 )
             )
-
-    # Rerank by exact query term coverage + RRF score
-    q_terms = set(query_tokens)
-    for c in candidates:
-        c_terms = set(_tokenize(c.content))
-        coverage = (len(q_terms & c_terms) / max(1, len(q_terms))) if q_terms else 0.0
-        c.hybrid_score = round(c.hybrid_score + (0.02 * coverage), 6)
 
     candidates.sort(key=lambda c: c.hybrid_score, reverse=True)
     return candidates[:top_k]
