@@ -617,12 +617,35 @@ _HTTP_CIRCUIT_FAILS: dict[str, int] = {}
 
 
 def is_http_circuit_open(connection_id: str, *, threshold: int = 5) -> bool:
-    """Return True if an external API connection has exceeded consecutive failure threshold."""
+    """Return True if an external API connection has exceeded consecutive failure threshold (Redis-backed when available)."""
+    from app.core.redis_client import get_sync_redis
+
+    sr = get_sync_redis()
+    if sr is not None:
+        try:
+            val = sr.get(f"api:cb:{connection_id}")
+            return int(val or 0) >= threshold
+        except Exception:
+            pass
     return _HTTP_CIRCUIT_FAILS.get(connection_id, 0) >= threshold
 
 
 def record_http_circuit_outcome(connection_id: str, *, success: bool) -> int:
-    """Reset failure counter on success or increment on failure."""
+    """Reset failure counter on success or increment on failure (Redis-backed with in-process fallback)."""
+    from app.core.redis_client import get_sync_redis
+
+    sr = get_sync_redis()
+    if sr is not None:
+        try:
+            key = f"api:cb:{connection_id}"
+            if success:
+                sr.delete(key)
+                return 0
+            count = int(sr.incr(key))
+            sr.expire(key, 300)
+            return count
+        except Exception:
+            pass
     if success:
         _HTTP_CIRCUIT_FAILS.pop(connection_id, None)
         return 0

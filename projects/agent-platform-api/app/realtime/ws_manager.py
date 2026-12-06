@@ -1,4 +1,5 @@
 import json
+import logging
 from collections import defaultdict, deque
 from datetime import UTC, datetime
 from typing import Any
@@ -9,6 +10,7 @@ from fastapi import WebSocket
 from app.core.redis_client import get_async_redis
 
 REALTIME_CHANNEL = "agentos:realtime"
+logger = logging.getLogger(__name__)
 
 
 class RealtimeHub:
@@ -142,8 +144,8 @@ class RealtimeHub:
                     REALTIME_CHANNEL,
                     json.dumps({"target": "tenant", "tenant_id": str(tenant_id), "event": enriched}),
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("ws_manager Redis publish failed: %s", exc)
             try:
                 await ar.xadd(
                     f"agentos:rt:stream:{tenant_id}",
@@ -152,15 +154,15 @@ class RealtimeHub:
                     approximate=True,
                 )
                 await ar.expire(f"agentos:rt:stream:{tenant_id}", 86400)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("ws_manager Redis stream xadd failed: %s", exc)
             try:
                 hist_key = f"agentos:rt:hist:{tenant_id}"
                 await ar.rpush(hist_key, json.dumps(enriched))
                 await ar.ltrim(hist_key, -200, -1)
                 await ar.expire(hist_key, 86400)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("ws_manager Redis history rpush failed: %s", exc)
         return enriched
 
     async def broadcast_to_public(
@@ -181,8 +183,8 @@ class RealtimeHub:
                         }
                     ),
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("ws_manager Redis public publish failed: %s", exc)
 
 
 realtime_hub = RealtimeHub()

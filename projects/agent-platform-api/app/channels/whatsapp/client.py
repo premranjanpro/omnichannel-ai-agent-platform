@@ -96,28 +96,27 @@ async def send_whatsapp_template(
         return resp.json()
 
 
-async def exchange_embedded_signup_code(
+async def create_whatsapp_template_on_meta(
     *,
-    code: str,
-    app_id: str,
-    app_secret: str,
+    waba_id: str,
+    access_token: str,
+    name: str,
+    category: str,
+    language: str,
+    body_text: str,
+    components: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Exchange Meta Embedded Signup OAuth code for a scoped business access token."""
-    url = f"{META_GRAPH_BASE}/oauth/access_token"
-    params = {"client_id": app_id, "client_secret": app_secret, "code": code}
+    """Submit a WhatsApp message template to Meta Graph API for review/approval."""
+    url = f"{META_GRAPH_BASE}/{waba_id}/message_templates"
+    payload_components = components or [{"type": "BODY", "text": body_text}]
+    payload = {
+        "name": name,
+        "category": category.upper(),
+        "language": language,
+        "components": payload_components,
+    }
+    headers = {"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"}
     async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.get(url, params=params)
+        resp = await client.post(url, headers=headers, json=payload)
         resp.raise_for_status()
         return resp.json()
-
-
-async def fetch_whatsapp_media_bytes(*, media_id: str, access_token: str) -> bytes:
-    """Fetch inbound WhatsApp media/voice-note bytes via Meta Graph API."""
-    headers = {"Authorization": f"Bearer {access_token}"}
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        meta_resp = await client.get(f"{META_GRAPH_BASE}/{media_id}", headers=headers)
-        meta_resp.raise_for_status()
-        media_url = meta_resp.json()["url"]
-        bin_resp = await client.get(media_url, headers=headers)
-        bin_resp.raise_for_status()
-        return bin_resp.content

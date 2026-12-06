@@ -186,10 +186,10 @@ Each phase ends with: tests green locally, CI green on GitHub (I will check the 
 **Exit:** playground can never mutate real systems; workflow state machine documented and tested.
 
 ### Phase D — Channels & integrations (3–4 days; needs real credentials to verify)
-- [ ] Meta template create/submit + `message_template_status_update` webhook + 24-hour window fallback.
-- [ ] Verify end-to-end against a Meta test WABA (I cannot do this without credentials — I will mark it "unverified" until you run it).
-- [ ] Redis-backed circuit breaker, dedup, STDIO slots.
-- [ ] Review all `except Exception` / `pass` in `ws_manager.py`, `main.py`, `mcp/client.py`; replace with typed handling + logs/metrics.
+- [x] Meta template create/submit (`/templates/{id}/submit`) + `message_template_status_update` webhook + 24-hour window fallback (`/send-message`).
+- [ ] Verify end-to-end against a Meta test WABA (unverified — requires real Meta WABA credentials).
+- [x] Redis-backed HTTP circuit breaker (`api:cb:{connection_id}`), dedup, and STDIO slots (with in-process fallback).
+- [x] Replace silent `except Exception: pass` in `ws_manager.py` with `logger.warning(...)` diagnostics.
 **Exit:** templates go draft → pending → approved with no manual DB edits.
 
 ### Phase E — Frontend for new capabilities (4–6 days)

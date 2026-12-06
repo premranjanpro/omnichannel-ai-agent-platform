@@ -12,8 +12,10 @@ import httpx
 from app.auth.deps import AuthContext, require_tenant
 from app.channels.whatsapp.client import (
     META_GRAPH_BASE,
+    create_whatsapp_template_on_meta,
     exchange_embedded_signup_code,
     fetch_whatsapp_media_bytes,
+    is_within_24h_window,
     send_whatsapp_template,
     send_whatsapp_text,
 )
@@ -364,10 +366,10 @@ async def sync_tenant_whatsapp_template(
 
     provider_status = body.provider_status if (body and body.provider_status) else None
     if not provider_status:
-        vault = await db.get(SecretVaultEntry, channel.vault_secret_id)
+        vault = await db.get(SecretVaultEntry, channel.vault_entry_id)
         if vault is None:
             raise HTTPException(status_code=500, detail="Channel vault entry missing")
-        creds = decrypt_secret_dict(vault.encrypted_payload)
+        creds = decrypt_secret_dict(vault.encrypted_blob)
         access_token = creds.get("access_token", "")
         url = f"{META_GRAPH_BASE}/{channel.waba_id}/message_templates"
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -395,6 +397,128 @@ async def sync_tenant_whatsapp_template(
         "id": str(tpl.id),
         "name": tpl.name,
         "status": tpl.status,
+    }
+
+
+@router.post("/api/v1/channels/whatsapp/templates/{template_id}/submit")
+async def submit_whatsapp_template_to_meta(
+    template_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Submit a local pending WhatsApp template to Meta Graph API for approval."""
+    assert auth.tenant is not None
+    res = await db.execute(
+        select(WhatsAppTemplate, WhatsAppChannel)
+        .join(WhatsAppChannel, WhatsAppChannel.id == WhatsAppTemplate.channel_id)
+        .where(
+            WhatsAppTemplate.id == template_id,
+            WhatsAppTemplate.tenant_id == auth.tenant.id,
+        )
+    )
+    row = res.first()
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
+    tpl, channel = row
+    vault = await db.get(SecretVaultEntry, channel.vault_entry_id)
+    if vault is None:
+        raise HTTPException(status_code=500, detail="Channel vault entry missing")
+    creds = decrypt_secret_dict(vault.encrypted_blob)
+    meta_res = await create_whatsapp_template_on_meta(
+        waba_id=channel.waba_id,
+        access_token=creds.get("access_token", ""),
+        name=tpl.name,
+        category=tpl.category,
+        language=tpl.language,
+        body_text=tpl.body_text,
+        components=tpl.components_json or None,
+    )
+    meta_status = str(meta_res.get("status") or "pending").lower()
+    await sync_whatsapp_template_status(db, template=tpl, provider_status=meta_status)
+    return {
+        "id": str(tpl.id),
+        "name": tpl.name,
+        "meta_template_id": str(meta_res.get("id") or ""),
+        "status": tpl.status,
+    }
+
+
+class SendWhatsAppMessageRequest(BaseModel):
+    channel_id: UUID
+    to_wa_id: str = Field(min_length=6, max_length=64)
+    text: str = Field(min_length=1, max_length=4096)
+    fallback_template_id: UUID | None = None
+
+
+@router.post("/api/v1/channels/whatsapp/send-message")
+async def send_whatsapp_outbound_message(
+    body: SendWhatsAppMessageRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Send an outbound WhatsApp message, enforcing Meta's 24h window with approved template fallback."""
+    assert auth.tenant is not None
+    ch = (
+        await db.execute(
+            select(WhatsAppChannel).where(
+                WhatsAppChannel.id == body.channel_id,
+                WhatsAppChannel.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if ch is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="WhatsApp channel not found")
+    vault = await db.get(SecretVaultEntry, ch.vault_entry_id)
+    if vault is None:
+        raise HTTPException(status_code=500, detail="Channel vault entry missing")
+    creds = decrypt_secret_dict(vault.encrypted_blob)
+
+    session = (
+        await db.execute(
+            select(WhatsAppSession).where(
+                WhatsAppSession.tenant_id == auth.tenant.id,
+                WhatsAppSession.channel_id == ch.id,
+                WhatsAppSession.customer_wa_id == body.to_wa_id,
+            )
+        )
+    ).scalar_one_or_none()
+
+    if session is not None and is_within_24h_window(session.last_inbound_at):
+        meta_res = await send_whatsapp_text(
+            phone_number_id=ch.phone_number_id,
+            access_token=creds.get("access_token", ""),
+            to_wa_id=body.to_wa_id,
+            text=body.text,
+        )
+        return {"mode": "free_form", "status": "sent", "meta_response": meta_res}
+
+    # Outside 24h customer service window -> must fall back to an approved template
+    tpl_q = select(WhatsAppTemplate).where(
+        WhatsAppTemplate.tenant_id == auth.tenant.id,
+        WhatsAppTemplate.channel_id == ch.id,
+        WhatsAppTemplate.status == "approved",
+    )
+    if body.fallback_template_id is not None:
+        tpl_q = tpl_q.where(WhatsAppTemplate.id == body.fallback_template_id)
+    tpl = (await db.execute(tpl_q.limit(1))).scalar_one_or_none()
+    if tpl is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="24-hour customer service window expired and no approved fallback template is available.",
+        )
+    meta_res = await send_whatsapp_template(
+        phone_number_id=ch.phone_number_id,
+        access_token=creds.get("access_token", ""),
+        to_wa_id=body.to_wa_id,
+        template_name=tpl.name,
+        language_code=tpl.language,
+        components=tpl.components_json or None,
+    )
+    return {
+        "mode": "template_fallback",
+        "template_name": tpl.name,
+        "status": "sent",
+        "meta_response": meta_res,
     }
 
 
@@ -573,7 +697,24 @@ async def receive_whatsapp_webhook(
     deduplicated = 0
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
+            field_name = change.get("field") or ""
             value = change.get("value") or {}
+            if field_name == "message_template_status_update":
+                tpl_name = str(value.get("message_template_name") or "").strip()
+                tpl_event = str(value.get("event") or "").strip().lower()
+                if tpl_name and tpl_event:
+                    tpl_row = (
+                        await db.execute(
+                            select(WhatsAppTemplate).where(
+                                WhatsAppTemplate.tenant_id == tenant.id,
+                                WhatsAppTemplate.name == tpl_name,
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if tpl_row is not None:
+                        await sync_whatsapp_template_status(db, template=tpl_row, provider_status=tpl_event)
+                        processed += 1
+                continue
             metadata = value.get("metadata") or {}
             phone_number_id = metadata.get("phone_number_id")
             if not phone_number_id:
