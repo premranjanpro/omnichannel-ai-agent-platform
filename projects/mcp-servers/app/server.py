@@ -9,7 +9,10 @@ import os
 from typing import Any
 from uuid import UUID
 
-from mcp.server.mcpserver import MCPServer
+try:
+    from mcp.server.fastmcp import FastMCP as _MCPServerClass
+except ImportError:  # mcp 2.x renamed FastMCP -> MCPServer
+    from mcp.server.mcpserver import MCPServer as _MCPServerClass
 from sqlalchemy import select
 
 try:
@@ -30,7 +33,7 @@ from app.database.models import (  # noqa: E402
 from app.files.router import _render_minimal_pdf, _sign_download_token  # noqa: E402
 from app.rag.pipeline import RagPipelineConfig, run_rag_pipeline, sanitize_retrieved_content  # noqa: E402
 
-mcp_server = MCPServer("AgentOSMultiTenantMCP")
+mcp_server = _MCPServerClass("AgentOSMultiTenantMCP")
 
 
 @mcp_server.tool()

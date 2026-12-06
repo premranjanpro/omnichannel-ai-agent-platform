@@ -134,6 +134,17 @@ async def collect_agent_tools(
             pol = policies.get(t_name) or {}
             if pol.get("enabled") is False or pol.get("permission") == "restricted":
                 continue
+            allowed_agents = pol.get("allowed_agents")
+            if isinstance(allowed_agents, list) and allowed_agents and str(agent_id) not in {str(x) for x in allowed_agents}:
+                continue
+            allowed_roles = pol.get("allowed_roles")
+            if (
+                isinstance(allowed_roles, list)
+                and allowed_roles
+                and audience_role != "all"
+                and audience_role not in {str(x) for x in allowed_roles}
+            ):
+                continue
             fq_name = mcp_fq_tool_name(mcp_conn.id, t_name)
             bindings[fq_name] = RegisteredToolBinding(
                 spec=ToolSpec(
@@ -326,19 +337,40 @@ async def authorize_and_execute_capability(
         }
 
     if binding.kind == "workflow_action" and binding.flow_id:
+        from app.database.models import Flow, FlowRun
+        from app.workflows.flow_engine import execute_flow_graph, resume_flow_run
+
+        flow = await db.get(Flow, binding.flow_id)
+        if flow is None or flow.tenant_id != tenant_id or not flow.is_active:
+            return {"error": f"Workflow '{binding.raw_tool_name}' not found or inactive for tenant"}
+
+        resume_id = clean_args.get("resume_flow_run_id")
+        if resume_id:
+            existing_run = await db.get(FlowRun, UUID(str(resume_id)))
+            if existing_run is None or existing_run.tenant_id != tenant_id or existing_run.flow_id != flow.id:
+                return {"error": "FlowRun not found for resume"}
+            flow_run = await resume_flow_run(db, flow=flow, run=existing_run, override_state=clean_args)
+        else:
+            flow_run = await execute_flow_graph(db, flow=flow, initial_state=dict(clean_args))
+
         await record_audit_event(
             db,
             tenant_id=tenant_id,
             actor_user_id=None,
-            action="capability.workflow_triggered",
-            target_type="flow",
-            target_id=str(binding.flow_id),
+            action="capability.workflow_executed",
+            target_type="flow_run",
+            target_id=str(flow_run.id),
+            details={"flow_id": str(flow.id), "status": flow_run.status},
         )
         return {
-            "status": "workflow_triggered",
-            "flow_id": str(binding.flow_id),
+            "status": flow_run.status,
+            "flow_id": str(flow.id),
+            "flow_run_id": str(flow_run.id),
             "flow_name": binding.raw_tool_name,
-            "input": clean_args,
+            "current_node_id": flow_run.current_node_id,
+            "state": flow_run.state_json,
+            "steps_executed": len(flow_run.steps_trace_json or []),
+            "waiting_approval": flow_run.status == "waiting_approval",
         }
 
     if binding.kind == "plugin" and binding.plugin_id and binding.vault_entry_id:
@@ -405,6 +437,22 @@ async def authorize_and_execute_capability(
         )
 
     if binding.kind == "mcp" and binding.mcp_conn:
+        from app.database.models import AgentScheduleConfig
+
+        if binding.mcp_conn.tenant_id is not None and binding.mcp_conn.tenant_id != tenant_id:
+            return {"is_error": True, "error": "Cross-tenant MCP invocation denied."}
+        allowed_raw = (
+            await db.execute(
+                select(AgentScheduleConfig.allowed_tool_names_json).where(
+                    AgentScheduleConfig.agent_id == agent_id,
+                    AgentScheduleConfig.tenant_id == tenant_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if allowed_raw:
+            allowed_set = {str(x) for x in allowed_raw if x}
+            if allowed_set and binding.spec.name not in allowed_set and binding.raw_tool_name not in allowed_set:
+                return {"is_error": True, "error": f"Agent is not authorized to call MCP tool '{binding.raw_tool_name}'."}
         res = await invoke_mcp_with_governance(
             db,
             conn=binding.mcp_conn,
@@ -412,6 +460,17 @@ async def authorize_and_execute_capability(
             target_name=binding.raw_tool_name,
             arguments=clean_args,
             confirmed=effective_confirmed,
+            caller_role=caller_role,
+            caller_tenant_id=tenant_id,
+        )
+        await record_audit_event(
+            db,
+            tenant_id=tenant_id,
+            actor_user_id=None,
+            action="capability.mcp_executed",
+            target_type="mcp_connection",
+            target_id=f"{binding.mcp_conn.id}:{binding.raw_tool_name}",
+            details={"caller_role": caller_role, "is_error": bool(res.get("is_error"))},
         )
         return {"mcp_server": binding.mcp_conn.name, "tool_name": binding.raw_tool_name, "result": res}
 
