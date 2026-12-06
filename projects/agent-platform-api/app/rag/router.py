@@ -2,12 +2,12 @@ from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import AuthContext, require_permission, require_tenant
+from app.auth.deps import AuthContext, require_permission, require_superadmin, require_tenant
 from app.core.config import get_settings
 from app.core.storage import storage_backend
 from app.database.models import (
@@ -135,6 +135,141 @@ async def create_knowledge_base(
         audience_role=kb.audience_role,
         created_at=kb.created_at,
     )
+
+
+@router.get("/knowledge-bases/global-templates")
+async def list_global_kb_templates(
+    industry: str | None = Query(default=None),
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, object]]:
+    """List Public Global RAG Knowledge Base templates for the tenant's industry."""
+    from app.core.global_agent_templates import render_template_text
+
+    assert auth.tenant is not None
+    target_ind = (industry or auth.tenant.industry or "general").strip().lower()
+    stmt = select(KnowledgeBase).where(KnowledgeBase.tenant_id.is_(None), KnowledgeBase.template_public.is_(True))
+    if target_ind != "general":
+        stmt = stmt.where(KnowledgeBase.industry == target_ind)
+    rows = (await db.execute(stmt.order_by(KnowledgeBase.name))).scalars().all()
+    b_name = auth.tenant.name
+    return [
+        {
+            "id": str(kb.id),
+            "name": render_template_text(kb.name, business_name=b_name, industry=kb.industry),
+            "description": render_template_text(kb.description, business_name=b_name, industry=kb.industry),
+            "industry": kb.industry,
+            "audience_role": kb.audience_role,
+        }
+        for kb in rows
+    ]
+
+
+@router.post("/knowledge-bases/global-templates/{kb_id}/clone", response_model=KBOut, status_code=status.HTTP_201_CREATED)
+async def clone_global_kb_template(
+    kb_id: UUID,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> KBOut:
+    """Copy a Superadmin Global Knowledge Base (with documents & chunks) into the tenant's account."""
+    from app.core.global_agent_templates import render_template_text
+
+    assert auth.tenant is not None
+    tpl = (
+        await db.execute(
+            select(KnowledgeBase).where(
+                KnowledgeBase.id == kb_id,
+                KnowledgeBase.tenant_id.is_(None),
+                KnowledgeBase.template_public.is_(True),
+            )
+        )
+    ).scalar_one_or_none()
+    if tpl is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Global KB template not found")
+
+    b_name = auth.tenant.name
+    cloned_kb = KnowledgeBase(
+        tenant_id=auth.tenant.id,
+        name=render_template_text(tpl.name, business_name=b_name, industry=tpl.industry),
+        description=render_template_text(tpl.description, business_name=b_name, industry=tpl.industry),
+        embedding_provider=tpl.embedding_provider,
+        embedding_model=tpl.embedding_model,
+        embedding_dimensions=tpl.embedding_dimensions,
+        audience_role=tpl.audience_role,
+        industry=tpl.industry,
+        template_public=False,
+    )
+    db.add(cloned_kb)
+    await db.flush()
+
+    docs = (
+        await db.execute(select(Document).where(Document.knowledge_base_id == tpl.id, Document.deleted_at.is_(None)))
+    ).scalars().all()
+    embedder = get_embedding_provider(cloned_kb.embedding_provider)
+    for d in docs:
+        new_doc = Document(
+            tenant_id=auth.tenant.id,
+            knowledge_base_id=cloned_kb.id,
+            filename=d.filename,
+            content_type=d.content_type,
+            storage_path=f"cloned-template://{d.filename}",
+            status="completed",
+        )
+        db.add(new_doc)
+        await db.flush()
+        chunks = (
+            await db.execute(select(DocumentChunk).where(DocumentChunk.document_id == d.id))
+        ).scalars().all()
+        for ch in chunks:
+            rendered_content = render_template_text(ch.content, business_name=b_name, industry=tpl.industry)
+            vecs = await embedder.embed_texts(
+                [rendered_content], model=cloned_kb.embedding_model, dimensions=cloned_kb.embedding_dimensions
+            )
+            db.add(
+                DocumentChunk(
+                    tenant_id=auth.tenant.id,
+                    knowledge_base_id=cloned_kb.id,
+                    document_id=new_doc.id,
+                    chunk_index=ch.chunk_index,
+                    page_number=ch.page_number,
+                    content=rendered_content,
+                    token_count=len(rendered_content.split()),
+                    embedding_vector=vecs[0],
+                    metadata_json={"filename": d.filename, "page": ch.page_number},
+                )
+            )
+
+    await db.commit()
+    await db.refresh(cloned_kb)
+    return KBOut(
+        id=cloned_kb.id,
+        tenant_id=cloned_kb.tenant_id,
+        name=cloned_kb.name,
+        description=cloned_kb.description,
+        embedding_provider=cloned_kb.embedding_provider,
+        embedding_model=cloned_kb.embedding_model,
+        embedding_dimensions=cloned_kb.embedding_dimensions,
+        audience_role=cloned_kb.audience_role,
+        created_at=cloned_kb.created_at,
+    )
+
+
+@router.patch("/knowledge-bases/admin/global-templates/{kb_id}")
+async def update_admin_global_kb_template(
+    kb_id: UUID,
+    template_public: bool | None = None,
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    tpl = (
+        await db.execute(select(KnowledgeBase).where(KnowledgeBase.id == kb_id, KnowledgeBase.tenant_id.is_(None)))
+    ).scalar_one_or_none()
+    if tpl is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Global KB template not found")
+    if template_public is not None:
+        tpl.template_public = template_public
+    await db.commit()
+    return {"id": str(tpl.id), "template_public": tpl.template_public}
 
 
 @router.get("/knowledge-bases", response_model=list[KBOut])

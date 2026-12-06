@@ -1,4 +1,4 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
 import { API_BASE, apiRequest } from './api';
 import Modal from './Modal';
 
@@ -49,6 +49,14 @@ export default function RagPanel({
 }) {
   const [roleFilter, setRoleFilter] = useState('ALL');
   const [searchFilter, setSearchFilter] = useState('');
+  const [globalKbTemplates, setGlobalKbTemplates] = useState<{ id: string; name: string; description: string; industry: string }[]>([]);
+  const [cloningKbId, setCloningKbId] = useState<string | null>(null);
+
+  useEffect(() => {
+    void apiRequest<{ id: string; name: string; description: string; industry: string }[]>('/api/v1/knowledge-bases/global-templates', {}, token)
+      .then((rows) => setGlobalKbTemplates(rows))
+      .catch(() => setGlobalKbTemplates([]));
+  }, [token]);
 
   // Add / Edit Group Modal
   const [groupModalOpen, setGroupModalOpen] = useState(false);
@@ -322,6 +330,42 @@ export default function RagPanel({
           </button>
         </div>
       </div>
+
+      {globalKbTemplates.length > 0 && (
+        <div className="card" style={{ padding: 12, background: '#f8fafc', display: 'grid', gap: 8 }}>
+          <div style={{ fontSize: 13, fontWeight: 700 }}>Ready-Made Knowledge Base Templates (For Your Industry)</div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {globalKbTemplates.map((tpl) => (
+              <div key={tpl.id} style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '8px 12px', display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>{tpl.name}</div>
+                  <div style={{ fontSize: 11, color: '#64748b' }}>{tpl.description}</div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ fontSize: 11.5, padding: '4px 10px', whiteSpace: 'nowrap' }}
+                  disabled={cloningKbId === tpl.id}
+                  onClick={async () => {
+                    setCloningKbId(tpl.id);
+                    try {
+                      await apiRequest(`/api/v1/knowledge-bases/global-templates/${tpl.id}/clone`, { method: 'POST' }, token);
+                      onNotice(`Added "${tpl.name}" to your Knowledge Bases!`);
+                      await onRefresh();
+                    } catch (err) {
+                      onNotice(err instanceof Error ? err.message : 'Failed to clone knowledge base');
+                    } finally {
+                      setCloningKbId(null);
+                    }
+                  }}
+                >
+                  {cloningKbId === tpl.id ? 'Copying...' : '+ Copy & Add'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* KPI Strip */}
       <div className="kpi-grid">

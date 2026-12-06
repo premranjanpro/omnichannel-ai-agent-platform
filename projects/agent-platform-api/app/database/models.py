@@ -210,6 +210,8 @@ class KnowledgeBase(Base):
     )
     embedding_dimensions: Mapped[int] = mapped_column(Integer, default=128, nullable=False)
     audience_role: Mapped[str] = mapped_column(String(64), default="all", nullable=False, index=True)
+    industry: Mapped[str] = mapped_column(String(64), default="general", nullable=False)
+    template_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -412,6 +414,8 @@ class Flow(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     audience_role: Mapped[str] = mapped_column(String(64), default="all", nullable=False, index=True)
+    industry: Mapped[str] = mapped_column(String(64), default="general", nullable=False)
+    template_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False

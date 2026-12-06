@@ -1051,6 +1051,16 @@ export default function App() {
     setConversations(updated);
   }
 
+  if (token && !me) {
+    return (
+      <div className="auth-shell" style={{ display: 'grid', placeItems: 'center', minHeight: '100vh' }}>
+        <div style={{ textAlign: 'center', color: '#475569', fontSize: 14, fontWeight: 600 }}>
+          Loading workspace...
+        </div>
+      </div>
+    );
+  }
+
   if (!token || !me) {
     return (
       <div className="auth-shell">

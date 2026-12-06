@@ -2,12 +2,12 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.deps import AuthContext, require_permission, require_tenant
+from app.auth.deps import AuthContext, require_permission, require_superadmin, require_tenant
 from app.database.models import Agent, ApprovalRequest, AuditLog, EmailDraft, Flow, FlowRun
 from app.database.session import get_db
 from app.email.service import create_email_draft_with_approval, execute_approved_email
@@ -108,6 +108,114 @@ async def create_flow(
         version=flow.version,
         created_at=flow.created_at,
     )
+
+
+@router.get("/flows/global-templates")
+async def list_global_flow_templates(
+    industry: str | None = Query(default=None),
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """List Public+Active Global Flow Templates for the tenant's industry with {{business_name}} replaced."""
+    from app.core.global_agent_templates import render_template_text
+
+    assert auth.tenant is not None
+    target_ind = (industry or auth.tenant.industry or "general").strip().lower()
+    stmt = select(Flow).where(Flow.tenant_id.is_(None), Flow.template_public.is_(True), Flow.is_active.is_(True))
+    if target_ind != "general":
+        stmt = stmt.where(Flow.industry == target_ind)
+    rows = (await db.execute(stmt.order_by(Flow.name))).scalars().all()
+    b_name = auth.tenant.name
+    return [
+        {
+            "id": str(f.id),
+            "name": render_template_text(f.name, business_name=b_name, industry=f.industry),
+            "description": render_template_text(f.description, business_name=b_name, industry=f.industry),
+            "industry": f.industry,
+            "nodes_json": f.nodes_json,
+            "edges_json": f.edges_json,
+        }
+        for f in rows
+    ]
+
+
+@router.post("/flows/global-templates/{flow_id}/clone", response_model=FlowOut, status_code=status.HTTP_201_CREATED)
+async def clone_global_flow_template(
+    flow_id: UUID,
+    agent_id: UUID | None = Query(default=None),
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> FlowOut:
+    """Copy a Superadmin Global Flow Template into the tenant's account."""
+    from app.core.global_agent_templates import render_template_text
+
+    assert auth.tenant is not None
+    tpl = (
+        await db.execute(
+            select(Flow).where(Flow.id == flow_id, Flow.tenant_id.is_(None), Flow.template_public.is_(True))
+        )
+    ).scalar_one_or_none()
+    if tpl is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Global flow template not found")
+
+    target_agent = None
+    if agent_id is not None:
+        target_agent = (
+            await db.execute(select(Agent).where(Agent.id == agent_id, Agent.tenant_id == auth.tenant.id))
+        ).scalar_one_or_none()
+    if target_agent is None:
+        target_agent = (
+            await db.execute(select(Agent).where(Agent.tenant_id == auth.tenant.id).limit(1))
+        ).scalar_one_or_none()
+    if target_agent is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Create or clone an agent first before adding a flow")
+
+    b_name = auth.tenant.name
+    cloned = Flow(
+        tenant_id=auth.tenant.id,
+        agent_id=target_agent.id,
+        name=render_template_text(tpl.name, business_name=b_name, industry=tpl.industry),
+        description=render_template_text(tpl.description, business_name=b_name, industry=tpl.industry),
+        nodes_json=tpl.nodes_json,
+        edges_json=tpl.edges_json,
+        is_active=True,
+        audience_role=tpl.audience_role,
+        industry=tpl.industry,
+        template_public=False,
+    )
+    db.add(cloned)
+    await db.commit()
+    await db.refresh(cloned)
+    return FlowOut(
+        id=cloned.id,
+        agent_id=cloned.agent_id,
+        name=cloned.name,
+        description=cloned.description,
+        audience_role=cloned.audience_role,
+        nodes=cloned.nodes_json,
+        edges=cloned.edges_json,
+        version=cloned.version,
+        created_at=cloned.created_at,
+    )
+
+
+@router.patch("/flows/admin/global-templates/{flow_id}")
+async def update_admin_global_flow_template(
+    flow_id: UUID,
+    template_public: bool | None = None,
+    is_active: bool | None = None,
+    _auth: AuthContext = Depends(require_superadmin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    tpl = (await db.execute(select(Flow).where(Flow.id == flow_id, Flow.tenant_id.is_(None)))).scalar_one_or_none()
+    if tpl is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Global flow template not found")
+    if template_public is not None:
+        tpl.template_public = template_public
+    if is_active is not None:
+        tpl.is_active = is_active
+    await db.commit()
+    return {"id": str(tpl.id), "template_public": tpl.template_public, "is_active": tpl.is_active}
 
 
 @router.get("/flows", response_model=list[FlowOut])

@@ -52,6 +52,13 @@ interface FlowBuilderProps {
   agentId: string;
 }
 
+interface GlobalFlowTemplateItem {
+  id: string;
+  name: string;
+  description: string;
+  industry: string;
+}
+
 const NODE_META: Record<
   FlowNodeType,
   { label: string; short: string; color: string; bg: string; border: string; badge: string }
@@ -319,6 +326,14 @@ function autoArrangeNodes(nodes: Node[], edges: Edge[]): Node[] {
 
 export default function FlowBuilder({ token, agentId }: FlowBuilderProps) {
   const [flows, setFlows] = useState<FlowRecord[]>([]);
+  const [globalFlowTemplates, setGlobalFlowTemplates] = useState<GlobalFlowTemplateItem[]>([]);
+  const [cloningFlowId, setCloningFlowId] = useState<string | null>(null);
+
+  useEffect(() => {
+    void apiRequest<GlobalFlowTemplateItem[]>('/api/v1/flows/global-templates', {}, token)
+      .then((rows) => setGlobalFlowTemplates(rows))
+      .catch(() => setGlobalFlowTemplates([]));
+  }, [token]);
   const [tools, setTools] = useState<ToolOption[]>([]);
   const [activeFlowId, setActiveFlowId] = useState<string>('');
   const [flowName, setFlowName] = useState('Customer Support & Booking Flow');
@@ -592,6 +607,39 @@ export default function FlowBuilder({ token, agentId }: FlowBuilderProps) {
 
   return (
     <div style={{ display: 'grid', gap: 12 }}>
+      {globalFlowTemplates.length > 0 && (
+        <div className="card" style={{ padding: 12, background: '#f8fafc', display: 'grid', gap: 8 }}>
+          <div style={{ fontSize: 13, fontWeight: 700 }}>Ready-Made Flow Templates (For Your Industry)</div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {globalFlowTemplates.map((tpl) => (
+              <div key={tpl.id} style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: 8, padding: '8px 12px', display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>{tpl.name}</div>
+                  <div style={{ fontSize: 11, color: '#64748b' }}>{tpl.description}</div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ fontSize: 11.5, padding: '4px 10px', whiteSpace: 'nowrap' }}
+                  disabled={cloningFlowId === tpl.id}
+                  onClick={async () => {
+                    setCloningFlowId(tpl.id);
+                    try {
+                      const q = agentId ? `?agent_id=${agentId}` : '';
+                      const created = await apiRequest<FlowRecord>(`/api/v1/flows/global-templates/${tpl.id}/clone${q}`, { method: 'POST' }, token);
+                      setFlows((prev) => [created, ...prev]);
+                    } finally {
+                      setCloningFlowId(null);
+                    }
+                  }}
+                >
+                  {cloningFlowId === tpl.id ? 'Copying...' : '+ Copy & Add'}
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       {/* Top Studio Header Bar */}
       <div
         className="card"

@@ -140,6 +140,20 @@
           <li><strong>Lead Discovery, Attraction &amp; Qualification</strong>: On Web Chat (<code>:5174</code>), WhatsApp, or Voice, the agent answers policy questions with RAG citations, engages visitors with <strong>Rich UI Cards</strong> &amp; quick replies, and calls <code>capture_and_analyze_lead</code> to score leads (<code>hot</code> / <code>warm</code> / <code>cold</code>).</li>
           <li><strong>Clarification, Booking &amp; Payment Collection</strong>: If required inputs are missing, the runtime asks clarifying questions first; once confirmed, it executes the Business API, verifies state, and calls <code>create_dynamic_payment_link</code> to send a live checkout card directly in chat. Operators monitor everything in <strong>Live Inbox</strong> with the <em>Why This Reply?</em> execution timeline.</li>
         </ol>
+        <h3>What Your Agents Can Do &amp; How to Set Up Each Task</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Capability</th><th>What the Agent Does</th><th>How to Configure</th></tr></thead>
+            <tbody>
+              <tr><td><strong>RAG-Only Q&amp;A (No API Needed)</strong></td><td>Answers FAQs, pricing &amp; policies with citations</td><td><strong>RAG Knowledge</strong> → Upload PDF/DOCX/URL or clone Global KB → attach in <strong>Agents → 3. Knowledge</strong></td></tr>
+              <tr><td><strong>Live API Booking &amp; Lookup</strong></td><td>Searches slots, books rides/appointments, verifies &amp; cancels</td><td><strong>Business APIs</strong> → Import Swagger/OpenAPI + Auth → assign in <strong>Agents → 2. Capabilities</strong></td></tr>
+              <tr><td><strong>Lead Scoring &amp; Follow-Up</strong></td><td>Qualifies <code>hot/warm/cold</code> leads &amp; schedules outreach</td><td>Built-in <code>capture_and_analyze_lead</code> + <code>schedule_followup</code> + <strong>Agents → 5. Schedule</strong></td></tr>
+              <tr><td><strong>Payment Collection</strong></td><td>Sends live <code>/pay/{short_code}</code> checkout cards in chat</td><td>Enable gateway in <strong>Payments &amp; Gateways</strong> → agent calls <code>create_dynamic_payment_link</code></td></tr>
+              <tr><td><strong>Guided Flows &amp; Templates</strong></td><td>Deterministic multi-step workflows</td><td><strong>Flow Builder</strong> → Clone Ready-Made Flow Template or build visually</td></tr>
+              <tr><td><strong>Omnichannel &amp; Handoff</strong></td><td>Web Chat, WhatsApp, Voice + Human Takeover</td><td>Enable Public Agent or connect <strong>WhatsApp / Voice</strong>; monitor in <strong>Live Inbox</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section class="card" id="sec-swagger-mcp">

@@ -72,6 +72,21 @@ How a new business joins, sets up multiple specialized agents, captures & attrac
 
 ---
 
+## What Your Agents Can Do & How to Configure Each Task
+
+| Agent Capability | What the Agent Does | How to Configure (Exact Steps) |
+| :--- | :--- | :--- |
+| **1. RAG-Only Q&A (No External API Needed)** | Answers customer FAQs, pricing, timings, and policies directly from your docs with inline citations | **1. Integrations & Data → RAG Knowledge** → Upload PDF/DOCX/TXT/Website URL (or clone a Global KB Template) → **Agents → Edit → 3. Knowledge** → attach KB |
+| **2. Live Business Operations (Book, Search, Cancel)** | Estimates fares, checks doctor/salon slots, creates bookings, verifies status, and cancels orders via your APIs | **1. Integrations & Data → Business APIs** → Import Swagger/OpenAPI URL or JSON → Configure Auth → **Agents → Edit → 2. Capabilities** → select tools |
+| **3. Lead Discovery, Scoring & Qualification** | Captures visitor name, phone/email, budget, and intent (`hot` / `warm` / `cold`) automatically in conversation | Built-in `capture_and_analyze_lead` tool (auto-enabled on every agent; clone a *Sales & Lead Qualifier* template for best conversion) |
+| **4. Automated Follow-Ups** | Schedules Email/SMS/WhatsApp follow-ups for warm/hot leads at a chosen time | Built-in `schedule_followup` tool + **Agents → Edit → 5. Schedule** (enable background worker & daily budget) |
+| **5. Instant Payment Collection** | Generates a dynamic `/pay/{short_code}` checkout link & card directly inside customer chat | **4. Business & Team → Payments & Gateways** → enable payment gateway → agent automatically uses `create_dynamic_payment_link` |
+| **6. Guided Multi-Step Flows** | Enforces deterministic step-by-step intake (ask input → call API → approval → reply) | **2. Agents & Flows → Flow Builder** → Clone a Ready-Made Flow Template or drag-and-drop nodes & save |
+| **7. Omnichannel (Web, WhatsApp, Voice)** | Runs the exact same agent brain across Website Widget, WhatsApp Cloud API, and LiveKit Voice | Toggle **Public Customer-Facing Agent** (`:5174`), or connect credentials in **3. Channels & Inbox → WhatsApp / Voice** |
+| **8. Human Handoff & Live Monitoring** | Escalates complex/sensitive cases to a human operator with full tool & RAG history | **3. Channels & Inbox → Live Inbox** → inspect **Why This Reply?** timeline → click **Takeover** to reply as a human |
+
+---
+
 ## Platform Tour & Screenshots
 
 ### 1. Multi-Tenant Auth, RBAC & Superadmin Console
