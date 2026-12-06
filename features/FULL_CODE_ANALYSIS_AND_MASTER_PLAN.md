@@ -204,7 +204,15 @@ Each phase ends with: tests green locally, CI green on GitHub (I will check the 
 - [x] Agent Regression Gate on Publish (`enforce_eval_gate=true` on `POST /api/v1/agents/{id}/publish` running `EvalSuite` cases in `dry_run` mode).
 - [x] Orchestration Observability Metrics (`GET /api/v1/ops/orchestration-metrics` — status breakdown + `planner_fallback_rate`).
 - [x] Onboarding Run Tracking (`AuditLog` persistence + `GET /api/v1/tenants/me/onboarding-status`).
-- [ ] Remaining: `App.tsx` route splitting, Playwright CI job, OpenTelemetry spans, and live Meta WABA credential verification.
+- [ ] **Strategic Future Plan (7 Pillars):**
+  1. **Intelligent Workflow Generator *(High Priority)*:** Swagger connect → AI auto-generates `Search → Fare → Booking → Payment → Verify` workflow.
+  2. **Intelligent Capability Registry:** Top-K selection out of 500+ tools + dependency/schema/permission graph.
+  3. **Advanced Agent Orchestrator:** `Supervisor → Specialist → Tool → Verifier → Response` with retry, recovery & compensation.
+  4. **Business Memory & Knowledge Graph:** Structured entity & relationship memory (past bookings, preferences, policies) across conversations.
+  5. **Agent Execution Intelligence:** Full decision trace (tool chosen, why, arguments built, result, failure root cause).
+  6. **Agent Simulation & Regression Lab:** Pre-publish 100–500 simulated customer conversations with API/param/answer/workflow failure reports.
+  7. **Industry Capability Marketplace:** Ready-made agent templates, MCP servers, workflows, and API mappings per industry.
+- [ ] Remaining engineering cleanup: `App.tsx` route splitting, Playwright CI job, `ruff` enforcement, and live external provider verification.
 
 ---
 

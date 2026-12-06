@@ -246,7 +246,7 @@
       <section class="card" id="sec-issues">
         <h2>7. Production Audit &amp; Known Issues (Honest Status)</h2>
         <div class="callout">
-          <strong>Phases A–F Stabilization &amp; Capability Upgrades Verified (151 backend passed, admin-ui tests + build green):</strong> 64-case EN/HI/Hinglish RAG eval (<code>Recall@1=0.9773</code>, <code>MRR=0.9773</code>, <code>min_confidence=0.45</code>), 1536-dim live embeddings + PostgreSQL <code>tsvector</code> &amp; <code>pgvector</code>, checksum dedup, conflict-aware OpenAPI <code>allOf</code> &amp; <code>apply-openapi</code>, <code>dry_run</code> playground mode, <code>WAITING_INPUT</code> + TTL, LLM entity extraction, Meta WhatsApp submit/webhook/24h fallback, Redis-backed HTTP circuit breaker, Capability Graph &amp; Onboarding Pipeline UI, <code>EvalSuite</code> publish regression gate, Orchestration Metrics, and CI <code>pgvector/pgvector:pg16</code> gate.
+          <strong>Phases A–F + P0/P1 Hardening Verified (159 backend passed, admin-ui tests + build green):</strong> 80-case multi-industry EN/HI/Hinglish RAG eval (<code>Recall@1=0.9500</code>, <code>MRR=0.9583</code>, <code>min_confidence=0.45</code>), real <code>FlowRun</code> workflow tool execution, MCP FastMCP/2.x + HTTP Bearer Auth + agent/role/tenant governance + <code>tool_error</code>/<code>infra_error</code> circuit breaker, complete OpenAPI 3.0/3.1 &amp; Swagger 2.0 constraints, explicit payment validation/dedup, <code>dry_run</code> playground mode, <code>WAITING_INPUT</code> + TTL, Meta WhatsApp submit/webhook/24h fallback, <code>agent-workers</code> RLS/voice HMAC auth, Capability Graph &amp; Onboarding Pipeline UI, <code>EvalSuite</code> publish gate, and CI <code>pgvector/pgvector:pg16</code> gate.
         </div>
         <ol>
           <li><strong>MCP STDIO Isolation</strong>: STDIO transport is disabled by default; per-request containerized STDIO sandboxing requires Docker socket/runtime configuration (use Streamable HTTP for production).</li>
@@ -260,9 +260,14 @@
         <h2>8. Roadmap &amp; Newly Shipped Capabilities</h2>
         <div class="callout">See <a href="./features/FULL_CODE_ANALYSIS_AND_MASTER_PLAN.md">FULL_CODE_ANALYSIS_AND_MASTER_PLAN.md</a>, <a href="./features/STABILIZATION_AND_ROADMAP_PLAN.md">STABILIZATION_AND_ROADMAP_PLAN.md</a> &amp; <a href="./docs/FUTURE_FEATURES.md">docs/FUTURE_FEATURES.md</a>:</div>
         <ul>
-          <li><strong>Newly Shipped (Phases A–F)</strong>: Universal Capability Graph &amp; Safe Sync UI, Pre-Publish Verify (<code>dry_run</code>) + <code>EvalSuite</code> Publish Gate, Onboarding Pipeline + Status Tracking, Orchestration Metrics (<code>/ops/orchestration-metrics</code>), and Meta WhatsApp Template Submit/Webhook/24h Fallback.</li>
-          <li><strong>Mid-Term</strong>: Hindi/English/Hinglish RAG &amp; Tool-Selection Eval Suite, Agent Performance Dashboard, live embedding upgrades.</li>
-          <li><strong>Long-Term</strong>: Temporal durable worker adapter, OpenTelemetry distributed tracing, multi-agent visual canvas, metered subscription billing.</li>
+          <li><strong>Newly Shipped (Phases A–F + P0/P1)</strong>: Real <code>FlowRun</code> workflow tools, MCP HTTP Bearer Auth &amp; agent/role governance, complete OpenAPI 3.0/3.1/2.0 constraints, explicit payment validation/dedup, Universal Capability Graph &amp; Safe Sync UI, Pre-Publish Verify (<code>dry_run</code>) + <code>EvalSuite</code> Publish Gate, Onboarding Pipeline + Status Tracking, and Orchestration Metrics.</li>
+          <li><strong>1. Intelligent Workflow Generator (High Priority)</strong>: Connect Swagger API and let AI auto-generate executable workflows (e.g. <code>Search Cab → Calculate Fare → Create Booking → Payment Link → Verify Booking</code>).</li>
+          <li><strong>2. Intelligent Capability Registry</strong>: Select only relevant tools from 500+ tools with a live dependency, I/O schema, and permission graph.</li>
+          <li><strong>3. Advanced Agent Orchestrator</strong>: <code>Supervisor → Specialist → Tool Execution → Verifier → Final Response</code> with retry, recovery, and compensation.</li>
+          <li><strong>4. Business Memory &amp; Knowledge Graph</strong>: Structured memory for customers, bookings, products, policies, and relationships across conversations.</li>
+          <li><strong>5. Agent Execution Intelligence</strong>: Full decision trace showing tool selection reasoning, generated arguments, outputs, and failure root causes.</li>
+          <li><strong>6. Agent Simulation &amp; Regression Lab</strong>: Simulate 100–500 sample conversations before publishing to catch wrong API calls, missing params, bad answers, and failed workflows.</li>
+          <li><strong>7. Industry Capability Marketplace</strong>: Ready-made agent templates, MCP servers, workflows, and API mappings across Cab, Hospital, Travel, School, and E-commerce.</li>
         </ul>
       </section>
 

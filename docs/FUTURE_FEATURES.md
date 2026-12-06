@@ -32,3 +32,24 @@ This document separates **completed**, **partial**, and **planned** items based 
 - **OpenTelemetry Distributed Tracing** (WhatsApp/Voice webhook → Planner → Specialist Agent → MCP/OpenAPI Tool).
 - **Consolidated Frontend Operator Console** (step-by-step tenant onboarding wizard, unified omnichannel timeline, MCP quarantine & integration health dashboard).
 - **Metered Subscription Invoicing** (automated Stripe/Razorpay usage-based invoicing on top of `CostLedgerEntry`).
+
+---
+
+## Strategic Future Plan (7 Core Platform Pillars)
+
+> **#1 Priority:** Take any business from **zero → live, working AI agent** automatically from their Swagger/OpenAPI spec.
+
+1. **Intelligent Workflow Generator *(High Priority)***
+   - Business connects its Swagger/OpenAPI API and AI automatically generates end-to-end executable workflows (e.g., `Search Cab → Calculate Fare → Create Booking → Payment Link → Verify Booking`).
+2. **Intelligent Capability Registry**
+   - Select only the relevant tools out of 500+ tools; build a live graph of tool dependencies, input/output schemas, and role/agent permissions.
+3. **Advanced Agent Orchestrator**
+   - Full `Supervisor Agent → Specialist Agent → Tool Execution → Verifier Agent → Final Response` loop with automatic retry, recovery, and compensation on failed tasks.
+4. **Business Memory & Knowledge Graph**
+   - Structured memory beyond RAG for customers, bookings, products, policies, and relationships (e.g., recognizing a returning customer's past booking and preferences in a new conversation).
+5. **Agent Execution Intelligence**
+   - Full per-execution trace: which tool the AI chose, why it chose it, what arguments it built, what result returned, and exact root cause of any failure.
+6. **Agent Simulation & Regression Lab**
+   - Simulate 100–500 sample customer conversations before publishing; generate a detailed report of wrong API calls, missing parameters, incorrect answers, and failed workflows.
+7. **Industry Capability Marketplace**
+   - Ready-made agent templates, MCP servers, visual workflows, and API mappings across Cab, Hospital, Travel, School, E-commerce, Real Estate, Salon, and more.
