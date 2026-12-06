@@ -102,10 +102,11 @@
     <aside class="sidebar" id="sidebar">
       <h4>Platform Overview</h4>
       <a class="nav-link" href="#sec-overview">1. Implemented Features</a>
-      <a class="nav-link" href="#sec-swagger-mcp">2. Swagger Engine &amp; MCP Hub</a>
-      <a class="nav-link" href="#sec-orchestration">3. Option C Orchestration &amp; Replay</a>
-      <a class="nav-link" href="#sec-channels">4. Omnichannel &amp; RAG</a>
-      <a class="nav-link" href="#sec-screenshots">5. UI Screenshots</a>
+      <a class="nav-link" href="#sec-journey">2. End-to-End Tenant-to-Payment Flow</a>
+      <a class="nav-link" href="#sec-swagger-mcp">3. Swagger Engine &amp; MCP Hub</a>
+      <a class="nav-link" href="#sec-orchestration">4. Option C Orchestration &amp; Replay</a>
+      <a class="nav-link" href="#sec-channels">5. Omnichannel &amp; RAG</a>
+      <a class="nav-link" href="#sec-screenshots">6. UI Screenshots</a>
       <h4>Engineering &amp; Design</h4>
       <a class="nav-link" href="#sec-devdocs">6. 10 Developer &amp; Design Docs</a>
       <a class="nav-link" href="#sec-issues">7. Production Audit &amp; Known Issues</a>
@@ -124,8 +125,22 @@
           <span class="pill">Durable Checkpoints &amp; Run Replay</span>
           <span class="pill">WhatsApp · Voice · Web Chat</span>
           <span class="pill">Strict PostgreSQL RLS</span>
-          <span class="pill">101 Passed + Live RLS Verified</span>
+          <span class="pill">130 Passed + Live Docker Stack Verified</span>
         </div>
+      </section>
+
+      <section class="card" id="sec-journey">
+        <h2>2. End-to-End Business &amp; Customer Conversion Flow (Setup → Lead → Payment)</h2>
+        <div class="callout">
+          From a brand-new tenant signing up to qualifying leads, engaging customers in natural language, calling live Business APIs, and collecting payments via <code>/pay/{short_code}</code>.
+        </div>
+        <ol>
+          <li><strong>New Tenant Signup &amp; 1-Click Onboarding</strong>: Register workspace → open <strong>Setup Business Wizard</strong> (<code>BusinessOnboardingBanner.tsx</code>) → set industry, timezone, language, or click a <strong>1-Click Industry Template</strong> (<strong>Cab</strong>, <strong>Hospital</strong>, <strong>E-commerce</strong>) to auto-create a Public Agent, Knowledge Base, and Customer Roles.</li>
+          <li><strong>Connect APIs &amp; Knowledge Base</strong>: Import Swagger/OpenAPI specs in <strong>Business APIs</strong> (auto-classified into <code>search</code>, <code>booking</code>, <code>lookup</code>, <code>cancellation</code>, <code>payment</code> groups with <strong>Integration Health</strong> tracking) and upload PDF/DOCX/Website docs in <strong>RAG Knowledge</strong>.</li>
+          <li><strong>Create Multiple Agents &amp; Assign Tasks</strong>: Create a Public Customer Agent plus Specialist Agents (<em>Sales Qualifier</em>, <em>Follow-Up</em>, <em>Support &amp; Booking</em>). Assign specific tools (<code>allowed_tool_names</code>), Knowledge Bases (<code>AgentKnowledgeBase</code>), and Groq/OpenRouter/OpenAI models; verify in <strong>Test Chat Playground</strong> before clicking <strong>Publish</strong>.</li>
+          <li><strong>Lead Discovery, Attraction &amp; Qualification</strong>: On Web Chat (<code>:5174</code>), WhatsApp, or Voice, the agent answers policy questions with RAG citations, engages visitors with <strong>Rich UI Cards</strong> &amp; quick replies, and calls <code>capture_and_analyze_lead</code> to score leads (<code>hot</code> / <code>warm</code> / <code>cold</code>).</li>
+          <li><strong>Clarification, Booking &amp; Payment Collection</strong>: If required inputs are missing, the runtime asks clarifying questions first; once confirmed, it executes the Business API, verifies state, and calls <code>create_dynamic_payment_link</code> to send a live checkout card directly in chat. Operators monitor everything in <strong>Live Inbox</strong> with the <em>Why This Reply?</em> execution timeline.</li>
+        </ol>
       </section>
 
       <section class="card" id="sec-swagger-mcp">
@@ -171,13 +186,17 @@
         <h2>5. Live Platform Screenshots</h2>
         <div class="shot-grid">
           <div class="shot"><img src="./docs/screenshots/01-auth-workspace.jpg" alt="Auth Workspace" /><div>1. Sign In &amp; Create Workspace</div></div>
-          <div class="shot"><img src="./docs/screenshots/02-superadmin-console.jpg" alt="Superadmin" /><div>2. Superadmin Health &amp; Quotas</div></div>
-          <div class="shot"><img src="./docs/screenshots/admin-dashboard.png" alt="Dashboard" /><div>3. Dashboard &amp; Incident Center</div></div>
-          <div class="shot"><img src="./docs/screenshots/05-plugins-business-apis.jpg" alt="Business APIs" /><div>4. Business APIs &amp; Plugins</div></div>
-          <div class="shot"><img src="./docs/screenshots/04-flow-builder.jpg" alt="Flow Builder" /><div>5. Visual Flow Builder</div></div>
+          <div class="shot"><img src="./docs/screenshots/07-business-onboarding.png" alt="Business Onboarding Wizard" /><div>2. 1-Click Business Onboarding Wizard</div></div>
+          <div class="shot"><img src="./docs/screenshots/02-superadmin-console.jpg" alt="Superadmin" /><div>3. Superadmin Health, Models &amp; Quotas</div></div>
+          <div class="shot"><img src="./docs/screenshots/admin-dashboard.png" alt="Dashboard" /><div>4. Dashboard &amp; Incident Center</div></div>
+          <div class="shot"><img src="./docs/screenshots/05-plugins-business-apis.jpg" alt="Business APIs" /><div>5. Business APIs, Grouping &amp; Plugins</div></div>
           <div class="shot"><img src="./docs/screenshots/03-rag-knowledge.jpg" alt="RAG Knowledge" /><div>6. Role-Scoped RAG Knowledge</div></div>
-          <div class="shot"><img src="./docs/screenshots/06-reports-traffic.jpg" alt="Reports" /><div>7. API Traffic &amp; Run Replay</div></div>
-          <div class="shot"><img src="./docs/screenshots/public-chat-rich-ui.png" alt="Public Chat" /><div>8. Public Web Chat Rich UI</div></div>
+          <div class="shot"><img src="./docs/screenshots/04-flow-builder.jpg" alt="Flow Builder" /><div>7. Visual Flow Builder</div></div>
+          <div class="shot"><img src="./docs/screenshots/06-reports-traffic.jpg" alt="Reports" /><div>8. API Traffic &amp; Run Replay</div></div>
+          <div class="shot"><img src="./docs/screenshots/public-chat-puruva.png" alt="Public Chat Lead Capture" /><div>9. Public Web Chat &amp; Lead Capture</div></div>
+          <div class="shot"><img src="./docs/screenshots/public-chat-rich-ui.png" alt="Public Chat Rich UI Payment" /><div>10. Rich UI Cards &amp; Payment Checkout</div></div>
+          <div class="shot"><img src="./docs/screenshots/admin-copilot.png" alt="Admin Copilot" /><div>11. Admin AI Copilot</div></div>
+          <div class="shot"><img src="./docs/screenshots/team-rbac.png" alt="Team RBAC" /><div>12. Team &amp; RBAC Permissions</div></div>
         </div>
       </section>
 

@@ -35,6 +35,43 @@ A multi-tenant **Enterprise AI Agent Execution Platform** where businesses conne
 
 ---
 
+## End-to-End Business & Customer Journey (Setup → Multi-Agent → Lead → Payment)
+
+How a new business joins, sets up multiple specialized agents, captures & attracts new leads, and converts them into paying customers:
+
+### Step 1: New Tenant Signup & 1-Click Business Onboarding
+1. Business owner creates an isolated workspace (`POST /api/v1/auth/register-tenant`) and lands on the **Setup Business Wizard** (`BusinessOnboardingBanner.tsx`).
+2. Sets business profile (`industry`, `timezone`, `language`, `description`) or clicks a **1-Click Industry Template** (**Cab**, **Hospital**, **E-commerce**) to auto-provision a starter Public Agent, Policy Knowledge Base, and Customer Roles.
+
+| Workspace Sign In & Create Tenant | 1-Click Business Onboarding Wizard |
+| :---: | :---: |
+| ![Workspace Sign In](docs/screenshots/01-auth-workspace.jpg) | ![Business Onboarding Wizard](docs/screenshots/07-business-onboarding.png) |
+
+### Step 2: Connect Business APIs, MCP Servers & Knowledge Base
+1. **1. Integrations & Data → Business APIs**: Paste any Swagger/OpenAPI URL or upload JSON/YAML, configure encrypted auth (`Bearer`, `API Key`, `Basic`, `OAuth2`), group endpoints by business action (`search`, `booking`, `lookup`, `cancellation`, `payment`), and verify in **Integration Health**.
+2. **RAG Knowledge**: Upload PDF/DOCX/TXT/Website URLs scoped by `audience_role` (`customer`, `driver`, `associate`).
+
+### Step 3: Create Multiple Agents & Assign Different Tasks
+1. **2. Agents & Flows → Agents & Playground**: Create a **Public Customer Agent** (handles Web Chat, WhatsApp, Voice) plus **Internal Specialist Agents** (e.g., *Sales & Lead Qualifier*, *Follow-Up & Outreach*, *Support & Booking*).
+2. For each agent, configure:
+   - **Persona & Guardrails** (tone, KPIs, what NOT to do)
+   - **2. Capabilities** (`allowed_tool_names` — restrict each agent to only its assigned APIs/MCP tools/Plugins)
+   - **3. Knowledge** (`AgentKnowledgeBase` — attach specific policy/pricing KBs)
+   - **4. Models** (Fast/Deep cost-saving routing with Groq, OpenRouter, OpenAI, Gemini, or Ollama)
+   - **Test Chat Playground** + **Publish / Rollback** versioning.
+
+### Step 4: How Agents Find, Attract & Convert Leads to Paying Customers
+1. **Lead Discovery & Qualification**: When a visitor asks a question on Web Chat (`http://localhost:5174`), WhatsApp, or Voice, the Public Agent answers immediately using **RAG Knowledge** (with inline citations) and calls `capture_and_analyze_lead` to record name, phone/email, intent, budget, and AI score (`hot` / `warm` / `cold`).
+2. **Attraction & Follow-Up**: Using `persona_goal` + **Rich UI Chat Blocks** (quick-reply buttons, service cards, slot pickers) and `delegate_to_specialist_agent`, the agent guides the customer, asks clarifying questions if any required booking input is missing, and schedules automated follow-ups (`schedule_followup`) via Email/SMS/WhatsApp for warm/hot leads.
+3. **Booking & Payment Collection**: Once the customer confirms, the agent executes the business's live API (e.g. `create_cab_booking` / `book_appointment` / `place_shop_order`), verifies the booking state, and calls `create_dynamic_payment_link` to send an instant checkout card (`/pay/{short_code}`) directly in chat.
+4. **Live Inbox & Execution Timeline**: Business owners monitor every conversation in **3. Channels & Inbox → Live Inbox** with **Why This Reply?** (RAG sources + tool execution timeline) and 1-click **Human Takeover**.
+
+| Public Web Chat & Lead Capture | Rich UI Cards & Payment Checkout | Live Dashboard & AI Copilot |
+| :---: | :---: | :---: |
+| ![Public Web Chat](docs/screenshots/public-chat-puruva.png) | ![Rich UI & Payment Link](docs/screenshots/public-chat-rich-ui.png) | ![Admin AI Copilot](docs/screenshots/admin-copilot.png) |
+
+---
+
 ## Platform Tour & Screenshots
 
 ### 1. Multi-Tenant Auth, RBAC & Superadmin Console
@@ -133,7 +170,7 @@ cd projects/agent-platform-api
 ..\..\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Latest verified test suite result: **`107 passed, 1 skipped`** (unit/API integration suite across Swagger/OpenAPI validation/versioning/rollback, MCP Hub & Quarantine, Orchestration Planner & Replay/Cancellation, Workflows, WhatsApp Outbox/DLQ/Media Scan, Voice Cost/Transfer Recovery, WebSocket Auth/Replay, RAG DLQ/Reranking/Isolation, Incidents, Heartbeats, P0/P1 security gates, RBAC, Quotas, Billing Plans/Reconciliation, Operation Policy Engine, SSRF IP Pinning, Auth Revocation/MFA, and readiness probe), plus **`admin-ui` (`tsc -b && vite build`) passing with 0 errors**. Live PostgreSQL RLS isolation (`tests/test_phase48_postgres_rls_live.py`) runs when `POSTGRES_TEST_URL` is provided.
+Latest verified test suite result: **`130 passed, 1 skipped`** (unit/API integration suite across Swagger/OpenAPI validation/versioning/rollback, MCP Hub & Quarantine, Orchestration Planner & Replay/Cancellation, Workflows, WhatsApp Outbox/DLQ/Media Scan, Voice Cost/Transfer Recovery, WebSocket Auth/Replay, RAG DLQ/Reranking/Isolation, Incidents, Heartbeats, P0/P1 security gates, RBAC, Quotas, Billing Plans/Reconciliation, Operation Policy Engine, SSRF IP Pinning, Auth Revocation/MFA, Agent Capabilities/KB/Playground, Onboarding Templates, and 3-Industry E2E flows), plus **`admin-ui` (`tsc -b && vite build`) passing with 0 errors**. Live PostgreSQL RLS isolation (`tests/test_phase48_postgres_rls_live.py`) runs when `POSTGRES_TEST_URL` is provided.
 
 ---
 
