@@ -93,3 +93,141 @@ This plan covers 5 cohesive upgrades to make the platform zero-friction for new 
 2. **Batch 2:** Multi-Step DAG Planner (`planner.py`) Auto-Routing in `run_agent_turn` (Backend + Tests).
 3. **Batch 3:** Superadmin Global Templates Manager UI (`SuperadminTemplatesPanel.tsx`).
 4. **Batch 4:** Practical Tenant Help Center (`HelpCenterPage.tsx` + `docs/TENANT_HELP_GUIDE.md`) + `admin-ui` build + full `pytest` + Docker rebuild & GitHub push.
+
+---
+
+# Strategic Future Roadmap (Zero-to-Working AI Agent Platform)
+
+The sections above (1–5) cover the foundational self-serve and orchestration upgrades. The roadmap below captures the **7 core strategic pillars** plus **4 high-impact platform accelerators** to take businesses from zero to a production-grade autonomous AI agent.
+
+---
+
+## 6. Intelligent Workflow Generator *(High Priority)*
+**Goal:** A business connects its Swagger/OpenAPI spec (or MCP server), describes a goal, and the AI automatically generates a complete, executable multi-step workflow (e.g., `Search Cab → Calculate Fare → Create Booking → Payment Link → Verify Booking`).
+
+**Where Changes Go:**
+- `app/tools/openapi_importer.py` (`parse_openapi_bundle`, `parse_openapi_spec`): Extract endpoint semantics, HTTP methods, mutating vs read-only classification, and parameter/response schemas.
+- `app/tools/capability_engine.py` (`classify_capability_group`, `build_capability_graph`): Upgrade dependency inference to output workflow-ready input/output field mappings.
+- `app/orchestration/planner.py` (`create_dynamic_plan_from_tools`, `build_structured_llm_plan`): Reuse planning heuristics to emit persistent `Flow` graphs instead of only ephemeral runtime plans.
+- `app/workflows/flow_engine.py` (`execute_flow_graph`): Execute auto-wired `{{steps.<key>.output.<field>}}` expressions, approval pauses, and compensation edges.
+- `projects/admin-ui/src/BusinessApisPage.tsx` & `FlowBuilder.tsx`: Trigger workflow generation right after Swagger/MCP import and open the generated draft in the visual canvas.
+
+**What Gets Added:**
+- **Workflow Compiler (`app/workflows/ai_generator.py`):** Combines `build_capability_graph()` + LLM to generate `Flow` `nodes_json` and `edges_json` with automatic variable mapping between steps.
+- **Guardrail Auto-Insertion:** Automatically inserts `approval` nodes before payment/booking/destructive mutations and adds `verify` / `compensation` fallback branches.
+- **API Endpoint:** `POST /api/v1/tools/connections/{id}/generate-workflow` (accepts use-case prompt + target tool group, persists draft `Flow`).
+- **UI:** **"Generate AI Workflow"** button & wizard modal in `BusinessApisPage.tsx` linking directly into `FlowBuilder.tsx`.
+
+---
+
+## 7. Intelligent Capability Registry
+**Goal:** When a tenant has 500+ tools across OpenAPI and MCP servers, dynamically select only the relevant tools for the turn and maintain a persisted dependency, I/O contract, and permission graph.
+
+**Where Changes Go:**
+- `app/tools/discovery.py` (`discover_relevant_tools`): Upgrade keyword/tag filtering to hybrid semantic + keyword retrieval.
+- `app/tools/capability_engine.py`: Read/write persisted capability edges instead of recomputing on every request.
+- `app/tools/unified_registry.py` (`collect_agent_tools`, `authorize_and_execute_capability`): Include top-K semantically matched tools plus their required prerequisite tools while enforcing per-agent allowlists.
+- `app/database/models.py` (`ApiTool`, `AgentTool`, `AgentScheduleConfig.allowed_tool_names_json`): Store tool embeddings and dependency metadata.
+
+**What Gets Added:**
+- **Semantic Tool Index:** Vector embeddings for tool names, descriptions, and parameter schemas so 500+ tools narrow down to the best 5–12 candidates per turn.
+- **Persisted Dependency Graph (`ToolCapabilityEdge`):** Stores `source_tool → target_tool`, `required_fields`, `output_fields`, and `allowed_roles`.
+- **UI:** Interactive Capability Graph & Per-Agent Tool Permission Matrix editor.
+
+---
+
+## 8. Advanced Agent Orchestrator
+**Goal:** Production-grade multi-agent execution pipeline: `Supervisor Agent → Specialist Agent → Tool Execution → Verifier Agent → Final Response`, with automatic retry, recovery, and compensation on failures.
+
+**Where Changes Go:**
+- `app/orchestration/runtime.py` (`run_agent_turn`, `_handle_dag_turn`): Insert a Verifier stage before returning final customer replies.
+- `app/orchestration/planner.py` (`create_and_run_orchestration`, `resume_orchestration_run`): Add configurable per-step retry/backoff and compensation execution.
+- `app/delegation/broker.py`: Pass scoped context, tenant identity, and least-privilege tool allowlists from Supervisor to Specialist agents.
+
+**What Gets Added:**
+- **Verifier Agent Stage:** Post-execution check comparing tool outputs, IDs, amounts, and policy rules against the user's request before sending a response.
+- **Retry & Compensation Policies:** Per-step `max_retries`, `backoff_ms`, and `compensation_tool_name` (e.g., automatically cancelling a temporary hold if payment link generation fails).
+
+---
+
+## 9. Business Memory & Knowledge Graph
+**Goal:** Go beyond unstructured RAG documents by maintaining structured, relational business memory across customers, bookings, products, policies, and preferences.
+
+**Where Changes Go:**
+- `app/customers/service.py` (`get_or_create_customer_profile`, `build_customer_memory_prompt`, `update_customer_memories`): Query structured entity relationships alongside text memories.
+- `app/database/models.py` (`CustomerProfile`, `LeadRecord`, `Conversation`): Link customer/conversation records to structured entity graph nodes.
+- `app/rag/retriever.py`: Merge structured graph context with vector/BM25 RAG hits in the prompt context.
+
+**What Gets Added:**
+- **Knowledge Graph Tables:** `BusinessEntity` (`tenant_id`, `entity_type`, `external_id`, `attributes_json`) and `EntityRelation` (`from_entity_id`, `relation_type`, `to_entity_id`, `metadata_json`).
+- **Async Entity Extractor (`agent-workers`):** Background task extracting entities (`booking`, `vehicle`, `doctor`, `order`, `preference`) after chat turns and tool calls.
+- **UI:** Customer Memory Graph view inside `LiveInbox` / Customer Profile showing linked past bookings and preferences.
+
+---
+
+## 10. Agent Execution Intelligence
+**Goal:** Full X-Ray observability for every turn: which tool the AI chose, why it chose it, raw vs validated arguments, tool response, latency, and exact failure classification.
+
+**Where Changes Go:**
+- `app/database/models.py` (`AgentExecutionRun`, `AgentExecutionStep`, `ToolExecution`, `McpExecutionLog`): Persist selection rationale, raw/validated argument diffs, and failure categories.
+- `app/orchestration/planner.py` (`build_run_replay`): Enrich replay output with LLM reasoning, token usage, and step-level latency.
+- `app/ops/router.py` (`GET /api/v1/ops/orchestration-metrics`): Expose tool-level error breakdown and selection accuracy analytics.
+
+**What Gets Added:**
+- **Trace Telemetry Columns:** `tool_selection_reason`, `raw_llm_args_json`, `validated_args_json`, `failure_classification` (`schema_error`, `auth_error`, `upstream_timeout`, `policy_blocked`), and `latency_ms`.
+- **Execution Intelligence UI:** Timeline waterfall + argument diff viewer in `ReportsPanel.tsx` and `LiveInbox`.
+
+---
+
+## 11. Agent Simulation & Regression Lab
+**Goal:** Before publishing an agent, simulate 100–500 realistic customer conversations to catch wrong API calls, missing parameters, hallucinated answers, and broken workflows.
+
+**Where Changes Go:**
+- `app/database/models.py` (`EvalSuite`): Support multi-turn persona scenarios and publish gate thresholds.
+- `app/agents/router.py` (`POST /{id}/playground-verify`, `POST /{id}/publish?enforce_eval_gate=true`): Gate publishing on simulation pass rates.
+- `projects/agent-workers/tasks/evals.py` (`process_eval_suite_run`): Run large-scale async multi-turn simulations in `dry_run=True` mode.
+- `projects/agent-platform-api/tests/rag_eval/run_eval.py`: Reuse citation and grounding metrics inside the simulation scorer.
+
+**What Gets Added:**
+- **Persona Simulator & Dry-Run Tool Sandbox:** Generates Hindi/Hinglish/English edge-case user turns without mutating live payments or bookings.
+- **4-Axis Simulation Scorecard:** `tool_selection_accuracy`, `parameter_completeness`, `rag_grounding_score`, and `workflow_completion_rate`.
+- **UI:** Pre-publish Simulation Lab report showing failing conversations and exact miscalled tools.
+
+---
+
+## 12. Industry Capability Marketplace
+**Goal:** 1-click installable industry packs for Cab, Hospital, Travel, School, E-commerce, etc., bundling agents, workflows, RAG knowledge bases, sample Swagger/MCP specs, and API mappings.
+
+**Where Changes Go:**
+- `app/core/industry_seed.py`: Expand seed templates into full multi-asset capability bundles.
+- `app/agents/router.py`, `app/workflows/router.py`, `app/rag/router.py` (`global-templates`): Align template metadata with bundle manifests.
+- `app/plugins/registry.py`: Associate recommended MCP servers and built-in plugins per industry pack.
+
+**What Gets Added:**
+- **Marketplace Bundle Manifest (`MarketplaceBundle`):** Unifies `agent_templates`, `flow_templates`, `kb_templates`, `openapi_spec_template`, and `recommended_mcp_servers`.
+- **1-Click Bundle Provisioner:** Extend `POST /api/v1/tenants/me/onboarding-pipeline` to install the complete pack in one transaction.
+- **UI:** Marketplace catalog view with industry filters, bundle contents preview, and **"Install Industry Pack"** action.
+
+---
+
+# Additional Recommended Platform Features
+
+## 13. Real-Time Hinglish & Regional Voice Streaming
+**Goal:** Ultra-low-latency voice conversations with natural Hindi/Hinglish/regional code-switching, barge-in handling, and domain vocabulary boosting (cab/hospital/school terms).
+
+- **Implementation:** Extend LiveKit/SIP voice worker (`app/channels/` + `agent-workers`) with streaming STT/TTS partial-utterance detection, filler-word suppression, and per-industry phonetic glossaries.
+
+## 14. Proactive Revenue & Follow-Up Autopilot
+**Goal:** Autonomous outbound nudges for unpaid payment links, abandoned booking flows, and scheduled callbacks over WhatsApp/Email with strict quiet-hours, rate-limits, and opt-out compliance.
+
+- **Implementation:** Extend `app/scheduler/` and `agent-workers` periodic tasks to evaluate `LeadRecord` + unpaid `PaymentLink` states and trigger personalized, policy-checked follow-ups.
+
+## 15. Tenant Self-Serve Usage, Quota & Billing Portal
+**Goal:** Transparent per-tenant metering for LLM tokens, tool/MCP calls, RAG storage, and WhatsApp/Voice minutes, with tiered plans and automated soft/hard quota alerts.
+
+- **Implementation:** Aggregate `AgentExecutionRun`, `ToolExecution`, and channel logs into daily tenant usage rollups (`app/ops/` + `app/tenants/`), plus a **Billing & Usage** panel in `admin-ui`.
+
+## 16. Live API & Webhook Contract Drift Monitor
+**Goal:** Automatically detect when a business updates its backend Swagger/OpenAPI or MCP server schema so broken parameter mappings are flagged before live customer chats fail.
+
+- **Implementation:** Scheduled background job (`agent-workers`) re-fetches source OpenAPI/MCP schemas, diffs against `ApiTool.parameters_schema_json` / active `Flow` mappings, and surfaces alerts in **Integration Health**.
