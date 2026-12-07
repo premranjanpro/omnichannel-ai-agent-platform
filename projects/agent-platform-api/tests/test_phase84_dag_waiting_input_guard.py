@@ -194,3 +194,108 @@ async def _run_test_hinglish_fallback(db_session):
     mock_resume.assert_awaited_once()
     await db_session.refresh(step)
     assert step.input_json["pickup_location"] == "Indiranagar 100ft road"
+
+
+@pytest.mark.asyncio
+async def test_stub_reasoning_only_dag_does_not_swallow_turn(test_session_factory):
+    """Reasoning-only DAG stub must hand back control to the real LLM tool loop."""
+    async with test_session_factory() as db_session:
+        tenant = Tenant(name="Multi Co", slug=f"multi-{uuid4().hex[:6]}")
+        db_session.add(tenant)
+        await db_session.flush()
+        agent = Agent(
+            tenant_id=tenant.id,
+            name="Assistant",
+            slug=f"assist-{uuid4().hex[:6]}",
+            public_slug=f"pub-{uuid4().hex[:6]}",
+            system_prompt="Help user",
+            llm_provider="mock",
+            llm_model="mock-v1",
+        )
+        db_session.add(agent)
+        await db_session.flush()
+        convo = Conversation(tenant_id=tenant.id, agent_id=agent.id, channel="web_public", external_user_id="u1")
+        db_session.add(convo)
+        await db_session.flush()
+
+        stub_run = AgentExecutionRun(
+            tenant_id=tenant.id,
+            agent_id=agent.id,
+            conversation_id=convo.id,
+            channel="web_public",
+            intent="compound_multi_step",
+            user_request="Quick Booking Form — name: aj, contact: 1234567890",
+            status="COMPLETED",
+            final_response="Completed 1 orchestrated step(s): [step_1(reasoning)].",
+        )
+        db_session.add(stub_run)
+        await db_session.flush()
+        db_session.add(
+            AgentExecutionStep(
+                run_id=stub_run.id,
+                tenant_id=tenant.id,
+                step_order=1,
+                step_key="step_1",
+                title="Analyze request",
+                tool_name=None,
+                status="COMPLETED",
+            )
+        )
+        await db_session.commit()
+
+        fake_bindings = {
+            "create_booking": SimpleNamespace(kind="openapi"),
+            "check_slots": SimpleNamespace(kind="openapi"),
+        }
+        msg = CanonicalMessage(
+            tenant_id=tenant.id,
+            agent_id=agent.id,
+            channel="web_public",
+            external_user_id="u1",
+            text="Quick Booking Form — name: aj, contact: 1234567890, details: tomorrow 10am",
+        )
+        with patch("app.orchestration.planner.create_and_run_orchestration", new=AsyncMock(return_value=stub_run)):
+            handled, reply = await _handle_dag_turn(
+                db_session,
+                msg=msg,
+                agent=agent,
+                conversation_id=convo.id,
+                tool_bindings=fake_bindings,
+                customer_profile=None,
+                history_user_texts=[],
+                is_dry_run=False,
+                actions_performed=[],
+            )
+        assert handled is False
+        assert reply == ""
+
+
+@pytest.mark.asyncio
+async def test_customer_profile_matches_canonical_phone_digits(test_session_factory):
+    """OTP login with 10-digit mobile resolves canonical +91 profile in same tenant."""
+    from app.customers.service import get_or_create_customer_profile
+    from app.database.models import CustomerProfile
+
+    async with test_session_factory() as db_session:
+        tenant = Tenant(name="Phone Norm Co", slug=f"pnorm-{uuid4().hex[:6]}")
+        db_session.add(tenant)
+        await db_session.flush()
+        seeded = CustomerProfile(
+            tenant_id=tenant.id,
+            external_user_id="+919820000001",
+            phone="+919820000001",
+            display_name="Rohan Deshmukh",
+            audience_role="patient",
+        )
+        db_session.add(seeded)
+        await db_session.commit()
+
+        resolved = await get_or_create_customer_profile(
+            db_session,
+            tenant_id=tenant.id,
+            external_user_id="9820000001",
+            channel="web_public",
+        )
+        assert resolved.id == seeded.id
+        assert resolved.audience_role == "patient"
+        assert resolved.display_name == "Rohan Deshmukh"

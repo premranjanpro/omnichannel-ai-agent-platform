@@ -11,6 +11,20 @@ _PHONE_RE = re.compile(r"\+?\d[\d\s-]{8,15}\d")
 _NAME_RE = re.compile(r"\b(?:my name is|i am|i'm)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b", re.IGNORECASE)
 
 
+def canonical_phone_digits(value: str) -> str:
+    """Return canonical last-10 digits (or full digits) for phone matching across country codes."""
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())
+    return digits[-10:] if len(digits) >= 10 else digits
+
+
+def _looks_like_phone(value: str) -> bool:
+    clean = (value or "").strip()
+    if not clean or "@" in clean:
+        return False
+    digits = "".join(ch for ch in clean if ch.isdigit())
+    return len(digits) >= 10
+
+
 async def get_or_create_customer_profile(
     db: AsyncSession,
     *,
@@ -18,7 +32,7 @@ async def get_or_create_customer_profile(
     external_user_id: str,
     channel: str,
 ) -> CustomerProfile:
-    """Fetch or create a strictly tenant-scoped CustomerProfile."""
+    """Fetch or create a strictly tenant-scoped CustomerProfile (matching canonical phone digits)."""
     res = await db.execute(
         select(CustomerProfile).where(
             CustomerProfile.tenant_id == tenant_id,
@@ -26,6 +40,17 @@ async def get_or_create_customer_profile(
         )
     )
     profile = res.scalar_one_or_none()
+    if profile is None and _looks_like_phone(external_user_id):
+        target_digits = canonical_phone_digits(external_user_id)
+        candidates = (
+            await db.execute(
+                select(CustomerProfile).where(CustomerProfile.tenant_id == tenant_id)
+            )
+        ).scalars().all()
+        for cand in candidates:
+            if canonical_phone_digits(cand.phone) == target_digits or canonical_phone_digits(cand.external_user_id) == target_digits:
+                profile = cand
+                break
     if profile is None:
         profile = CustomerProfile(
             tenant_id=tenant_id,
@@ -41,12 +66,13 @@ async def get_or_create_customer_profile(
 def build_customer_memory_prompt(profile: CustomerProfile) -> str:
     """Format Customer Profile + Long-Term Memory + Short-Term Memory for LLM context."""
     parts: list[str] = [
-        f"[Customer Profile] ID={profile.external_user_id}, Name={profile.display_name or 'Guest'}"
+        (
+            f"[Verified User Contact] Name={profile.display_name or 'Guest'}, "
+            f"Phone={profile.phone or profile.external_user_id}, "
+            f"Email={profile.email or 'not set'}, Role={profile.audience_role or 'customer'}. "
+            "Always use this verified phone/email directly when calling lookup or booking tools unless the user provides a different one."
+        )
     ]
-    if profile.email:
-        parts.append(f"Email={profile.email}")
-    if profile.phone:
-        parts.append(f"Phone={profile.phone}")
     if profile.preferences_json:
         parts.append(f"Preferences={profile.preferences_json}")
     if profile.long_memory_summary:

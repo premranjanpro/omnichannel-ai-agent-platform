@@ -1,5 +1,26 @@
 from __future__ import annotations
 
+
+def phone_digits(value: str | None) -> str:
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())
+    return digits[-10:] if len(digits) >= 10 else digits
+
+
+def phone_matches(a: str | None, b: str | None) -> bool:
+    da, db = phone_digits(a), phone_digits(b)
+    return bool(da and db and da == db)
+
+
+def lookup_by_phone(mapping: dict[str, list[dict]], phone: str) -> list[dict]:
+    clean = phone.strip()
+    if clean in mapping:
+        return mapping[clean]
+    for k, val in mapping.items():
+        if phone_matches(k, clean):
+            return val
+    return []
+
+
 SCHOOL_FEES: dict[str, dict] = {
     "nursery": {"class": "Nursery", "admission_fee": 12000, "monthly_tuition": 3500},
     "class-1": {"class": "Class 1", "admission_fee": 15000, "monthly_tuition": 4200},

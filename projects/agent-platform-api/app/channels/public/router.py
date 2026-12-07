@@ -133,7 +133,13 @@ def _build_ui_blocks(actions: list[dict[str, Any]], user_message: str) -> list[d
                 }
             )
     low = user_message.lower()
-    if not actions and any(k in low for k in ("book", "appointment", "visit", "quote", "form")):
+    is_lookup_or_followup = any(
+        k in low for k in ("email", "send my", "show my", "track", "status", "list", "cancel", "reschedule", "confirmation")
+    )
+    is_form_or_booking_intent = "form" in low or (
+        not is_lookup_or_followup and any(k in low for k in ("book", "appointment", "visit", "quote"))
+    )
+    if not actions and is_form_or_booking_intent:
         blocks.append(
             {
                 "type": "form",
@@ -298,19 +304,20 @@ async def verify_customer_otp(
     )
     if not profile.audience_role or profile.audience_role == "customer":
         profile.audience_role = default_role
-    if body.name.strip():
+    if body.name.strip() and (not profile.display_name or profile.display_name == profile.external_user_id):
         profile.display_name = body.name.strip()
-    if ident.lstrip("+").isdigit():
+    if ident.lstrip("+").isdigit() and not profile.phone:
         profile.phone = ident
     await db.commit()
 
+    canonical_id = profile.external_user_id
     token = create_customer_token(
-        tenant_id=tenant.id, public_slug=agent.public_slug, customer_id=ident
+        tenant_id=tenant.id, public_slug=agent.public_slug, customer_id=canonical_id
     )
     return {
         "customer_token": token,
-        "verified_identifier": ident,
-        "customer_name": profile.display_name or ident,
+        "verified_identifier": canonical_id,
+        "customer_name": profile.display_name or canonical_id,
         "audience_role": profile.audience_role,
         "token_type": "bearer",
     }

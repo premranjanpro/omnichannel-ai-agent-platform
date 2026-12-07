@@ -4,6 +4,7 @@ from biz_core.store import (
     CAB_DRIVERS,
     CAB_TARIFFS,
     RATE_PER_KM,
+    phone_matches,
 )
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -79,7 +80,7 @@ def register_cab_customer(body: RegisterCabCustomerRequest) -> dict:
 def list_cab_customers(phone: str | None = None) -> dict:
     rows = list(CAB_CUSTOMERS.values())
     if phone:
-        rows = [c for c in rows if phone.strip() in c["phone"]]
+        rows = [c for c in rows if phone.strip() in c["phone"] or phone_matches(phone, c["phone"])]
     return {"customers": rows}
 
 
@@ -114,7 +115,7 @@ def create_cab_booking(body: CabBookingRequest) -> dict:
 def list_cab_bookings(phone: str | None = None, status: str | None = None) -> dict:
     rows = list(CAB_BOOKINGS.values())
     if phone:
-        rows = [b for b in rows if phone.strip() in str(b.get("phone", ""))]
+        rows = [b for b in rows if phone.strip() in str(b.get("phone", "")) or phone_matches(phone, str(b.get("phone", "")))]
     if status:
         rows = [b for b in rows if b.get("status") == status.strip().lower()]
     return {"count": len(rows), "bookings": rows}

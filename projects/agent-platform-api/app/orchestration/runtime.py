@@ -264,16 +264,24 @@ async def _handle_dag_turn(
                 )
             ).scalars().all()
             if step_rows:
-                for sr in step_rows:
-                    actions_performed.append(
-                        {
-                            "tool_name": sr.tool_name or sr.step_key,
-                            "status": sr.status.lower(),
-                            "execution_run_id": str(dag_run.id),
-                        }
-                    )
-                reply = dag_run.final_response or f"Completed {len(step_rows)} workflow step(s) (Run {dag_run.status})."
-                return True, reply
+                has_real_tool_step = any(bool(sr.tool_name) for sr in step_rows)
+                raw_reply = (dag_run.final_response or "").strip()
+                is_stub_reasoning = (
+                    dag_run.status == "COMPLETED"
+                    and not has_real_tool_step
+                    and (not raw_reply or "(reasoning)" in raw_reply or raw_reply.startswith("Completed "))
+                )
+                if not is_stub_reasoning:
+                    for sr in step_rows:
+                        actions_performed.append(
+                            {
+                                "tool_name": sr.tool_name or sr.step_key,
+                                "status": sr.status.lower(),
+                                "execution_run_id": str(dag_run.id),
+                            }
+                        )
+                    reply = raw_reply or f"Completed {len(step_rows)} workflow step(s) (Run {dag_run.status})."
+                    return True, reply
     except Exception as dag_exc:
         logger.warning("Durable orchestration path failed; falling back to tool loop: %s", dag_exc)
         actions_performed.append({"tool_name": "orchestration_fallback", "status": "error", "error": str(dag_exc)[:200]})

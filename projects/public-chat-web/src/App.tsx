@@ -3,6 +3,7 @@ import AnimatedAgentAvatar from './AnimatedAgentAvatar';
 import CallModal from './CallModal';
 import CheckoutView from './CheckoutView';
 import FeedbackCard, { FeedbackPrompt } from './FeedbackCard';
+import FormattedMessage from './FormattedMessage';
 import RichChatBlocks, { UiBlock } from './RichChatBlocks';
 
 interface PastSessionSummary {
@@ -813,7 +814,11 @@ export default function App() {
               border: m.role === 'user' ? 'none' : '1px solid #e2e8f0',
               boxShadow: '0 2px 6px rgba(15,23,42,0.04)',
             }}>
-              <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
+              {m.role === 'assistant' ? (
+                <FormattedMessage text={m.text} />
+              ) : (
+                <div style={{ whiteSpace: 'pre-wrap' }}>{m.text}</div>
+              )}
               {m.id && (
                 <div style={{ marginTop: 4, fontSize: 10, opacity: 0.8 }}>
                   <button type="button" onClick={() => setReplyTo(m)} style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, textDecoration: 'underline' }}>

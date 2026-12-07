@@ -4,6 +4,8 @@ from biz_core.store import (
     HOSPITAL_BILLS,
     HOSPITAL_PATIENTS,
     LAB_REPORTS,
+    lookup_by_phone,
+    phone_matches,
 )
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -98,7 +100,7 @@ def book_appointment(body: AppointmentRequest) -> dict:
 def list_appointments(phone: str | None = None, status: str | None = None) -> dict:
     rows = list(APPOINTMENTS.values())
     if phone:
-        rows = [a for a in rows if phone.strip() in str(a.get("phone", ""))]
+        rows = [a for a in rows if phone.strip() in str(a.get("phone", "")) or phone_matches(phone, str(a.get("phone", "")))]
     if status:
         rows = [a for a in rows if a.get("status") == status.strip().lower()]
     return {"count": len(rows), "appointments": rows}
@@ -133,11 +135,11 @@ def cancel_appointment(appointment_id: str) -> dict:
 
 @router.get("/patients/{phone}/lab-reports", operation_id="get_patient_lab_reports")
 def get_patient_lab_reports(phone: str) -> dict:
-    reports = LAB_REPORTS.get(phone.strip(), [])
+    reports = lookup_by_phone(LAB_REPORTS, phone)
     return {"phone": phone.strip(), "count": len(reports), "reports": reports}
 
 
 @router.get("/patients/{phone}/bills", operation_id="get_patient_bills")
 def get_patient_bills(phone: str) -> dict:
-    bills = HOSPITAL_BILLS.get(phone.strip(), [])
+    bills = lookup_by_phone(HOSPITAL_BILLS, phone)
     return {"phone": phone.strip(), "count": len(bills), "bills": bills}

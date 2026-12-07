@@ -578,7 +578,12 @@ async def build_structured_llm_plan(
             model=model_id,
             temperature=0.1,
         )
-        parsed = ExecutionPlanSchema.model_validate_json(res.content)
+        raw_json = (res.content or "").strip()
+        if raw_json.startswith("```"):
+            raw_json = raw_json.strip("`").lstrip()
+            if raw_json.lower().startswith("json"):
+                raw_json = raw_json[4:].lstrip()
+        parsed = ExecutionPlanSchema.model_validate_json(raw_json)
         steps = [
             PlannedStep(
                 step_key=s.step_key,
