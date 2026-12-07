@@ -368,6 +368,7 @@ async def chat_with_agent(
 async def list_conversations(
     rating_filter: str = "all",
     returning_only: bool = False,
+    status_filter: str = "all",
     auth: AuthContext = Depends(require_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> list[ConversationOut]:
@@ -439,6 +440,12 @@ async def list_conversations(
             continue
         if rating_filter == "high" and (fb is None or fb.rating is None or fb.rating < 4):
             continue
+        if status_filter == "human_assigned" and c.status != "human_assigned":
+            continue
+        if status_filter == "needs_attention":
+            is_low_rated = fb is not None and not fb.dismissed and ((fb.rating is not None and fb.rating <= 2) or fb.sentiment == "negative")
+            if c.status != "human_assigned" and not is_low_rated:
+                continue
 
         out.append(
             ConversationOut(
@@ -538,6 +545,10 @@ async def takeover_conversation(
 
     conv.status = "human_assigned"
     await db.commit()
+    await realtime_hub.broadcast_to_tenant(
+        auth.tenant.id,
+        {"event": "conversation_status", "conversation_id": str(conv.id), "status": conv.status},
+    )
     return {"conversation_id": str(conv.id), "status": conv.status}
 
 
@@ -561,7 +572,93 @@ async def handback_conversation(
 
     conv.status = "ai_active"
     await db.commit()
+    await realtime_hub.broadcast_to_tenant(
+        auth.tenant.id,
+        {"event": "conversation_status", "conversation_id": str(conv.id), "status": conv.status},
+    )
     return {"conversation_id": str(conv.id), "status": conv.status}
+
+
+class SaveFixToKbRequest(BaseModel):
+    question_text: str | None = Field(default=None, max_length=2000)
+    answer_text: str | None = Field(default=None, max_length=8000)
+    expected_keywords: list[str] = Field(default_factory=list)
+    add_eval_case: bool = True
+    handback_to_ai: bool = True
+    knowledge_base_id: UUID | None = None
+
+
+@router.post("/conversations/{conversation_id}/save-fix-to-kb")
+async def save_conversation_fix_to_kb(
+    conversation_id: UUID,
+    body: SaveFixToKbRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """1-click learn from a human takeover reply: ingest into agent's KB + add EvalSuite regression case."""
+    from app.autopilot.knowledge_gaps import save_handoff_fix_to_kb_and_eval
+
+    assert auth.tenant is not None
+    conv = (
+        await db.execute(
+            select(Conversation).where(
+                Conversation.id == conversation_id,
+                Conversation.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conv is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+
+    q_text = (body.question_text or "").strip()
+    a_text = (body.answer_text or "").strip()
+    if not q_text or not a_text:
+        msgs = list(
+            (
+                await db.execute(
+                    select(Message)
+                    .where(Message.conversation_id == conv.id, Message.tenant_id == auth.tenant.id)
+                    .order_by(desc(Message.created_at))
+                )
+            ).scalars().all()
+        )
+        if not q_text:
+            q_text = next((m.content for m in msgs if m.role == "user" and m.content.strip()), "")
+        if not a_text:
+            a_text = next(
+                (m.content for m in msgs if m.provider == "human_operator" and m.content.strip()),
+                next((m.content for m in msgs if m.role == "assistant" and m.content.strip()), ""),
+            )
+
+    try:
+        learned = await save_handoff_fix_to_kb_and_eval(
+            db,
+            tenant_id=auth.tenant.id,
+            agent_id=conv.agent_id,
+            conversation_id=conv.id,
+            question_text=q_text,
+            answer_text=a_text,
+            expected_keywords=body.expected_keywords,
+            add_eval_case=body.add_eval_case,
+            knowledge_base_id=body.knowledge_base_id,
+            actor_user_id=auth.user.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    if body.handback_to_ai:
+        conv.status = "ai_active"
+    await db.commit()
+
+    await realtime_hub.broadcast_to_tenant(
+        auth.tenant.id,
+        {"event": "conversation_status", "conversation_id": str(conv.id), "status": conv.status},
+    )
+    return {
+        "conversation_id": str(conv.id),
+        "status": conv.status,
+        **learned,
+    }
 
 
 @router.post("/conversations/{conversation_id}/operator-reply")

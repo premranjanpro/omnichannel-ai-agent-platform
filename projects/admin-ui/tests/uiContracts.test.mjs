@@ -36,3 +36,23 @@ test('UI components wire Capability Graph, Safe Sync, Pre-Publish Verify, and On
   assert.match(onboarding, /runTenantOnboardingPipeline/);
   assert.match(onboarding, /Run Full Onboarding Pipeline/);
 });
+
+test('App.tsx is modularized into types, navigation utils, components, and page modules', () => {
+  const appCode = fs.readFileSync(path.join(srcDir, 'App.tsx'), 'utf8');
+  assert.ok(appCode.split(/\r?\n/).length < 600, 'App.tsx should stay concise (< 600 lines)');
+  for (const rel of [
+    'types/admin.ts',
+    'constants/modelPresets.ts',
+    'utils/navigation.ts',
+    'components/AuthScreen.tsx',
+    'components/TopNavShell.tsx',
+    'components/AccountModals.tsx',
+    'pages/SuperadminConsolePage.tsx',
+    'pages/ModelsPage.tsx',
+    'pages/RolesPage.tsx',
+    'pages/ApprovalsPage.tsx',
+    'pages/ContactsPage.tsx',
+  ]) {
+    assert.ok(fs.existsSync(path.join(srcDir, rel)), `Missing modular file: ${rel}`);
+  }
+});

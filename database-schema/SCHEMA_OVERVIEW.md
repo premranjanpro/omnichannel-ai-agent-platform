@@ -1,6 +1,6 @@
 # Database Schema Reference (PostgreSQL 16 + pgvector)
 
-> **Alembic Head:** `0037_reconcile_schema_drift` · **Total Tables:** `67` · **RLS-Protected Tables:** `60`
+> **Alembic Head:** `0038_metered_invoices` · **Total Tables:** `68` · **RLS-Protected Tables:** `61`
 
 - Full PostgreSQL DDL (tables, constraints, indexes, pgvector HNSW, and Row-Level Security policies): [`schema.sql`](./schema.sql)
 
@@ -44,7 +44,7 @@ erDiagram
     tenants ||--o{ knowledge_gaps : learns
 ```
 
-## All Tables (67)
+## All Tables (68)
 
 | # | Table | Columns | RLS Enabled | Key Columns |
 | ---: | :--- | ---: | :---: | :--- |
@@ -88,30 +88,31 @@ erDiagram
 | 38 | `mcp_connections` | 20 | Yes | `id`, `tenant_id`, `name`, `transport_type`, `server_url`, `allow_private_network`, ... |
 | 39 | `mcp_execution_logs` | 12 | Yes | `id`, `tenant_id`, `connection_id`, `kind`, `target_name`, `input_summary`, ... |
 | 40 | `messages` | 13 | Yes | `id`, `tenant_id`, `conversation_id`, `role`, `content`, `provider`, ... |
-| 41 | `payment_gateway_configs` | 11 | Yes | `id`, `scope`, `tenant_id`, `provider`, `display_name`, `mode`, ... |
-| 42 | `payment_links` | 19 | Yes | `id`, `short_code`, `scope`, `tenant_id`, `purpose`, `entity_type`, ... |
-| 43 | `payment_transactions` | 13 | No | `id`, `payment_link_id`, `gateway_config_id`, `provider`, `mode`, `provider_order_id`, ... |
-| 44 | `platform_default_configs` | 13 | No | `id`, `key`, `plan`, `is_unlimited`, `monthly_token_limit`, `daily_token_limit`, ... |
-| 45 | `platform_incidents` | 20 | Yes | `id`, `tenant_id`, `source`, `severity`, `fingerprint`, `title`, ... |
-| 46 | `secret_vault_entries` | 7 | Yes | `id`, `tenant_id`, `scope`, `name`, `encrypted_blob`, `created_at`, ... |
-| 47 | `setup_actions` | 25 | Yes | `id`, `tenant_id`, `plan_id`, `key`, `type`, `layer`, ... |
-| 48 | `setup_plans` | 11 | Yes | `id`, `tenant_id`, `blueprint_id`, `version`, `parent_plan_id`, `base_blueprint_version`, ... |
-| 49 | `setup_questions` | 13 | Yes | `id`, `tenant_id`, `plan_id`, `key`, `kind`, `text`, ... |
-| 50 | `tenant_control_configs` | 10 | Yes | `id`, `tenant_id`, `is_unlimited`, `daily_token_limit`, `max_agents`, `max_knowledge_bases`, ... |
-| 51 | `tenant_memberships` | 7 | Yes | `id`, `tenant_id`, `user_id`, `role`, `created_at`, `allowed_menus_json`, ... |
-| 52 | `tenant_plugins` | 7 | Yes | `id`, `tenant_id`, `plugin_id`, `is_enabled`, `config_json`, `vault_entry_id`, ... |
-| 53 | `tenant_roles` | 7 | Yes | `id`, `tenant_id`, `role_key`, `display_name`, `industry`, `description`, ... |
-| 54 | `tenant_setup_locks` | 5 | Yes | `tenant_id`, `plan_id`, `holder`, `lease_expires_at`, `acquired_at` |
-| 55 | `tenant_usage_quotas` | 9 | Yes | `id`, `tenant_id`, `plan`, `monthly_token_limit`, `tokens_used`, `voice_minutes_limit`, ... |
-| 56 | `tenants` | 23 | No | `id`, `name`, `slug`, `status`, `plan`, `created_at`, ... |
-| 57 | `tool_executions` | 13 | Yes | `id`, `tenant_id`, `agent_id`, `conversation_id`, `tool_id`, `tool_name`, ... |
-| 58 | `tool_idempotency_records` | 11 | Yes | `id`, `tenant_id`, `tool_id`, `idempotency_key`, `request_hash`, `status`, ... |
-| 59 | `users` | 12 | No | `id`, `email`, `password_hash`, `full_name`, `is_active`, `is_superadmin`, ... |
-| 60 | `voice_call_events` | 8 | No | `id`, `tenant_id`, `call_id`, `event_type`, `speaker`, `transcript`, ... |
-| 61 | `voice_calls` | 14 | Yes | `id`, `tenant_id`, `voice_channel_id`, `agent_id`, `conversation_id`, `room_name`, ... |
-| 62 | `voice_channels` | 14 | Yes | `id`, `tenant_id`, `agent_id`, `provider`, `livekit_url`, `sip_trunk_uri`, ... |
-| 63 | `wallet_accounts` | 7 | Yes | `id`, `tenant_id`, `owner_type`, `owner_id`, `currency`, `balance_minor`, ... |
-| 64 | `wallet_ledger` | 8 | No | `id`, `wallet_id`, `entry_type`, `amount_minor`, `purpose`, `reference_id`, ... |
-| 65 | `whatsapp_channels` | 11 | Yes | `id`, `tenant_id`, `agent_id`, `waba_id`, `phone_number_id`, `display_phone_number`, ... |
-| 66 | `whatsapp_sessions` | 6 | Yes | `id`, `tenant_id`, `channel_id`, `customer_wa_id`, `last_inbound_at`, `last_outbound_at` |
-| 67 | `whatsapp_templates` | 11 | Yes | `id`, `tenant_id`, `channel_id`, `name`, `category`, `language`, ... |
+| 41 | `metered_invoices` | 20 | Yes | `id`, `tenant_id`, `invoice_number`, `period_start`, `period_end`, `plan_name`, ... |
+| 42 | `payment_gateway_configs` | 11 | Yes | `id`, `scope`, `tenant_id`, `provider`, `display_name`, `mode`, ... |
+| 43 | `payment_links` | 19 | Yes | `id`, `short_code`, `scope`, `tenant_id`, `purpose`, `entity_type`, ... |
+| 44 | `payment_transactions` | 13 | No | `id`, `payment_link_id`, `gateway_config_id`, `provider`, `mode`, `provider_order_id`, ... |
+| 45 | `platform_default_configs` | 13 | No | `id`, `key`, `plan`, `is_unlimited`, `monthly_token_limit`, `daily_token_limit`, ... |
+| 46 | `platform_incidents` | 20 | Yes | `id`, `tenant_id`, `source`, `severity`, `fingerprint`, `title`, ... |
+| 47 | `secret_vault_entries` | 7 | Yes | `id`, `tenant_id`, `scope`, `name`, `encrypted_blob`, `created_at`, ... |
+| 48 | `setup_actions` | 25 | Yes | `id`, `tenant_id`, `plan_id`, `key`, `type`, `layer`, ... |
+| 49 | `setup_plans` | 11 | Yes | `id`, `tenant_id`, `blueprint_id`, `version`, `parent_plan_id`, `base_blueprint_version`, ... |
+| 50 | `setup_questions` | 13 | Yes | `id`, `tenant_id`, `plan_id`, `key`, `kind`, `text`, ... |
+| 51 | `tenant_control_configs` | 10 | Yes | `id`, `tenant_id`, `is_unlimited`, `daily_token_limit`, `max_agents`, `max_knowledge_bases`, ... |
+| 52 | `tenant_memberships` | 7 | Yes | `id`, `tenant_id`, `user_id`, `role`, `created_at`, `allowed_menus_json`, ... |
+| 53 | `tenant_plugins` | 7 | Yes | `id`, `tenant_id`, `plugin_id`, `is_enabled`, `config_json`, `vault_entry_id`, ... |
+| 54 | `tenant_roles` | 7 | Yes | `id`, `tenant_id`, `role_key`, `display_name`, `industry`, `description`, ... |
+| 55 | `tenant_setup_locks` | 5 | Yes | `tenant_id`, `plan_id`, `holder`, `lease_expires_at`, `acquired_at` |
+| 56 | `tenant_usage_quotas` | 9 | Yes | `id`, `tenant_id`, `plan`, `monthly_token_limit`, `tokens_used`, `voice_minutes_limit`, ... |
+| 57 | `tenants` | 23 | No | `id`, `name`, `slug`, `status`, `plan`, `created_at`, ... |
+| 58 | `tool_executions` | 13 | Yes | `id`, `tenant_id`, `agent_id`, `conversation_id`, `tool_id`, `tool_name`, ... |
+| 59 | `tool_idempotency_records` | 11 | Yes | `id`, `tenant_id`, `tool_id`, `idempotency_key`, `request_hash`, `status`, ... |
+| 60 | `users` | 12 | No | `id`, `email`, `password_hash`, `full_name`, `is_active`, `is_superadmin`, ... |
+| 61 | `voice_call_events` | 8 | No | `id`, `tenant_id`, `call_id`, `event_type`, `speaker`, `transcript`, ... |
+| 62 | `voice_calls` | 14 | Yes | `id`, `tenant_id`, `voice_channel_id`, `agent_id`, `conversation_id`, `room_name`, ... |
+| 63 | `voice_channels` | 14 | Yes | `id`, `tenant_id`, `agent_id`, `provider`, `livekit_url`, `sip_trunk_uri`, ... |
+| 64 | `wallet_accounts` | 7 | Yes | `id`, `tenant_id`, `owner_type`, `owner_id`, `currency`, `balance_minor`, ... |
+| 65 | `wallet_ledger` | 8 | No | `id`, `wallet_id`, `entry_type`, `amount_minor`, `purpose`, `reference_id`, ... |
+| 66 | `whatsapp_channels` | 11 | Yes | `id`, `tenant_id`, `agent_id`, `waba_id`, `phone_number_id`, `display_phone_number`, ... |
+| 67 | `whatsapp_sessions` | 6 | Yes | `id`, `tenant_id`, `channel_id`, `customer_wa_id`, `last_inbound_at`, `last_outbound_at` |
+| 68 | `whatsapp_templates` | 11 | Yes | `id`, `tenant_id`, `channel_id`, `name`, `category`, `language`, ... |

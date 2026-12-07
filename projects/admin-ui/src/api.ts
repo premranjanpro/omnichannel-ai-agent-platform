@@ -19,7 +19,12 @@ export async function apiRequest<T>(
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || `Request failed (${res.status})`);
+    const msg = Array.isArray(err.detail)
+      ? err.detail.map((d: { msg?: string }) => d?.msg || JSON.stringify(d)).join('; ')
+      : typeof err.detail === 'string'
+        ? err.detail
+        : JSON.stringify(err.detail || res.statusText);
+    throw new Error(msg || `Request failed (${res.status})`);
   }
   return res.json() as Promise<T>;
 }

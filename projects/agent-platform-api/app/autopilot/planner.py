@@ -314,18 +314,31 @@ async def build_setup_plan(
                     tool_seq.append(t_name)
         wf_name = f"{blueprint.business_name} — {journey.key}"[:120]
         if tool_seq and wf_name.lower() not in state.flow_names:
+            branches: list[dict[str, Any]] = []
+            if any(step.on_fail in {"handoff", "ask_human"} for step in journey.steps):
+                branches.append(
+                    {
+                        "after_step": len(tool_seq),
+                        "variable": "requires_escalation",
+                        "operator": "equals",
+                        "value": True,
+                        "true_outcome": "approval",
+                        "true_label": "Escalate high-impact request for operator sign-off",
+                    }
+                )
             specs.append(
                 _make_action(
                     key=f"workflow.{journey.key}",
                     action_type="generate_workflow",
                     title=f"Generate workflow '{journey.key}'",
-                    why="Automates multi-step journey with approval & retry guardrails.",
+                    why="Automates multi-step journey with conditional branching, approval & retry guardrails.",
                     payload={
                         "name": wf_name,
                         "description": f"Auto-generated workflow for {journey.key}",
                         "agent_slug": target_wf_slug,
                         "tool_sequence": tool_seq,
                         "reply_template": f"Completed {journey.key} for {{{{input_text}}}}",
+                        "branches": branches,
                     },
                     depends_on=api_dep + created_agent_deps.get(target_wf_slug, []),
                 )

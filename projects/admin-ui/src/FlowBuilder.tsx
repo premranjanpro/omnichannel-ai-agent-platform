@@ -978,11 +978,47 @@ export default function FlowBuilder({ token, agentId }: FlowBuilderProps) {
 
             {String(selectedNode.data?.nodeType) === 'condition' && (
               <>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>Branch Expression (True / False)</label>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>State Variable (e.g. amount, step_1_out.status)</label>
                 <input
-                  value={String(selectedNode.data?.conditionExpr || '')}
-                  onChange={(e) => updateNodeData(selectedNode.id, { conditionExpr: e.target.value })}
-                  placeholder='e.g. budget >= 25000 or intent == "book"'
+                  value={String(selectedNode.data?.variable || '')}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    const op = String(selectedNode.data?.operator || 'equals');
+                    const val = String(selectedNode.data?.value ?? '');
+                    updateNodeData(selectedNode.id, { variable: v, conditionExpr: `${v} ${op} ${val}` });
+                  }}
+                  placeholder="e.g. step_1_out.fare or intent"
+                />
+                <label style={{ fontSize: 12, fontWeight: 600 }}>Operator</label>
+                <select
+                  value={String(selectedNode.data?.operator || 'equals')}
+                  onChange={(e) => {
+                    const op = e.target.value;
+                    const v = String(selectedNode.data?.variable || '');
+                    const val = String(selectedNode.data?.value ?? '');
+                    updateNodeData(selectedNode.id, { operator: op, conditionExpr: `${v} ${op} ${val}` });
+                  }}
+                >
+                  <option value="equals">equals (==)</option>
+                  <option value="neq">not equals (!=)</option>
+                  <option value="contains">contains</option>
+                  <option value="gt">greater than (&gt;)</option>
+                  <option value="gte">greater or equal (&gt;=)</option>
+                  <option value="lt">less than (&lt;)</option>
+                  <option value="lte">less or equal (&lt;=)</option>
+                  <option value="in">in comma-list</option>
+                  <option value="not_empty">is not empty</option>
+                </select>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>Expected Value</label>
+                <input
+                  value={String(selectedNode.data?.value ?? '')}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const v = String(selectedNode.data?.variable || '');
+                    const op = String(selectedNode.data?.operator || 'equals');
+                    updateNodeData(selectedNode.id, { value: val, conditionExpr: `${v} ${op} ${val}` });
+                  }}
+                  placeholder="e.g. 25000 or book"
                 />
               </>
             )}

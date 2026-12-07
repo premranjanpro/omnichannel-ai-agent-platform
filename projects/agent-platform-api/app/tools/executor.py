@@ -229,6 +229,46 @@ async def execute_api_tool(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ToolRunResult:
     """Execute a registered API tool with policy, schema validation, auth injection, SSRF check, retries, idempotency, and audit log."""
+    from app.core.telemetry import trace_span
+
+    with trace_span(
+        "tool.http_execute",
+        tenant_id=tenant_id,
+        attributes={"tool_name": tool.name, "method": tool.http_method, "sandbox": sandbox_mode},
+    ):
+        return await _execute_api_tool_impl(
+            db,
+            tenant_id=tenant_id,
+            tool=tool,
+            connection=connection,
+            arguments=arguments,
+            agent_id=agent_id,
+            conversation_id=conversation_id,
+            sandbox_mode=sandbox_mode,
+            confirmed=confirmed,
+            idempotency_key=idempotency_key,
+            caller_role=caller_role,
+            approval_payload_hash=approval_payload_hash,
+            transport=transport,
+        )
+
+
+async def _execute_api_tool_impl(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    tool: ApiTool,
+    connection: ApiConnection,
+    arguments: dict[str, Any],
+    agent_id: UUID | None = None,
+    conversation_id: UUID | None = None,
+    sandbox_mode: bool = False,
+    confirmed: bool = False,
+    idempotency_key: str | None = None,
+    caller_role: str = "operator",
+    approval_payload_hash: str | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> ToolRunResult:
     from app.tools.policy import compute_approval_payload_hash, evaluate_tool_policy
 
     if not sandbox_mode:

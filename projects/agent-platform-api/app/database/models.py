@@ -1659,3 +1659,32 @@ class ConversationFeedback(Base):
     sentiment: Mapped[str] = mapped_column(String(24), default="neutral", nullable=False)
     conversation_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class MeteredInvoice(Base):
+    """Durable monthly metered subscription & token-overage invoice generated from CostLedgerEntry."""
+
+    __tablename__ = "metered_invoices"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    invoice_number: Mapped[str] = mapped_column(String(48), unique=True, nullable=False)
+    period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    plan_name: Mapped[str] = mapped_column(String(32), default="starter", nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
+    included_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    overage_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    base_amount_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    overage_amount_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    tax_amount_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    total_amount_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    line_items_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="issued", nullable=False, index=True)
+    payment_ref: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

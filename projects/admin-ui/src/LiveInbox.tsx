@@ -82,7 +82,7 @@ function ratingBadgeColors(rating: number): { bg: string; fg: string } {
 
 export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveInboxProps) {
   const [channelFilter, setChannelFilter] = useState(defaultChannelFilter);
-  const [viewFilter, setViewFilter] = useState<'all' | 'rated' | 'low' | 'returning'>('all');
+  const [viewFilter, setViewFilter] = useState<'all' | 'attention' | 'rated' | 'low' | 'returning'>('all');
   const [conversations, setConversations] = useState<ConvItem[]>([]);
   const [selectedConvId, setSelectedConvId] = useState<string>('');
   const [messages, setMessages] = useState<MsgItem[]>([]);
@@ -91,9 +91,17 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
   const [inspectedMsg, setInspectedMsg] = useState<MsgItem | null>(null);
   const [replyTo, setReplyTo] = useState<MsgItem | null>(null);
   const [opText, setOpText] = useState('');
+  const [learnOpen, setLearnOpen] = useState(false);
+  const [learnQ, setLearnQ] = useState('');
+  const [learnA, setLearnA] = useState('');
+  const [learnEval, setLearnEval] = useState(true);
+  const [learnHandback, setLearnHandback] = useState(true);
+  const [learnSaving, setLearnSaving] = useState(false);
+  const [learnNotice, setLearnNotice] = useState('');
 
   async function loadConversations() {
     const params = new URLSearchParams();
+    if (viewFilter === 'attention') params.set('status_filter', 'needs_attention');
     if (viewFilter === 'rated') params.set('rating_filter', 'rated');
     if (viewFilter === 'low') params.set('rating_filter', 'low');
     if (viewFilter === 'returning') params.set('returning_only', 'true');
@@ -196,12 +204,52 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
     await loadConversations();
   }
 
+  function openQuickLearn(customAnswer?: string) {
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    const lastOp = customAnswer ?? ([...messages].reverse().find((m) => m.provider === 'human_operator')?.content || opText);
+    setLearnQ(lastUser?.content || '');
+    setLearnA(lastOp || '');
+    setLearnNotice('');
+    setLearnOpen(true);
+  }
+
+  async function handleSaveFixToKb(e: FormEvent) {
+    e.preventDefault();
+    if (!activeConv || !learnQ.trim() || !learnA.trim()) return;
+    setLearnSaving(true);
+    setLearnNotice('');
+    try {
+      const res = await apiRequest<{ eval_case_added: boolean; status: string }>(
+        `/api/v1/conversations/${activeConv.id}/save-fix-to-kb`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            question_text: learnQ.trim(),
+            answer_text: learnA.trim(),
+            add_eval_case: learnEval,
+            handback_to_ai: learnHandback,
+          }),
+        },
+        token,
+      );
+      setLearnOpen(false);
+      setLearnNotice(
+        `Saved to Agent KB${res.eval_case_added ? ' & Eval Regression Suite' : ''}${res.status === 'ai_active' ? ' • Handed back to AI' : ''}`,
+      );
+      await loadConversations();
+    } catch (err) {
+      setLearnNotice(err instanceof Error ? err.message : 'Failed to save fix');
+    } finally {
+      setLearnSaving(false);
+    }
+  }
+
   return (
     <div style={{ display: 'grid', gridTemplateColumns: '310px 1fr 320px', gap: 12, height: '75vh' }}>
       {/* Left: Sessions List with Feedback & Returning Filters */}
       <div style={{ border: '1px solid #e5e7eb', borderRadius: 10, padding: 10, overflowY: 'auto', background: '#fff' }}>
         <div style={{ display: 'flex', gap: 4, marginBottom: 6, flexWrap: 'wrap' }}>
-          {(['all', 'rated', 'low', 'returning'] as const).map((vf) => (
+          {(['all', 'attention', 'rated', 'low', 'returning'] as const).map((vf) => (
             <button
               key={vf}
               onClick={() => setViewFilter(vf)}
@@ -216,7 +264,7 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
                 fontWeight: 600,
               }}
             >
-              {vf === 'all' ? 'All Chats' : vf === 'rated' ? '★ Rated' : vf === 'low' ? '⚠ Low 1–2★' : '🔁 Returning'}
+              {vf === 'all' ? 'All Chats' : vf === 'attention' ? '🆘 Human Queue' : vf === 'rated' ? '★ Rated' : vf === 'low' ? '⚠ Low 1–2★' : '🔁 Returning'}
             </button>
           ))}
         </div>
@@ -310,11 +358,44 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
             )}
           </div>
           {activeConv && (
-            <button onClick={toggleTakeover} style={{ padding: '5px 10px', borderRadius: 6, border: '1px solid #d1d5db', cursor: 'pointer', fontSize: 12 }}>
-              {activeConv.status === 'human_assigned' ? 'Hand Back to AI' : 'Take Over'}
-            </button>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <button
+                type="button"
+                onClick={() => openQuickLearn()}
+                style={{ padding: '5px 10px', borderRadius: 6, border: '1px solid #a5b4fc', background: '#eef2ff', color: '#3730a3', cursor: 'pointer', fontSize: 12, fontWeight: 600 }}
+              >
+                🧠 Save Fix → KB &amp; Eval
+              </button>
+              <button
+                type="button"
+                onClick={toggleTakeover}
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: 6,
+                  border: `1px solid ${activeConv.status === 'human_assigned' ? '#f59e0b' : '#d1d5db'}`,
+                  background: activeConv.status === 'human_assigned' ? '#fef3c7' : '#fff',
+                  color: activeConv.status === 'human_assigned' ? '#92400e' : '#0f172a',
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  fontWeight: 600,
+                }}
+              >
+                {activeConv.status === 'human_assigned' ? 'Hand Back to AI' : 'Take Over'}
+              </button>
+            </div>
           )}
         </div>
+
+        {activeConv?.status === 'human_assigned' && (
+          <div style={{ padding: '6px 14px', background: '#fef3c7', borderBottom: '1px solid #fde68a', fontSize: 12, color: '#92400e', fontWeight: 600 }}>
+            AI auto-replies paused — Human Handoff Active. Reply below or click &quot;Save Fix → KB &amp; Eval&quot; when resolved.
+          </div>
+        )}
+        {learnNotice && (
+          <div style={{ padding: '6px 14px', background: '#ecfdf5', borderBottom: '1px solid #a7f3d0', fontSize: 12, color: '#065f46', fontWeight: 600 }}>
+            ✓ {learnNotice}
+          </div>
+        )}
 
         {/* Contextual Customer Feedback Card */}
         {activeConv?.feedback && !activeConv.feedback.dismissed && activeConv.feedback.rating && (
@@ -370,22 +451,54 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
                   <span>{m.provider || m.role}{m.model ? `/${m.model}` : ''}</span>
                   <button type="button" onClick={() => setReplyTo(m)} style={{ fontSize: 10, cursor: 'pointer' }}>Reply</button>
                   {m.role === 'assistant' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInspectedMsg(m);
-                        setRightTab('inspect');
-                      }}
-                      style={{ fontSize: 10, cursor: 'pointer', color: '#4f46e5' }}
-                    >
-                      Why this reply?
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInspectedMsg(m);
+                          setRightTab('inspect');
+                        }}
+                        style={{ fontSize: 10, cursor: 'pointer', color: '#4f46e5' }}
+                      >
+                        Why this reply?
+                      </button>
+                      {m.provider === 'human_operator' && (
+                        <button
+                          type="button"
+                          onClick={() => openQuickLearn(m.content)}
+                          style={{ fontSize: 10, cursor: 'pointer', color: '#047857', fontWeight: 700 }}
+                        >
+                          Save as KB Fix
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
             </div>
           ))}
         </div>
+        {learnOpen && activeConv && (
+          <form onSubmit={handleSaveFixToKb} style={{ padding: 12, background: '#f8fafc', borderTop: '1px solid #cbd5e1', display: 'grid', gap: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 12, color: '#1e1b4b' }}>1-Click Learn: Turn Human Fix into Permanent AI Knowledge &amp; Eval Case</strong>
+              <button type="button" onClick={() => setLearnOpen(false)} style={{ fontSize: 11, background: 'none', border: 'none', cursor: 'pointer' }}>Close</button>
+            </div>
+            <input value={learnQ} onChange={(e) => setLearnQ(e.target.value)} placeholder="Customer Question" required style={{ padding: 7, borderRadius: 6, border: '1px solid #cbd5e1', fontSize: 12 }} />
+            <textarea rows={2} value={learnA} onChange={(e) => setLearnA(e.target.value)} placeholder="Verified Answer / Policy" required style={{ padding: 7, borderRadius: 6, border: '1px solid #cbd5e1', fontSize: 12 }} />
+            <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', fontSize: 12 }}>
+              <label style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                <input type="checkbox" checked={learnEval} onChange={(e) => setLearnEval(e.target.checked)} /> Add Eval Regression Case
+              </label>
+              <label style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                <input type="checkbox" checked={learnHandback} onChange={(e) => setLearnHandback(e.target.checked)} /> Hand Back to AI
+              </label>
+              <button type="submit" disabled={learnSaving} style={{ marginLeft: 'auto', padding: '6px 12px', borderRadius: 6, border: 'none', background: '#047857', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
+                {learnSaving ? 'Saving...' : 'Save Fix → KB & Eval'}
+              </button>
+            </div>
+          </form>
+        )}
         <form onSubmit={sendOperatorReply} style={{ padding: 10, borderTop: '1px solid #e5e7eb' }}>
           {replyTo && (
             <div style={{ fontSize: 11, background: '#f1f5f9', padding: '4px 8px', borderRadius: 6, marginBottom: 6, display: 'flex', justifyContent: 'space-between' }}>

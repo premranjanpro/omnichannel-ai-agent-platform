@@ -23,7 +23,7 @@ from app.llm.base import ChatMessage
 from app.llm.factory import get_llm_provider
 from app.ops.blueprints import INDUSTRY_BLUEPRINTS
 from app.orchestration.runtime import CanonicalMessage, run_agent_turn
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -701,3 +701,16 @@ async def get_orchestration_metrics(
         "planner_fallback_count": fallback_count,
         "planner_fallback_rate": round(fallback_count / total, 4) if total else 0.0,
     }
+
+
+@router.get("/ops/traces")
+async def list_recent_otel_traces(
+    trace_id: str | None = Query(default=None),
+    limit: int = Query(default=40, ge=1, le=200),
+    auth: AuthContext = Depends(require_tenant),
+) -> list[dict[str, Any]]:
+    """Return recent W3C TraceContext / OpenTelemetry spans scoped to the active tenant."""
+    from app.core.telemetry import get_recent_traces
+
+    assert auth.tenant is not None
+    return get_recent_traces(tenant_id=auth.tenant.id, trace_id=trace_id, limit=limit)

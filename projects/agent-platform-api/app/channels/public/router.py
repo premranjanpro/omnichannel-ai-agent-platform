@@ -502,7 +502,7 @@ async def get_public_feedback_prompt(
         agent=agent,
         conversation=conv,
         actions_performed=[],
-        paused_for_human=(conv.status == "human_takeover"),
+        paused_for_human=(conv.status in {"human_assigned", "human_takeover"}),
         idle_trigger=True,
     )
     return {"feedback_prompt": fp.model_dump() if fp else None}

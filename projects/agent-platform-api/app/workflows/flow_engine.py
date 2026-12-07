@@ -1,4 +1,5 @@
 import re
+import time
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -33,6 +34,7 @@ SUPPORTED_NODE_TYPES = {
     "condition",
     "call_tool",
     "approval_action",
+    "end",
 }
 _RETRYABLE_TOOL_STATUSES = {"error", "timeout", "http_error"}
 
@@ -61,20 +63,82 @@ def _interpolate(val: Any, state: dict[str, Any]) -> Any:
     return val
 
 
-def _eval_condition(state: dict[str, Any], cfg: dict[str, Any]) -> bool:
-    var_name = str(cfg.get("variable", ""))
-    op = str(cfg.get("operator", "equals"))
+_EXPR_RE = re.compile(
+    r"^\s*([a-zA-Z0-9_.]+)\s*(==|!=|>=|<=|>|<|contains|in)\s*(.+?)\s*$"
+)
+
+
+def _strip_literal(raw: str) -> Any:
+    s = raw.strip()
+    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
+        return s[1:-1]
+    low = s.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    try:
+        return float(s) if "." in s else int(s)
+    except ValueError:
+        return s
+
+
+def _resolve_condition_spec(cfg: dict[str, Any]) -> tuple[str, str, Any]:
+    var_name = str(cfg.get("variable") or "").strip()
+    op = str(cfg.get("operator") or "").strip().lower()
     expected = cfg.get("value")
+    if not var_name and cfg.get("conditionExpr"):
+        m = _EXPR_RE.match(str(cfg["conditionExpr"]))
+        if m:
+            var_name = m.group(1)
+            op = m.group(2).lower()
+            expected = _strip_literal(m.group(3))
+        else:
+            var_name = str(cfg["conditionExpr"]).strip()
+            op = op or "truthy"
+    return var_name, (op or "equals"), expected
+
+
+def _eval_condition(state: dict[str, Any], cfg: dict[str, Any]) -> bool:
+    var_name, op, expected = _resolve_condition_spec(cfg)
     actual = _lookup_path(state, var_name) if "." in var_name else state.get(var_name)
-    if op == "equals":
+    op_map = {
+        "==": "equals",
+        "eq": "equals",
+        "!=": "neq",
+        "not_equals": "neq",
+        ">": "gt",
+        ">=": "gte",
+        "<": "lt",
+        "<=": "lte",
+    }
+    norm_op = op_map.get(op, op)
+    if norm_op == "equals":
         return str(actual).lower() == str(expected).lower()
-    if op == "contains":
+    if norm_op == "neq":
+        return str(actual).lower() != str(expected).lower()
+    if norm_op == "contains":
         return str(expected).lower() in str(actual or "").lower()
-    if op == "gt":
+    if norm_op == "in":
+        items = [x.strip().lower() for x in str(expected or "").split(",") if x.strip()]
+        return str(actual or "").strip().lower() in items
+    if norm_op in {"gt", "gte", "lt", "lte"}:
         try:
-            return float(actual) > float(expected)
+            a_num = float(actual)
+            e_num = float(expected)
         except (TypeError, ValueError):
             return False
+        if norm_op == "gt":
+            return a_num > e_num
+        if norm_op == "gte":
+            return a_num >= e_num
+        if norm_op == "lt":
+            return a_num < e_num
+        return a_num <= e_num
+    if norm_op == "not_empty":
+        return actual is not None and str(actual).strip() != ""
+    if norm_op == "empty":
+        return actual is None or str(actual).strip() == ""
     return bool(actual)
 
 
@@ -328,9 +392,17 @@ async def _run_from_node(
         node_type = node.get("type", "ai_reply")
         cfg = node.get("data") or {}
         next_edge_label: str | None = None
+        step_t0 = time.perf_counter()
 
         if node_type == "trigger":
-            trace.append({"node_id": current_id, "type": "trigger", "status": "ok"})
+            trace.append(
+                {
+                    "node_id": current_id,
+                    "type": "trigger",
+                    "status": "ok",
+                    "duration_ms": int((time.perf_counter() - step_t0) * 1000),
+                }
+            )
 
         elif node_type == "ask_input":
             var_name = str(cfg.get("variable") or cfg.get("varKey") or "user_input").strip() or "user_input"
@@ -406,10 +478,13 @@ async def _run_from_node(
                     "type": "ai_reply",
                     "status": "ok",
                     "reply": res.reply[:200],
+                    "duration_ms": int((time.perf_counter() - step_t0) * 1000),
                 }
             )
 
         elif node_type == "condition":
+            var_name, cond_op, cond_val = _resolve_condition_spec(cfg)
+            actual = _lookup_path(state, var_name) if "." in var_name else state.get(var_name)
             matched = _eval_condition(state, cfg)
             next_edge_label = "true" if matched else "false"
             trace.append(
@@ -417,7 +492,11 @@ async def _run_from_node(
                     "node_id": current_id,
                     "type": "condition",
                     "matched": matched,
+                    "branch_taken": next_edge_label,
+                    "expression": f"{var_name} {cond_op} {cond_val!r}",
+                    "actual_preview": str(actual)[:120] if actual is not None else "",
                     "status": "ok",
+                    "duration_ms": int((time.perf_counter() - step_t0) * 1000),
                 }
             )
 
@@ -609,6 +688,8 @@ async def _run_from_node(
                     "tool_name": tool_name,
                     "status": tool_res.status,
                     "attempts": attempts,
+                    "duration_ms": int((time.perf_counter() - step_t0) * 1000),
+                    "output_preview": str(tool_res.data)[:160] if tool_res.data is not None else "",
                 }
             )
             if tool_res.status == "success":
@@ -622,19 +703,30 @@ async def _run_from_node(
                     )
                     state["_compensation_stack"] = comp_stack
             else:
-                await _run_compensation_tools(
-                    db,
-                    flow=flow,
-                    run=run,
-                    current_id=current_id,
-                    state=state,
-                    trace=trace,
-                    cfg=cfg,
-                    transport=transport,
+                error_edge = next(
+                    (
+                        e
+                        for e in edges
+                        if e.get("source") == current_id and str(e.get("label", "")).lower() == "error"
+                    ),
+                    None,
                 )
-                run.status = "failed"
-                run.current_node_id = current_id
-                break
+                if error_edge is not None and cfg.get("on_error") == "branch":
+                    next_edge_label = "error"
+                else:
+                    await _run_compensation_tools(
+                        db,
+                        flow=flow,
+                        run=run,
+                        current_id=current_id,
+                        state=state,
+                        trace=trace,
+                        cfg=cfg,
+                        transport=transport,
+                    )
+                    run.status = "failed"
+                    run.current_node_id = current_id
+                    break
 
         elif node_type == "approval_action":
             to_email = str(_interpolate(cfg.get("to_email") or state.get("to_email") or "parent@example.com", state))
@@ -668,6 +760,24 @@ async def _run_from_node(
                 state=state,
                 trace=trace,
             )
+
+        elif node_type == "end":
+            outcome = str(_interpolate(cfg.get("outcome") or "completed", state))
+            if cfg.get("reply"):
+                state["last_reply"] = str(_interpolate(cfg["reply"], state))
+            state["flow_outcome"] = outcome
+            trace.append(
+                {
+                    "node_id": current_id,
+                    "type": "end",
+                    "outcome": outcome,
+                    "status": "ok",
+                    "duration_ms": int((time.perf_counter() - step_t0) * 1000),
+                }
+            )
+            run.current_node_id = None
+            run.status = "completed"
+            break
 
         else:
             trace.append(
@@ -745,16 +855,25 @@ async def execute_flow_graph(
     db.add(run)
     await db.flush()
 
-    return await _run_from_node(
-        db,
-        flow=flow,
-        run=run,
-        start_node_id=trigger_node["id"],
-        state=state,
-        trace=trace,
-        max_steps=max_steps,
-        transport=transport,
-    )
+    from app.core.telemetry import trace_span
+
+    with trace_span(
+        "flow.execute",
+        tenant_id=flow.tenant_id,
+        attributes={"flow_id": str(flow.id), "flow_run_id": str(run.id), "flow_name": flow.name},
+    ) as span:
+        executed = await _run_from_node(
+            db,
+            flow=flow,
+            run=run,
+            start_node_id=trigger_node["id"],
+            state=state,
+            trace=trace,
+            max_steps=max_steps,
+            transport=transport,
+        )
+        span["attributes"]["run_status"] = executed.status
+        return executed
 
 
 async def resume_flow_run(

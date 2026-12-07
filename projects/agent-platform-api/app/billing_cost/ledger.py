@@ -1,10 +1,10 @@
 from datetime import UTC, datetime, timedelta
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from app.core.redis_client import get_sync_redis
-from app.database.models import AIModelConfig, CostLedgerEntry, TenantUsageQuota
+from app.database.models import AIModelConfig, AuditLog, CostLedgerEntry, MeteredInvoice, TenantUsageQuota
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 USD_TO_INR = 84.0
@@ -301,3 +301,177 @@ async def create_usage_invoice_preview(
         "base_inr": base_inr,
         "total_invoice_inr": total_inr,
     }
+
+
+def _serialize_invoice(inv: MeteredInvoice) -> dict:
+    return {
+        "id": str(inv.id),
+        "tenant_id": str(inv.tenant_id),
+        "invoice_number": inv.invoice_number,
+        "period_start": inv.period_start.isoformat() if inv.period_start else "",
+        "period_end": inv.period_end.isoformat() if inv.period_end else "",
+        "plan_name": inv.plan_name,
+        "currency": inv.currency,
+        "included_tokens": inv.included_tokens,
+        "total_tokens": inv.total_tokens,
+        "overage_tokens": inv.overage_tokens,
+        "base_amount_inr": inv.base_amount_inr,
+        "overage_amount_inr": inv.overage_amount_inr,
+        "tax_amount_inr": inv.tax_amount_inr,
+        "total_amount_inr": inv.total_amount_inr,
+        "line_items": list(inv.line_items_json or []),
+        "status": inv.status,
+        "payment_ref": inv.payment_ref,
+        "issued_at": inv.issued_at.isoformat() if inv.issued_at else "",
+        "paid_at": inv.paid_at.isoformat() if inv.paid_at else None,
+    }
+
+
+async def issue_metered_invoice(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    plan_name: str,
+    days: int = 30,
+    tax_rate_pct: float = 18.0,
+    actor_user_id: UUID | None = None,
+) -> dict:
+    """Aggregate CostLedgerEntry usage into a durable MeteredInvoice with line items & GST/tax."""
+    now = datetime.now(UTC)
+    since = now - timedelta(days=days)
+    entries = (
+        await db.execute(
+            select(CostLedgerEntry).where(
+                CostLedgerEntry.tenant_id == tenant_id,
+                CostLedgerEntry.created_at >= since,
+            )
+        )
+    ).scalars().all()
+
+    total_tokens = sum(int(e.input_tokens or 0) + int(e.output_tokens or 0) for e in entries)
+    overage = calculate_plan_overage_inr(plan_name, total_tokens)
+    plan_key = str(overage["plan"])
+    cfg = PLAN_DEFINITIONS.get(plan_key, PLAN_DEFINITIONS["starter"])
+    base_inr = round(float(cfg["monthly_base_inr"]), 2)
+    overage_inr = round(float(overage["overage_inr"]), 2)
+    subtotal_inr = round(base_inr + overage_inr, 2)
+    tax_inr = round(subtotal_inr * (max(0.0, tax_rate_pct) / 100.0), 2)
+    total_inr = round(subtotal_inr + tax_inr, 2)
+
+    by_tier: dict[str, dict[str, float | int]] = {}
+    for e in entries:
+        tier_key = f"{e.category or 'llm'}:{e.model_tier or 'standard'}"
+        bucket = by_tier.setdefault(tier_key, {"tokens": 0, "cost_inr": 0.0, "calls": 0})
+        bucket["tokens"] = int(bucket["tokens"]) + int(e.input_tokens or 0) + int(e.output_tokens or 0)
+        bucket["cost_inr"] = round(float(bucket["cost_inr"]) + float(e.actual_cost_inr or 0.0), 4)
+        bucket["calls"] = int(bucket["calls"]) + 1
+
+    line_items = [
+        {
+            "code": f"PLAN-{plan_key.upper()}",
+            "description": f"{plan_key.title()} Subscription Base ({int(overage['included_tokens']):,} included tokens)",
+            "quantity": 1,
+            "amount_inr": base_inr,
+        },
+        {
+            "code": "USAGE-OVERAGE",
+            "description": f"Metered token overage ({int(overage['overage_tokens']):,} tokens)",
+            "quantity": int(overage["overage_tokens"]),
+            "amount_inr": overage_inr,
+        },
+    ]
+    for tier_key, stats in sorted(by_tier.items()):
+        line_items.append(
+            {
+                "code": f"METER-{tier_key.upper()}",
+                "description": f"Telemetry usage ({tier_key}, {stats['calls']} calls, {int(stats['tokens']):,} tokens)",
+                "quantity": int(stats["tokens"]),
+                "amount_inr": 0.0,
+                "tracked_provider_cost_inr": float(stats["cost_inr"]),
+            }
+        )
+    if tax_inr > 0:
+        line_items.append(
+            {
+                "code": "TAX-GST",
+                "description": f"Taxes / GST ({tax_rate_pct:.1f}%)",
+                "quantity": 1,
+                "amount_inr": tax_inr,
+            }
+        )
+
+    inv_num = f"INV-{now.strftime('%Y%m')}-{uuid4().hex[:8].upper()}"
+    inv = MeteredInvoice(
+        tenant_id=tenant_id,
+        invoice_number=inv_num,
+        period_start=since,
+        period_end=now,
+        plan_name=plan_key,
+        currency="INR",
+        included_tokens=int(overage["included_tokens"]),
+        total_tokens=total_tokens,
+        overage_tokens=int(overage["overage_tokens"]),
+        base_amount_inr=base_inr,
+        overage_amount_inr=overage_inr,
+        tax_amount_inr=tax_inr,
+        total_amount_inr=total_inr,
+        line_items_json=line_items,
+        status="issued",
+        issued_at=now,
+    )
+    db.add(inv)
+    await db.flush()
+    db.add(
+        AuditLog(
+            tenant_id=tenant_id,
+            actor_user_id=actor_user_id,
+            action="billing.metered_invoice_issued",
+            target_type="metered_invoice",
+            target_id=str(inv.id),
+            details_json={"invoice_number": inv_num, "total_amount_inr": total_inr, "total_tokens": total_tokens},
+        )
+    )
+    await db.commit()
+    await db.refresh(inv)
+    return _serialize_invoice(inv)
+
+
+async def list_metered_invoices(db: AsyncSession, *, tenant_id: UUID, limit: int = 25) -> list[dict]:
+    rows = (
+        await db.execute(
+            select(MeteredInvoice)
+            .where(MeteredInvoice.tenant_id == tenant_id)
+            .order_by(desc(MeteredInvoice.created_at))
+            .limit(limit)
+        )
+    ).scalars().all()
+    return [_serialize_invoice(r) for r in rows]
+
+
+async def mark_metered_invoice_paid(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    invoice_id: UUID,
+    payment_ref: str = "",
+    actor_user_id: UUID | None = None,
+) -> dict:
+    inv = await db.get(MeteredInvoice, invoice_id)
+    if inv is None or inv.tenant_id != tenant_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invoice not found")
+    inv.status = "paid"
+    inv.payment_ref = (payment_ref or inv.payment_ref or f"MANUAL-{inv.invoice_number}")[:120]
+    inv.paid_at = datetime.now(UTC)
+    db.add(
+        AuditLog(
+            tenant_id=tenant_id,
+            actor_user_id=actor_user_id,
+            action="billing.metered_invoice_paid",
+            target_type="metered_invoice",
+            target_id=str(inv.id),
+            details_json={"invoice_number": inv.invoice_number, "payment_ref": inv.payment_ref},
+        )
+    )
+    await db.commit()
+    await db.refresh(inv)
+    return _serialize_invoice(inv)

@@ -3,6 +3,7 @@ from typing import Any
 from uuid import UUID
 
 from app.auth.deps import AuthContext, require_permission, require_superadmin, require_tenant
+from app.core.governance import mask_sensitive_payload
 from app.database.models import Agent, ApprovalRequest, AuditLog, EmailDraft, Flow, FlowRun
 from app.database.session import get_db
 from app.email.service import create_email_draft_with_approval, execute_approved_email
@@ -378,13 +379,50 @@ async def run_flow(
     }
 
 
+@router.get("/workflows/runs")
+async def list_flow_runs(
+    limit: int = Query(default=25, ge=1, le=100),
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """List recent deterministic FlowRun executions for visual step replay."""
+    assert auth.tenant is not None
+    rows = (
+        await db.execute(
+            select(FlowRun, Flow.name)
+            .join(Flow, Flow.id == FlowRun.flow_id, isouter=True)
+            .where(FlowRun.tenant_id == auth.tenant.id)
+            .order_by(desc(FlowRun.created_at))
+            .limit(limit)
+        )
+    ).all()
+    out: list[dict[str, Any]] = []
+    for run, flow_name in rows:
+        trace = list(run.steps_trace_json or [])
+        last_err = next((str(s.get("error") or "") for s in reversed(trace) if s.get("error")), "")
+        out.append(
+            {
+                "flow_run_id": str(run.id),
+                "flow_id": str(run.flow_id),
+                "flow_name": flow_name or "Workflow",
+                "status": run.status,
+                "current_node_id": run.current_node_id,
+                "steps_count": len(trace),
+                "last_error": last_err,
+                "created_at": run.created_at.isoformat() if run.created_at else "",
+                "updated_at": run.updated_at.isoformat() if run.updated_at else "",
+            }
+        )
+    return out
+
+
 @router.get("/workflows/runs/{run_id}")
 async def get_flow_run(
     run_id: UUID,
     auth: AuthContext = Depends(require_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Inspect a workflow execution run, its saved state, and step-by-step trace."""
+    """Inspect a workflow execution run, graph topology, redacted state, and step-by-step trace."""
     assert auth.tenant is not None
     run = (
         await db.execute(
@@ -393,13 +431,20 @@ async def get_flow_run(
     ).scalar_one_or_none()
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="FlowRun not found")
+    flow = await db.get(Flow, run.flow_id)
+    safe_state = mask_sensitive_payload(dict(run.state_json or {}))
     return {
         "flow_run_id": str(run.id),
         "flow_id": str(run.flow_id),
+        "flow_name": flow.name if flow else "Workflow",
+        "nodes": list(flow.nodes_json or []) if flow else [],
+        "edges": list(flow.edges_json or []) if flow else [],
         "status": run.status,
         "current_node_id": run.current_node_id,
-        "state": run.state_json,
+        "state": safe_state,
         "steps_trace": run.steps_trace_json,
+        "created_at": run.created_at.isoformat() if run.created_at else "",
+        "updated_at": run.updated_at.isoformat() if run.updated_at else "",
     }
 
 

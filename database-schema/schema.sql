@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict iEoct9odugmgUhwOHdGuhnc0QmnDnlwKlHpflSgHrPUfVf22M6G2fiMOlnuB2AV
+\restrict 17VxrdBebXC36rFeBNZit3s6WHkKrfcXn5nLha8JwbJUmioSvxDw5qk5FcnOR0y
 
 -- Dumped from database version 16.16 (Debian 16.16-1.pgdg12+1)
 -- Dumped by pg_dump version 16.16 (Debian 16.16-1.pgdg12+1)
@@ -949,6 +949,36 @@ ALTER TABLE ONLY public.messages FORCE ROW LEVEL SECURITY;
 
 
 --
+-- Name: metered_invoices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.metered_invoices (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    invoice_number character varying(48) NOT NULL,
+    period_start timestamp with time zone NOT NULL,
+    period_end timestamp with time zone NOT NULL,
+    plan_name character varying(32) DEFAULT 'starter'::character varying NOT NULL,
+    currency character varying(8) DEFAULT 'INR'::character varying NOT NULL,
+    included_tokens integer DEFAULT 0 NOT NULL,
+    total_tokens integer DEFAULT 0 NOT NULL,
+    overage_tokens integer DEFAULT 0 NOT NULL,
+    base_amount_inr double precision DEFAULT '0'::double precision NOT NULL,
+    overage_amount_inr double precision DEFAULT '0'::double precision NOT NULL,
+    tax_amount_inr double precision DEFAULT '0'::double precision NOT NULL,
+    total_amount_inr double precision DEFAULT '0'::double precision NOT NULL,
+    line_items_json json DEFAULT '[]'::json NOT NULL,
+    status character varying(24) DEFAULT 'issued'::character varying NOT NULL,
+    payment_ref character varying(120) DEFAULT ''::character varying NOT NULL,
+    issued_at timestamp with time zone NOT NULL,
+    paid_at timestamp with time zone,
+    created_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE ONLY public.metered_invoices FORCE ROW LEVEL SECURITY;
+
+
+--
 -- Name: payment_gateway_configs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1847,6 +1877,22 @@ ALTER TABLE ONLY public.mcp_execution_logs
 
 ALTER TABLE ONLY public.messages
     ADD CONSTRAINT messages_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: metered_invoices metered_invoices_invoice_number_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metered_invoices
+    ADD CONSTRAINT metered_invoices_invoice_number_key UNIQUE (invoice_number);
+
+
+--
+-- Name: metered_invoices metered_invoices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metered_invoices
+    ADD CONSTRAINT metered_invoices_pkey PRIMARY KEY (id);
 
 
 --
@@ -3039,6 +3085,20 @@ CREATE INDEX ix_messages_tenant_id ON public.messages USING btree (tenant_id);
 
 
 --
+-- Name: ix_metered_invoices_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_metered_invoices_status ON public.metered_invoices USING btree (status);
+
+
+--
+-- Name: ix_metered_invoices_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_metered_invoices_tenant_id ON public.metered_invoices USING btree (tenant_id);
+
+
+--
 -- Name: ix_outbox_status_retry; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4186,6 +4246,14 @@ ALTER TABLE ONLY public.messages
 
 
 --
+-- Name: metered_invoices metered_invoices_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.metered_invoices
+    ADD CONSTRAINT metered_invoices_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
 -- Name: payment_gateway_configs payment_gateway_configs_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5085,6 +5153,19 @@ CREATE POLICY messages_tenant_isolation ON public.messages USING (((current_sett
 
 
 --
+-- Name: metered_invoices; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.metered_invoices ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: metered_invoices metered_invoices_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY metered_invoices_tenant_isolation ON public.metered_invoices USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))));
+
+
+--
 -- Name: payment_gateway_configs; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -5361,5 +5442,5 @@ CREATE POLICY whatsapp_templates_tenant_isolation ON public.whatsapp_templates U
 -- PostgreSQL database dump complete
 --
 
-\unrestrict iEoct9odugmgUhwOHdGuhnc0QmnDnlwKlHpflSgHrPUfVf22M6G2fiMOlnuB2AV
+\unrestrict 17VxrdBebXC36rFeBNZit3s6WHkKrfcXn5nLha8JwbJUmioSvxDw5qk5FcnOR0y
 

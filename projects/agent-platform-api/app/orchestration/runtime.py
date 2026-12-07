@@ -291,6 +291,26 @@ async def run_agent_turn(
     max_tool_steps: int = 5,
 ) -> CanonicalResponse:
     """Channel-agnostic runtime with dynamic multi-step LLM tool-calling loop."""
+    from app.core.telemetry import trace_span
+
+    with trace_span(
+        "agent.turn",
+        tenant_id=msg.tenant_id,
+        attributes={"agent_id": str(msg.agent_id), "channel": msg.channel},
+    ) as span:
+        resp = await _run_agent_turn_impl(db, msg, max_tool_steps=max_tool_steps)
+        span["attributes"]["conversation_id"] = str(resp.conversation_id)
+        span["attributes"]["provider"] = resp.provider
+        span["attributes"]["paused_for_human"] = resp.paused_for_human
+        return resp
+
+
+async def _run_agent_turn_impl(
+    db: AsyncSession,
+    msg: CanonicalMessage,
+    *,
+    max_tool_steps: int = 5,
+) -> CanonicalResponse:
     from app.database.models import TenantControlConfig
 
     q_res = await db.execute(

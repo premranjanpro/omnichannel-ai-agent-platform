@@ -180,31 +180,62 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def api_request_audit_middleware(request: Request, call_next):
         from app.core.correlation import ensure_correlation_id, reset_correlation_id, set_correlation_id
+        from app.core.telemetry import trace_span
 
         cid = ensure_correlation_id(request.headers.get("x-correlation-id"))
         cid_token = set_correlation_id(cid)
         request.state.correlation_id = cid
-        try:
-            path = request.url.path
-            if not path.startswith("/api/v1/") or path.startswith("/api/v1/realtime"):
-                resp = await call_next(request)
-                resp.headers["X-Correlation-ID"] = cid
-                return resp
 
-            start = time.perf_counter()
-            raw_req = await request.body()
-            req_json = None
-            if raw_req:
-                try:
-                    req_json = mask_sensitive_payload(json.loads(raw_req.decode("utf-8", errors="ignore")))
-                except Exception:
-                    req_json = {"raw": raw_req.decode("utf-8", errors="ignore")[:300]}
+        jwt_tenant_id: UUID | None = None
+        jwt_user_id: UUID | None = None
+        jwt_email = ""
+        auth_hdr = request.headers.get("authorization", "")
+        if auth_hdr.lower().startswith("bearer "):
+            try:
+                claims = decode_access_token(auth_hdr.split(" ", 1)[1].strip())
+                if claims.get("sub"):
+                    jwt_user_id = UUID(str(claims["sub"]))
+                if claims.get("tenant_id"):
+                    jwt_tenant_id = UUID(str(claims["tenant_id"]))
+                jwt_email = str(claims.get("email") or "")
+            except Exception:
+                pass
 
-            response = await call_next(request)
-            response.headers["X-Correlation-ID"] = cid
-            duration_ms = int((time.perf_counter() - start) * 1000)
-        finally:
-            reset_correlation_id(cid_token)
+        path = request.url.path
+        with trace_span(
+            "http.request",
+            incoming_traceparent=request.headers.get("traceparent"),
+            tenant_id=jwt_tenant_id,
+            attributes={"http.method": request.method, "http.path": path[:200], "correlation_id": cid},
+        ) as root_span:
+            try:
+                if not path.startswith("/api/v1/") or path.startswith("/api/v1/realtime"):
+                    resp = await call_next(request)
+                    resp.headers["X-Correlation-ID"] = cid
+                    resp.headers["traceparent"] = root_span["traceparent"]
+                    resp.headers["X-Trace-ID"] = root_span["trace_id"]
+                    root_span["attributes"]["http.status_code"] = resp.status_code
+                    return resp
+
+                start = time.perf_counter()
+                raw_req = await request.body()
+                req_json = None
+                if raw_req:
+                    try:
+                        req_json = mask_sensitive_payload(json.loads(raw_req.decode("utf-8", errors="ignore")))
+                    except Exception:
+                        req_json = {"raw": raw_req.decode("utf-8", errors="ignore")[:300]}
+
+                response = await call_next(request)
+                response.headers["X-Correlation-ID"] = cid
+                response.headers["traceparent"] = root_span["traceparent"]
+                response.headers["X-Trace-ID"] = root_span["trace_id"]
+                root_span["attributes"]["http.status_code"] = response.status_code
+                if getattr(request.state, "audit_tenant_id", None):
+                    root_span["tenant_id"] = str(request.state.audit_tenant_id)
+                duration_ms = int((time.perf_counter() - start) * 1000)
+            finally:
+                reset_correlation_id(cid_token)
 
         # Avoid self-flooding when fetching report logs
         if request.method == "GET" and "/reports/" in path:
@@ -230,21 +261,9 @@ def create_app() -> FastAPI:
             except Exception:
                 resp_json = {"raw": resp_body_bytes.decode("utf-8", errors="ignore")[:300]}
 
-        tenant_id = getattr(request.state, "audit_tenant_id", None)
-        user_id = getattr(request.state, "audit_user_id", None)
-        user_email = getattr(request.state, "audit_user_email", "")
-        if user_id is None:
-            auth_hdr = request.headers.get("authorization", "")
-            if auth_hdr.lower().startswith("bearer "):
-                try:
-                    claims = decode_access_token(auth_hdr.split(" ", 1)[1].strip())
-                    if claims.get("sub"):
-                        user_id = UUID(str(claims["sub"]))
-                    if claims.get("tenant_id"):
-                        tenant_id = UUID(str(claims["tenant_id"]))
-                    user_email = str(claims.get("email") or "")
-                except Exception:
-                    pass
+        tenant_id = getattr(request.state, "audit_tenant_id", None) or jwt_tenant_id
+        user_id = getattr(request.state, "audit_user_id", None) or jwt_user_id
+        user_email = getattr(request.state, "audit_user_email", "") or jwt_email
 
         try:
             db_override = app.dependency_overrides.get(get_db)

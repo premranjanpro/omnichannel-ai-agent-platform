@@ -37,12 +37,24 @@ def _extract_declared_output_fields(tool: ApiTool) -> set[str]:
     return out
 
 
+class WorkflowBranchRule(BaseModel):
+    after_step: int = Field(default=-1, description="1-based tool index after which condition executes (-1 = last tool)")
+    variable: str = Field(min_length=1, max_length=160)
+    operator: str = Field(default="gt", max_length=32)
+    value: Any = None
+    true_outcome: str = Field(default="approval", pattern=r"^(approval|reply|end)$")
+    true_label: str = Field(default="Threshold or escalation rule triggered", max_length=160)
+    true_reply_template: str = Field(default="", max_length=500)
+    approval_subject: str = Field(default="Manager review required for workflow request", max_length=200)
+
+
 class GenerateWorkflowPayload(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     description: str = Field(default="", max_length=500)
     agent_slug: str = Field(min_length=2, max_length=120)
     tool_sequence: list[str] = Field(min_length=1)
     reply_template: str = Field(default="Completed workflow for your request.", max_length=500)
+    branches: list[WorkflowBranchRule] = Field(default_factory=list)
 
 
 async def _undo_generate_workflow(ctx: ActionContext, undo: dict[str, Any]) -> dict[str, Any]:
@@ -60,15 +72,34 @@ async def _undo_generate_workflow(ctx: ActionContext, undo: dict[str, Any]) -> d
 def _compile_linear_flow_graph(
     tool_rows: list[_WorkflowToolSpec],
     reply_template: str,
+    branches: list[WorkflowBranchRule] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Compile an ordered list of OpenAPI/MCP tools into a validated Flow graph with explicit response-schema I/O mapping."""
-    nodes: list[dict[str, Any]] = [{"id": "n_trigger", "type": "trigger", "data": {}}]
+    """Compile an ordered list of OpenAPI/MCP tools (plus optional conditional branches) into a validated Flow graph."""
+    y_cursor = 40
+    nodes: list[dict[str, Any]] = [
+        {"id": "n_trigger", "type": "trigger", "position": {"x": 80, "y": y_cursor}, "data": {}}
+    ]
     edges: list[dict[str, Any]] = []
     prev_id = "n_trigger"
+    pending_edge_label: str | None = None
     # Track (save_key, output_fields) for every upstream step
     prior_steps: list[tuple[str, set[str]]] = []
 
+    resolved_branches: dict[int, list[WorkflowBranchRule]] = {}
+    last_idx = len(tool_rows)
+    for br in branches or []:
+        target_step = br.after_step if 1 <= br.after_step <= last_idx else last_idx
+        resolved_branches.setdefault(target_step, []).append(br)
+
+    def _connect(src: str, tgt: str, label: str | None = None) -> None:
+        edge: dict[str, Any] = {"id": f"e_{src}_{tgt}", "source": src, "target": tgt}
+        if label:
+            edge["label"] = label
+            edge["sourceHandle"] = label
+        edges.append(edge)
+
     for idx, tool in enumerate(tool_rows, start=1):
+        y_cursor += 130
         schema = tool.parameters_schema or {}
         req_fields = list(schema.get("required") or [])
         args: dict[str, Any] = {}
@@ -120,14 +151,93 @@ def _compile_linear_flow_graph(
         }
         if tool.source_kind == "openapi" and tool.http_method.upper() == "GET":
             node_data["retry_policy"] = "idempotent_get"
-        nodes.append({"id": nid, "type": "call_tool", "data": node_data})
-        edges.append({"id": f"e_{prev_id}_{nid}", "source": prev_id, "target": nid})
+        nodes.append({"id": nid, "type": "call_tool", "position": {"x": 80, "y": y_cursor}, "data": node_data})
+        _connect(prev_id, nid, pending_edge_label)
         prev_id = nid
+        pending_edge_label = None
         prior_steps.append((save_key, set(tool.output_fields)))
 
+        for b_idx, br in enumerate(resolved_branches.get(idx, []), start=1):
+            y_cursor += 130
+            cond_id = f"n_cond_{idx}_{b_idx}"
+            nodes.append(
+                {
+                    "id": cond_id,
+                    "type": "condition",
+                    "position": {"x": 80, "y": y_cursor},
+                    "data": {
+                        "variable": br.variable,
+                        "operator": br.operator,
+                        "value": br.value,
+                        "conditionExpr": f"{br.variable} {br.operator} {br.value}",
+                        "label": br.true_label,
+                    },
+                }
+            )
+            _connect(prev_id, cond_id, pending_edge_label)
+            if br.true_outcome == "approval":
+                appr_id = f"n_branch_appr_{idx}_{b_idx}"
+                end_id = f"n_branch_end_{idx}_{b_idx}"
+                nodes.append(
+                    {
+                        "id": appr_id,
+                        "type": "approval_action",
+                        "position": {"x": 400, "y": y_cursor},
+                        "data": {
+                            "actionType": "human_approval",
+                            "subject": br.approval_subject,
+                            "body": br.true_reply_template or f"Escalation ({br.true_label}) requires approval.",
+                        },
+                    }
+                )
+                nodes.append(
+                    {
+                        "id": end_id,
+                        "type": "ai_reply",
+                        "position": {"x": 680, "y": y_cursor},
+                        "data": {
+                            "template": br.true_reply_template
+                            or "Approved and completed after manager confirmation."
+                        },
+                    }
+                )
+                _connect(cond_id, appr_id, "true")
+                _connect(appr_id, end_id)
+            elif br.true_outcome == "end":
+                end_id = f"n_branch_end_{idx}_{b_idx}"
+                nodes.append(
+                    {
+                        "id": end_id,
+                        "type": "end",
+                        "position": {"x": 400, "y": y_cursor},
+                        "data": {
+                            "outcome": br.true_label,
+                            "reply": br.true_reply_template or f"Stopped on rule: {br.true_label}",
+                        },
+                    }
+                )
+                _connect(cond_id, end_id, "true")
+            else:
+                rep_id = f"n_branch_reply_{idx}_{b_idx}"
+                nodes.append(
+                    {
+                        "id": rep_id,
+                        "type": "ai_reply",
+                        "position": {"x": 400, "y": y_cursor},
+                        "data": {"template": br.true_reply_template or f"Handled branch: {br.true_label}"},
+                    }
+                )
+                _connect(cond_id, rep_id, "true")
+
+            prev_id = cond_id
+            pending_edge_label = "false"
+
+    y_cursor += 130
     reply_id = "n_reply"
-    nodes.append({"id": reply_id, "type": "ai_reply", "data": {"template": reply_template}})
-    edges.append({"id": f"e_{prev_id}_{reply_id}", "source": prev_id, "target": reply_id})
+    nodes.append(
+        {"id": reply_id, "type": "ai_reply", "position": {"x": 80, "y": y_cursor}, "data": {"template": reply_template}}
+    )
+    _connect(prev_id, reply_id, pending_edge_label)
     return nodes, edges
 
 
@@ -256,7 +366,7 @@ async def generate_workflow_action(ctx: ActionContext, p: GenerateWorkflowPayloa
             error="No approved tools found for workflow sequence",
         )
 
-    nodes, edges = _compile_linear_flow_graph(ordered_tools, p.reply_template)
+    nodes, edges = _compile_linear_flow_graph(ordered_tools, p.reply_template, branches=p.branches)
     graph_errors = validate_flow_graph(nodes, edges)
     if graph_errors:
         return ActionResult(

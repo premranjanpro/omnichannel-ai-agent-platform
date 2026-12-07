@@ -25,14 +25,16 @@ var/
 uploads/
 logs/
 *.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
 
 # Node / Frontend / E2E
 node_modules/
 projects/*/dist/
-projects/e2e/test-results/
-projects/e2e/playwright-report/
+projects/*/test-results/
+projects/*/playwright-report/
 
 # OS & IDEs
 .DS_Store
