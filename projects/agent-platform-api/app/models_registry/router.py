@@ -70,6 +70,28 @@ async def get_default_public_global_model(db: AsyncSession) -> AIModelConfig | N
     return res.scalar_one_or_none()
 
 
+async def get_preferred_model_for_tenant(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID | None,
+) -> AIModelConfig | None:
+    """Prefer the tenant's active BYOK default model, falling back to the global public default."""
+    if tenant_id is not None:
+        tenant_res = await db.execute(
+            select(AIModelConfig)
+            .where(
+                AIModelConfig.tenant_id == tenant_id,
+                AIModelConfig.is_active.is_(True),
+            )
+            .order_by(desc(AIModelConfig.is_default), desc(AIModelConfig.created_at))
+            .limit(1)
+        )
+        tenant_model = tenant_res.scalar_one_or_none()
+        if tenant_model is not None:
+            return tenant_model
+    return await get_default_public_global_model(db)
+
+
 def _to_out(m: AIModelConfig) -> ModelConfigOut:
     scope = (
         "local_hosted"

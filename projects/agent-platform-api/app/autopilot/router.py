@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+import httpx
 from app.auth.deps import AuthContext, require_permission
 from app.autopilot.blueprint import analyze_business
 from app.autopilot.executor import (
@@ -20,6 +21,7 @@ from app.autopilot.questions import generate_setup_questions
 from app.autopilot.simulation import run_agent_simulation
 from app.core.rate_limit import check_scoped_rate_limit
 from app.database.models import (
+    Agent,
     AuditLog,
     BusinessBlueprintRecord,
     CapabilityMatrixEntry,
@@ -31,6 +33,8 @@ from app.database.models import (
 )
 from app.database.session import get_db
 from app.llm.structured import BudgetExceededError, StructuredGenerationError
+from app.models_registry.router import get_preferred_model_for_tenant
+from app.tools.ssrf import validate_outbound_url
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
@@ -44,8 +48,11 @@ class CreateBlueprintRequest(BaseModel):
     website_text: str | None = Field(default=None, max_length=16000)
     doc_texts: list[dict[str, str]] | None = None
     swagger_spec: dict[str, Any] | None = None
+    swagger_url: str | None = Field(default=None, max_length=1000)
     api_name: str = Field(default="Business API", max_length=120)
+    api_base_url: str = Field(default="", max_length=500)
     auth_type: str = Field(default="none", max_length=32)
+    allow_private_network: bool = False
 
 
 class ApplyPlanRequest(BaseModel):
@@ -78,6 +85,26 @@ async def create_business_blueprint(
     if not check_scoped_rate_limit(scope="autopilot_blueprint", identifier=str(auth.tenant.id), max_requests=20):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Autopilot blueprint rate limit exceeded")
 
+    resolved_swagger = body.swagger_spec
+    if resolved_swagger is None and body.swagger_url and body.swagger_url.strip():
+        try:
+            safe_url = validate_outbound_url(
+                body.swagger_url.strip(),
+                allow_private_network=body.allow_private_network,
+            )
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as hc:
+                s_resp = await hc.get(safe_url)
+                s_resp.raise_for_status()
+                fetched = s_resp.json()
+            if not isinstance(fetched, dict) or ("paths" not in fetched and "openapi" not in fetched and "swagger" not in fetched):
+                raise ValueError("Fetched URL did not return a valid OpenAPI/Swagger JSON object")
+            resolved_swagger = fetched
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Could not load Swagger/OpenAPI URL: {exc}",
+            ) from exc
+
     try:
         rec, bp, matrix = await analyze_business(
             db,
@@ -85,7 +112,7 @@ async def create_business_blueprint(
             text=body.text,
             website_text=body.website_text,
             doc_texts=body.doc_texts,
-            swagger_spec=body.swagger_spec,
+            swagger_spec=resolved_swagger,
             actor_user_id=auth.user.id,
         )
     except BudgetExceededError as exc:
@@ -99,8 +126,9 @@ async def create_business_blueprint(
         blueprint_record=rec,
         blueprint=bp,
         matrix_rows=matrix,
-        swagger_spec=body.swagger_spec,
+        swagger_spec=resolved_swagger,
         api_name=body.api_name,
+        api_base_url=body.api_base_url,
         auth_type=body.auth_type,
         mode=auth.tenant.automation_level,
     )
@@ -525,6 +553,20 @@ async def autopilot_home(
             select(CapabilityMatrixEntry).where(CapabilityMatrixEntry.tenant_id == tid)
         )
     ).scalars().all()
+    latest_plan = (
+        await db.execute(
+            select(SetupPlan)
+            .where(SetupPlan.tenant_id == tid)
+            .order_by(desc(SetupPlan.created_at))
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    tenant_agents = (
+        await db.execute(
+            select(Agent).where(Agent.tenant_id == tid).order_by(desc(Agent.created_at)).limit(20)
+        )
+    ).scalars().all()
+    preferred_model = await get_preferred_model_for_tenant(db, tenant_id=tid)
 
     return {
         "settings": {
@@ -532,6 +574,29 @@ async def autopilot_home(
             "ui_mode": auth.tenant.ui_mode,
             "autopilot_budget_inr": auth.tenant.autopilot_budget_inr,
         },
+        "latest_plan_id": str(latest_plan.id) if latest_plan else None,
+        "active_model": (
+            {
+                "display_name": preferred_model.display_name,
+                "provider": preferred_model.provider,
+                "model_id": preferred_model.model_id,
+                "scope": "global" if preferred_model.tenant_id is None else "tenant_byok",
+            }
+            if preferred_model
+            else None
+        ),
+        "agents": [
+            {
+                "id": str(ag.id),
+                "name": ag.name,
+                "slug": ag.slug,
+                "public_slug": ag.public_slug,
+                "is_public": ag.is_public,
+                "llm_provider": ag.llm_provider,
+                "llm_model": ag.llm_model,
+            }
+            for ag in tenant_agents
+        ],
         "ai_did": [
             {
                 "id": str(a.id),
@@ -668,6 +733,41 @@ async def run_simulation_endpoint(
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/agents/{agent_id}/go-live")
+async def go_live_agent_endpoint(
+    agent_id: UUID,
+    auth: AuthContext = Depends(require_permission("autopilot", "edit")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Publish an Autopilot-created agent publicly ONLY after passing simulation & honesty EvalSuite gates."""
+    from app.autopilot.actions.publish import PublishAgentPayload, publish_agent_action
+    from app.autopilot.schemas import ActionContext
+
+    assert auth.tenant is not None
+    agent = await db.get(Agent, agent_id)
+    if agent is None or agent.tenant_id != auth.tenant.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    res = await publish_agent_action(
+        ActionContext(db=db, tenant_id=auth.tenant.id, actor_user_id=auth.user.id),
+        PublishAgentPayload(agent_slug=agent.slug),
+    )
+    if res.status != "applied":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=res.error or "Publish blocked by evaluation honesty gate",
+        )
+    await db.commit()
+    await db.refresh(agent)
+    return {
+        "agent_id": str(agent.id),
+        "slug": agent.slug,
+        "public_slug": agent.public_slug,
+        "is_public": agent.is_public,
+        "public_chat_path": f"/chat/{agent.public_slug}",
+    }
 
 
 @router.patch("/settings")

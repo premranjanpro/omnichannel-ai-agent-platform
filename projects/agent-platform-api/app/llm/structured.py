@@ -88,12 +88,26 @@ async def generate_structured(
         f"{schema_json}"
     )
 
+    resolved_model_config_id = model_config_id
+    if resolved_model_config_id is None and providers_override is None:
+        from app.models_registry.router import get_preferred_model_for_tenant
+
+        preferred = await get_preferred_model_for_tenant(db, tenant_id=tenant_id)
+        if preferred is not None:
+            resolved_model_config_id = preferred.id
+
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    env_provider = (settings.llm_provider or "mock").strip() or "mock"
+    env_model = (settings.llm_model or "").strip() or ("mock-gpt-4o" if tier == "deep" else "mock-fast")
+
     candidates = providers_override or await resolve_llm_with_failover(
         db,
-        primary_model_config_id=model_config_id,
+        primary_model_config_id=resolved_model_config_id,
         fallback_model_ids=fallback_model_ids,
-        fallback_provider="mock",
-        fallback_model="mock-gpt-4o" if tier == "deep" else "mock-fast",
+        fallback_provider=env_provider,
+        fallback_model=env_model,
     )
 
     last_errors: list[str] = []

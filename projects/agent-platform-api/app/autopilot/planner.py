@@ -114,6 +114,7 @@ async def build_setup_plan(
     matrix_rows: list[dict[str, Any]],
     swagger_spec: dict[str, Any] | None = None,
     api_name: str = "Business API",
+    api_base_url: str = "",
     auth_type: str = "none",
     mode: str = "copilot",
     parent_plan_id: UUID | None = None,
@@ -184,6 +185,7 @@ async def build_setup_plan(
                 why="Registers business API endpoints with multi-signal effect classification.",
                 payload={
                     "api_name": api_name.strip(),
+                    "base_url": api_base_url.strip(),
                     "auth_type": auth_type,
                     "spec_json": swagger_spec,
                     "auto_approve_reads": mode == "autopilot",

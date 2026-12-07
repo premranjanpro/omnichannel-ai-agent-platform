@@ -502,18 +502,144 @@ async def _run_from_node(
 
         elif node_type == "call_tool":
             tool_name = str(cfg.get("tool_name", ""))
+            tool_source = str(cfg.get("tool_source") or "").lower()
             args = _interpolate(dict(cfg.get("arguments") or {}), state)
-            t_res = await db.execute(
-                select(ApiTool, ApiConnection)
-                .join(ApiConnection, ApiConnection.id == ApiTool.connection_id)
-                .where(
-                    ApiTool.tenant_id == flow.tenant_id,
-                    ApiTool.name == tool_name,
-                    ApiTool.status == "approved",
+            row = None
+            if tool_source != "mcp":
+                t_res = await db.execute(
+                    select(ApiTool, ApiConnection)
+                    .join(ApiConnection, ApiConnection.id == ApiTool.connection_id)
+                    .where(
+                        ApiTool.tenant_id == flow.tenant_id,
+                        ApiTool.name == tool_name,
+                        ApiTool.status == "approved",
+                    )
                 )
-            )
-            row = t_res.first()
+                row = t_res.first()
+
             if row is None:
+                # Try resolving as an approved MCP tool from the tenant's federated MCP catalog
+                from app.database.models import McpConnection
+                from app.mcp.hub import get_federated_mcp_catalog, invoke_mcp_with_governance
+
+                clean_mcp_name = tool_name.split(":", 1)[1] if tool_name.startswith("mcp:") else tool_name
+                mcp_catalog = await get_federated_mcp_catalog(db, tenant_id=flow.tenant_id)
+                mcp_item = next(
+                    (
+                        it
+                        for it in (mcp_catalog.get("tools") or [])
+                        if it.get("status") == "approved"
+                        and (
+                            it.get("fq_name") == tool_name
+                            or it.get("fq_name") == clean_mcp_name
+                            or it.get("name") == tool_name
+                            or it.get("name") == clean_mcp_name
+                        )
+                    ),
+                    None,
+                )
+                if mcp_item is not None:
+                    mcp_conn = await db.get(McpConnection, UUID(str(mcp_item["server_id"])))
+                    if mcp_conn is not None and mcp_conn.tenant_id == flow.tenant_id:
+                        mcp_confirmed = bool(state.get("approval_request_id"))
+                        mcp_res = await invoke_mcp_with_governance(
+                            db,
+                            conn=mcp_conn,
+                            kind="tool",
+                            target_name=str(mcp_item["name"]),
+                            arguments=args if isinstance(args, dict) else {},
+                            confirmed=mcp_confirmed,
+                            caller_tenant_id=flow.tenant_id,
+                        )
+                        if mcp_res.get("confirmation_required"):
+                            p_hash = compute_approval_payload_hash(str(mcp_item["name"]), args)
+                            appr = ApprovalRequest(
+                                tenant_id=flow.tenant_id,
+                                flow_run_id=run.id,
+                                tool_name=str(mcp_item["name"]),
+                                arguments_json=args,
+                                payload_hash=p_hash,
+                                status="pending",
+                            )
+                            db.add(appr)
+                            await db.flush()
+                            state["approval_request_id"] = str(appr.id)
+                            trace.append(
+                                {
+                                    "node_id": current_id,
+                                    "type": "call_tool",
+                                    "tool_name": str(mcp_item["name"]),
+                                    "tool_source": "mcp",
+                                    "approval_request_id": str(appr.id),
+                                    "status": "waiting_approval",
+                                }
+                            )
+                            return await _pause_for_status(
+                                db,
+                                run=run,
+                                status_value="waiting_approval",
+                                current_id=current_id,
+                                state=state,
+                                trace=trace,
+                            )
+
+                        is_mcp_err = bool(mcp_res.get("is_error"))
+                        mcp_data = mcp_res.get("structuredContent") or mcp_res.get("result") or mcp_res
+                        state["last_tool_result"] = mcp_data
+                        if cfg.get("save_as"):
+                            state[str(cfg["save_as"])] = mcp_data
+                        trace.append(
+                            {
+                                "node_id": current_id,
+                                "type": "call_tool",
+                                "tool_name": str(mcp_item["name"]),
+                                "tool_source": "mcp",
+                                "status": "error" if is_mcp_err else "success",
+                                "attempts": 1,
+                                "duration_ms": int((time.perf_counter() - step_t0) * 1000),
+                                "output_preview": str(mcp_data)[:160],
+                                **({"error": str(mcp_res.get("error") or "MCP call failed")} if is_mcp_err else {}),
+                            }
+                        )
+                        if not is_mcp_err:
+                            current_id = _next_node_id(edges, current_id, next_edge_label)
+                            run.current_node_id = current_id
+                            run.state_json = dict(state)
+                            run.steps_trace_json = list(trace)
+                            flag_modified(run, "state_json")
+                            flag_modified(run, "steps_trace_json")
+                            continue
+                        error_edge = next(
+                            (
+                                e
+                                for e in edges
+                                if e.get("source") == current_id and str(e.get("label", "")).lower() == "error"
+                            ),
+                            None,
+                        )
+                        if error_edge is not None and cfg.get("on_error") == "branch":
+                            next_edge_label = "error"
+                            current_id = _next_node_id(edges, current_id, next_edge_label)
+                            run.current_node_id = current_id
+                            run.state_json = dict(state)
+                            run.steps_trace_json = list(trace)
+                            flag_modified(run, "state_json")
+                            flag_modified(run, "steps_trace_json")
+                            continue
+                        await _run_compensation_tools(
+                            db,
+                            flow=flow,
+                            run=run,
+                            current_id=current_id,
+                            state=state,
+                            trace=trace,
+                            cfg=cfg,
+                            transport=transport,
+                        )
+                        run.status = "failed"
+                        run.current_node_id = current_id
+                        break
+
                 trace.append(
                     {
                         "node_id": current_id,

@@ -39,6 +39,22 @@ export interface AutopilotHomeResponse {
     ui_mode: 'simple' | 'advanced';
     autopilot_budget_inr: number;
   };
+  latest_plan_id?: string | null;
+  active_model?: {
+    display_name: string;
+    provider: string;
+    model_id: string;
+    scope: string;
+  } | null;
+  agents?: Array<{
+    id: string;
+    name: string;
+    slug: string;
+    public_slug: string;
+    is_public: boolean;
+    llm_provider: string;
+    llm_model: string;
+  }>;
   ai_did: Array<{
     id: string;
     key: string;
@@ -89,9 +105,13 @@ export async function createAutopilotBlueprint(
   body: {
     text: string;
     website_text?: string;
+    doc_texts?: Array<{ title: string; text: string }>;
     swagger_spec?: Record<string, unknown>;
+    swagger_url?: string;
     api_name?: string;
+    api_base_url?: string;
     auth_type?: string;
+    allow_private_network?: boolean;
   },
   token: string,
 ): Promise<BlueprintCreateResponse> {
@@ -165,4 +185,22 @@ export async function updateAutopilotSettings(
     { method: 'PATCH', body: JSON.stringify(body) },
     token,
   );
+}
+
+export async function runAutopilotSimulation(
+  agentId: string,
+  token: string,
+): Promise<{ agent_id: string; pass_rate: number; passed: boolean; honesty_failures: number; total_cases: number }> {
+  return apiRequest(
+    '/api/v1/autopilot/simulations',
+    { method: 'POST', body: JSON.stringify({ agent_id: agentId }) },
+    token,
+  );
+}
+
+export async function goLiveAutopilotAgent(
+  agentId: string,
+  token: string,
+): Promise<{ agent_id: string; slug: string; public_slug: string; is_public: boolean; public_chat_path: string }> {
+  return apiRequest(`/api/v1/autopilot/agents/${agentId}/go-live`, { method: 'POST' }, token);
 }
