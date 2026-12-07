@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict 3ep5KfWi08TgQaF1HT2frqa1cFjcBavSU3wLMgsnEP96gaFIgyjhb8P10EjrNtH
+\restrict iEoct9odugmgUhwOHdGuhnc0QmnDnlwKlHpflSgHrPUfVf22M6G2fiMOlnuB2AV
 
 -- Dumped from database version 16.16 (Debian 16.16-1.pgdg12+1)
 -- Dumped by pg_dump version 16.16 (Debian 16.16-1.pgdg12+1)
@@ -621,7 +621,7 @@ ALTER TABLE ONLY public.customer_profiles FORCE ROW LEVEL SECURITY;
 
 CREATE TABLE public.document_chunks (
     id uuid NOT NULL,
-    tenant_id uuid NOT NULL,
+    tenant_id uuid,
     knowledge_base_id uuid NOT NULL,
     document_id uuid NOT NULL,
     chunk_index integer NOT NULL,
@@ -645,7 +645,7 @@ ALTER TABLE ONLY public.document_chunks FORCE ROW LEVEL SECURITY;
 
 CREATE TABLE public.documents (
     id uuid NOT NULL,
-    tenant_id uuid NOT NULL,
+    tenant_id uuid,
     knowledge_base_id uuid NOT NULL,
     filename character varying(255) NOT NULL,
     content_type character varying(120) NOT NULL,
@@ -962,7 +962,8 @@ CREATE TABLE public.payment_gateway_configs (
     is_default boolean DEFAULT false NOT NULL,
     is_active boolean DEFAULT true NOT NULL,
     vault_entry_id uuid NOT NULL,
-    created_at timestamp with time zone NOT NULL
+    created_at timestamp with time zone NOT NULL,
+    is_public boolean DEFAULT false NOT NULL
 );
 
 ALTER TABLE ONLY public.payment_gateway_configs FORCE ROW LEVEL SECURITY;
@@ -2464,6 +2465,13 @@ CREATE INDEX ix_api_request_logs_tenant_id ON public.api_request_logs USING btre
 
 
 --
+-- Name: ix_api_tools_audience_role; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_api_tools_audience_role ON public.api_tools USING btree (audience_role);
+
+
+--
 -- Name: ix_api_tools_connection_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2597,6 +2605,13 @@ CREATE INDEX ix_conversation_feedback_agent_id ON public.conversation_feedback U
 
 
 --
+-- Name: ix_conversation_feedback_customer_profile_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_conversation_feedback_customer_profile_id ON public.conversation_feedback USING btree (customer_profile_id);
+
+
+--
 -- Name: ix_conversation_feedback_external_user_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2671,6 +2686,13 @@ CREATE INDEX ix_cost_ledger_idem ON public.cost_ledger_entries USING btree (idem
 --
 
 CREATE INDEX ix_cost_ledger_tenant_created ON public.cost_ledger_entries USING btree (tenant_id, created_at);
+
+
+--
+-- Name: ix_customer_profiles_audience_role; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_customer_profiles_audience_role ON public.customer_profiles USING btree (audience_role);
 
 
 --
@@ -2800,6 +2822,13 @@ CREATE INDEX ix_flows_agent_id ON public.flows USING btree (agent_id);
 
 
 --
+-- Name: ix_flows_audience_role; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_flows_audience_role ON public.flows USING btree (audience_role);
+
+
+--
 -- Name: ix_flows_tenant_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2832,6 +2861,13 @@ CREATE INDEX ix_ingestion_jobs_knowledge_base_id ON public.ingestion_jobs USING 
 --
 
 CREATE INDEX ix_ingestion_jobs_tenant_id ON public.ingestion_jobs USING btree (tenant_id);
+
+
+--
+-- Name: ix_knowledge_bases_audience_role; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_knowledge_bases_audience_role ON public.knowledge_bases USING btree (audience_role);
 
 
 --
@@ -3010,6 +3046,34 @@ CREATE INDEX ix_outbox_status_retry ON public.channel_outbox USING btree (status
 
 
 --
+-- Name: ix_payment_gateway_configs_provider; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_payment_gateway_configs_provider ON public.payment_gateway_configs USING btree (provider);
+
+
+--
+-- Name: ix_payment_links_scope; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_payment_links_scope ON public.payment_links USING btree (scope);
+
+
+--
+-- Name: ix_payment_links_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_payment_links_status ON public.payment_links USING btree (status);
+
+
+--
+-- Name: ix_payment_transactions_gateway_config_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_payment_transactions_gateway_config_id ON public.payment_transactions USING btree (gateway_config_id);
+
+
+--
 -- Name: ix_pgw_scope; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3021,6 +3085,13 @@ CREATE INDEX ix_pgw_scope ON public.payment_gateway_configs USING btree (scope);
 --
 
 CREATE INDEX ix_pgw_tenant_id ON public.payment_gateway_configs USING btree (tenant_id);
+
+
+--
+-- Name: ix_platform_incidents_error_code; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_platform_incidents_error_code ON public.platform_incidents USING btree (error_code);
 
 
 --
@@ -3904,6 +3975,22 @@ ALTER TABLE ONLY public.eval_suites
 
 ALTER TABLE ONLY public.agents
     ADD CONSTRAINT fk_agents_model_config_id FOREIGN KEY (model_config_id) REFERENCES public.ai_model_configs(id) ON DELETE SET NULL;
+
+
+--
+-- Name: api_connections fk_api_connections_vault_entry_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.api_connections
+    ADD CONSTRAINT fk_api_connections_vault_entry_id FOREIGN KEY (vault_entry_id) REFERENCES public.secret_vault_entries(id) ON DELETE SET NULL;
+
+
+--
+-- Name: mcp_connections fk_mcp_connections_vault_entry_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.mcp_connections
+    ADD CONSTRAINT fk_mcp_connections_vault_entry_id FOREIGN KEY (vault_entry_id) REFERENCES public.secret_vault_entries(id) ON DELETE SET NULL;
 
 
 --
@@ -5274,5 +5361,5 @@ CREATE POLICY whatsapp_templates_tenant_isolation ON public.whatsapp_templates U
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 3ep5KfWi08TgQaF1HT2frqa1cFjcBavSU3wLMgsnEP96gaFIgyjhb8P10EjrNtH
+\unrestrict iEoct9odugmgUhwOHdGuhnc0QmnDnlwKlHpflSgHrPUfVf22M6G2fiMOlnuB2AV
 

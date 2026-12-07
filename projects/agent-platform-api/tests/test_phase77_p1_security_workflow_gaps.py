@@ -248,8 +248,8 @@ async def test_workflow_graph_validation_ask_input_max_steps_retry_compensation_
 
         # Bind only flaky_tool and comp_tool to ag via AgentTool
         db.add_all([
-            AgentTool(agent_id=ag.id, tool_id=flaky_tool.id),
-            AgentTool(agent_id=ag.id, tool_id=comp_tool.id),
+            AgentTool(tenant_id=t.id, agent_id=ag.id, tool_id=flaky_tool.id),
+            AgentTool(tenant_id=t.id, agent_id=ag.id, tool_id=comp_tool.id),
         ])
         await db.flush()
 

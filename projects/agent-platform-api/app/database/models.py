@@ -2,7 +2,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.types import Uuid
 
@@ -74,8 +74,8 @@ class TenantMembership(Base):
     __table_args__ = (UniqueConstraint("tenant_id", "user_id", name="uq_tenant_user"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
@@ -134,8 +134,8 @@ class Conversation(Base):
     __tablename__ = "conversations"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     agent_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
@@ -161,10 +161,11 @@ class Conversation(Base):
 
 class Message(Base):
     __tablename__ = "messages"
+    __table_args__ = (Index("ix_messages_tenant_created", "tenant_id", "created_at"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     conversation_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True
@@ -187,6 +188,7 @@ class Message(Base):
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
+    __table_args__ = (Index("ix_audit_logs_tenant_created", "tenant_id", "created_at"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -227,8 +229,8 @@ class AgentKnowledgeBase(Base):
     __table_args__ = (UniqueConstraint("agent_id", "knowledge_base_id", name="uq_agent_kb"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     agent_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
@@ -292,8 +294,8 @@ class IngestionJob(Base):
     __tablename__ = "ingestion_jobs"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     knowledge_base_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("knowledge_bases.id", ondelete="CASCADE"), nullable=False, index=True
@@ -312,8 +314,8 @@ class ApiConnection(Base):
     __tablename__ = "api_connections"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     base_url: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -335,8 +337,8 @@ class ApiTool(Base):
     __table_args__ = (UniqueConstraint("tenant_id", "name", name="uq_tenant_tool_name"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     connection_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("api_connections.id", ondelete="CASCADE"), nullable=False, index=True
@@ -370,8 +372,8 @@ class AgentTool(Base):
     __table_args__ = (UniqueConstraint("agent_id", "tool_id", name="uq_agent_tool"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     agent_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
@@ -384,10 +386,11 @@ class AgentTool(Base):
 
 class ToolExecution(Base):
     __tablename__ = "tool_executions"
+    __table_args__ = (Index("ix_tool_exec_tenant_created", "tenant_id", "created_at"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     agent_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True, index=True
@@ -437,8 +440,8 @@ class FlowRun(Base):
     __tablename__ = "flow_runs"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     flow_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("flows.id", ondelete="CASCADE"), nullable=False, index=True
@@ -462,8 +465,8 @@ class ApprovalRequest(Base):
     __tablename__ = "approval_requests"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     agent_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True, index=True
@@ -492,8 +495,8 @@ class EmailDraft(Base):
     __tablename__ = "email_drafts"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     agent_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True, index=True
@@ -534,8 +537,8 @@ class TenantPlugin(Base):
     __table_args__ = (UniqueConstraint("tenant_id", "plugin_id", name="uq_tenant_plugin"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     plugin_id: Mapped[str] = mapped_column(String(120), nullable=False)
     is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -550,8 +553,8 @@ class McpConnection(Base):
     __tablename__ = "mcp_connections"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     transport_type: Mapped[str] = mapped_column(String(32), default="http", nullable=False)
@@ -585,8 +588,8 @@ class WhatsAppChannel(Base):
     __tablename__ = "whatsapp_channels"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     agent_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
@@ -610,8 +613,8 @@ class WhatsAppSession(Base):
     __table_args__ = (UniqueConstraint("channel_id", "customer_wa_id", name="uq_wa_channel_customer"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     channel_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("whatsapp_channels.id", ondelete="CASCADE"), nullable=False, index=True
@@ -628,8 +631,8 @@ class WhatsAppTemplate(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     channel_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("whatsapp_channels.id", ondelete="CASCADE"), nullable=False, index=True
@@ -673,8 +676,8 @@ class Contact(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     channel: Mapped[str] = mapped_column(String(32), nullable=False)
     external_id: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -692,8 +695,8 @@ class GeneratedFile(Base):
     __tablename__ = "generated_files"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     content_type: Mapped[str] = mapped_column(String(120), default="text/csv", nullable=False)
@@ -705,8 +708,8 @@ class BroadcastCampaign(Base):
     __tablename__ = "broadcast_campaigns"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     channel: Mapped[str] = mapped_column(String(32), default="whatsapp", nullable=False)
@@ -724,8 +727,8 @@ class VoiceChannel(Base):
     __tablename__ = "voice_channels"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     agent_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
@@ -751,8 +754,8 @@ class VoiceCall(Base):
     __tablename__ = "voice_calls"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     voice_channel_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("voice_channels.id", ondelete="CASCADE"), nullable=False, index=True
@@ -776,10 +779,11 @@ class VoiceCall(Base):
 
 class TenantUsageQuota(Base):
     __tablename__ = "tenant_usage_quotas"
+    __table_args__ = (Index("ix_tenant_usage_quotas_tenant_id", "tenant_id"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), unique=True, nullable=False, index=True
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), unique=True, nullable=False
     )
     plan: Mapped[str] = mapped_column(String(64), default="free", nullable=False)
     monthly_token_limit: Mapped[int] = mapped_column(Integer, default=100_000, nullable=False)
@@ -855,8 +859,8 @@ class EvalSuite(Base):
     __tablename__ = "eval_suites"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     agent_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
@@ -878,8 +882,8 @@ class CustomerProfile(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
     )
     external_user_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     audience_role: Mapped[str] = mapped_column(String(64), default="customer", nullable=False, index=True)
@@ -903,11 +907,15 @@ class PaymentGatewayConfig(Base):
     """Multi-gateway payment configuration for Platform (Superadmin) or Tenant."""
 
     __tablename__ = "payment_gateway_configs"
+    __table_args__ = (
+        Index("ix_pgw_scope", "scope"),
+        Index("ix_pgw_tenant_id", "tenant_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    scope: Mapped[str] = mapped_column(String(16), default="tenant", nullable=False, index=True)
+    scope: Mapped[str] = mapped_column(String(16), default="tenant", nullable=False)
     tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True
     )
     provider: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
@@ -927,14 +935,16 @@ class WalletAccount(Base):
     __tablename__ = "wallet_accounts"
     __table_args__ = (
         UniqueConstraint("tenant_id", "owner_type", "owner_id", "currency", name="uq_wallet_owner"),
+        Index("ix_wallet_tenant_id", "tenant_id"),
+        Index("ix_wallet_owner_id", "owner_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True
     )
     owner_type: Mapped[str] = mapped_column(String(32), nullable=False)
-    owner_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    owner_id: Mapped[str] = mapped_column(String(255), nullable=False)
     currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
     balance_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -946,10 +956,11 @@ class WalletLedger(Base):
     """Immutable audit ledger for wallet credits and debits."""
 
     __tablename__ = "wallet_ledger"
+    __table_args__ = (Index("ix_wledger_wallet_id", "wallet_id"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     wallet_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("wallet_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid, ForeignKey("wallet_accounts.id", ondelete="CASCADE"), nullable=False
     )
     entry_type: Mapped[str] = mapped_column(String(16), nullable=False)
     amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -963,12 +974,16 @@ class PaymentLink(Base):
     """Dynamic payment link for bookings, wallet recharge, drivers, subscriptions, or custom."""
 
     __tablename__ = "payment_links"
+    __table_args__ = (
+        Index("ix_plink_short_code", "short_code"),
+        Index("ix_plink_tenant_id", "tenant_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    short_code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    short_code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
     scope: Mapped[str] = mapped_column(String(16), default="tenant", nullable=False, index=True)
     tenant_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True
     )
     purpose: Mapped[str] = mapped_column(String(64), default="custom", nullable=False)
     entity_type: Mapped[str] = mapped_column(String(32), default="customer", nullable=False)
@@ -995,17 +1010,21 @@ class PaymentTransaction(Base):
     """Idempotent payment attempt & webhook settlement record."""
 
     __tablename__ = "payment_transactions"
+    __table_args__ = (
+        Index("ix_ptx_link_id", "payment_link_id"),
+        Index("ix_ptx_order_id", "provider_order_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     payment_link_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("payment_links.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid, ForeignKey("payment_links.id", ondelete="CASCADE"), nullable=False
     )
     gateway_config_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("payment_gateway_configs.id", ondelete="CASCADE"), nullable=False, index=True
     )
     provider: Mapped[str] = mapped_column(String(32), nullable=False)
     mode: Mapped[str] = mapped_column(String(16), default="test", nullable=False)
-    provider_order_id: Mapped[str] = mapped_column(String(255), default="", nullable=False, index=True)
+    provider_order_id: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     provider_payment_id: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
     amount_minor: Mapped[int] = mapped_column(Integer, nullable=False)
     currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
@@ -1176,6 +1195,10 @@ class CostLedgerEntry(Base):
     """Per-turn & per-run model tier cost ledger in INR/USD tracking Fast vs Deep savings."""
 
     __tablename__ = "cost_ledger_entries"
+    __table_args__ = (
+        Index("ix_cost_ledger_idem", "idempotency_key"),
+        Index("ix_cost_ledger_tenant_created", "tenant_id", "created_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
@@ -1192,7 +1215,7 @@ class CostLedgerEntry(Base):
     plan_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     tool_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     correlation_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
-    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     actual_cost_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
@@ -1383,6 +1406,7 @@ class ChannelOutbox(Base):
     """Transactional outbox for reliable WhatsApp/Voice/Web outbound delivery and retries."""
 
     __tablename__ = "channel_outbox"
+    __table_args__ = (Index("ix_outbox_status_retry", "status", "next_retry_at"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     tenant_id: Mapped[uuid.UUID] = mapped_column(
@@ -1620,7 +1644,7 @@ class ConversationFeedback(Base):
         Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
     )
     conversation_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
+        Uuid, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, unique=True
     )
     customer_profile_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("customer_profiles.id", ondelete="SET NULL"), nullable=True, index=True

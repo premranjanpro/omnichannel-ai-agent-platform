@@ -1,6 +1,6 @@
 # Database Schema Reference (PostgreSQL 16 + pgvector)
 
-> **Alembic Head:** `0036_conversation_feedback` · **Total Tables:** `67` · **RLS-Protected Tables:** `60`
+> **Alembic Head:** `0037_reconcile_schema_drift` · **Total Tables:** `67` · **RLS-Protected Tables:** `60`
 
 - Full PostgreSQL DDL (tables, constraints, indexes, pgvector HNSW, and Row-Level Security policies): [`schema.sql`](./schema.sql)
 
@@ -10,13 +10,12 @@
 psql -U ai_agent -d ai_agent_platform -f database-schema/schema.sql
 ```
 
-## Schema Drift Classification (`alembic check`)
+## Schema Drift Verification (`alembic check`)
 
-CI runs `python -m alembic check` as an advisory step (`continue-on-error: true`). All differences detected against fresh PostgreSQL 16 + `pgvector` fall into three intentional categories (zero missing tables or broken columns):
+CI runs `python -m alembic check` as a **blocking gate** against PostgreSQL 16 + `pgvector` and passes with **0 upgrade operations detected**:
 
-1. **`pgvector` custom column (`document_chunks.embedding_vec`)**: SQLAlchemy's default autogenerate inspector does not recognize the `vector(1536)` extension type (`SAWarning: Did not recognize type 'vector'`).
-2. **Stricter PostgreSQL `NOT NULL` on legacy `tenant_id` columns**: Early SQL migrations (`0001`–`0012`) enforce `NOT NULL` on `tenant_id` in PostgreSQL for RLS isolation, whereas older ORM mappings retain `nullable=True` for SQLite test compatibility.
-3. **Hand-named SQL indexes & HNSW/composite indexes**: Early migrations created short-named performance indexes (e.g., `ix_audit_logs_tenant_created`, `ix_tool_exec_tenant_created`, `ix_outbox_status_retry`, `ix_plink_short_code`, `ix_wallet_owner_id`) directly in SQL rather than via ORM `__table_args__`.
+1. **Extension-managed `pgvector` objects**: `alembic/env.py` explicitly excludes `document_chunks.embedding_vec` and `ix_document_chunks_vec_hnsw` (created in raw SQL by `0011_postgres_pgvector`) from SQLAlchemy autogenerate inspection.
+2. **Aligned ORM & Migration DDL (`0037_reconcile_schema_drift`)**: Composite/custom indexes, foreign keys (`vault_entry_id`), `payment_gateway_configs.is_public`, and `tenant_id` nullability are reconciled cleanly across ORM models and Alembic migrations (`documents.tenant_id` & `document_chunks.tenant_id` remain `nullable=True` for global template KBs).
 
 ## Core Entity Relationships
 
@@ -89,7 +88,7 @@ erDiagram
 | 38 | `mcp_connections` | 20 | Yes | `id`, `tenant_id`, `name`, `transport_type`, `server_url`, `allow_private_network`, ... |
 | 39 | `mcp_execution_logs` | 12 | Yes | `id`, `tenant_id`, `connection_id`, `kind`, `target_name`, `input_summary`, ... |
 | 40 | `messages` | 13 | Yes | `id`, `tenant_id`, `conversation_id`, `role`, `content`, `provider`, ... |
-| 41 | `payment_gateway_configs` | 10 | Yes | `id`, `scope`, `tenant_id`, `provider`, `display_name`, `mode`, ... |
+| 41 | `payment_gateway_configs` | 11 | Yes | `id`, `scope`, `tenant_id`, `provider`, `display_name`, `mode`, ... |
 | 42 | `payment_links` | 19 | Yes | `id`, `short_code`, `scope`, `tenant_id`, `purpose`, `entity_type`, ... |
 | 43 | `payment_transactions` | 13 | No | `id`, `payment_link_id`, `gateway_config_id`, `provider`, `mode`, `provider_order_id`, ... |
 | 44 | `platform_default_configs` | 13 | No | `id`, `key`, `plan`, `is_unlimited`, `monthly_token_limit`, `daily_token_limit`, ... |

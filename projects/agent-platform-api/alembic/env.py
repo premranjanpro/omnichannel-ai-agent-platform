@@ -21,19 +21,29 @@ def get_url() -> str:
     return get_settings().database_url
 
 
+def include_object(obj, name, type_, reflected, compare_to):
+    """Ignore PostgreSQL-only pgvector extension column/index created in raw SQL by 0011_pgvector_hnsw."""
+    if type_ == "column" and getattr(obj, "table", None) is not None and obj.table.name == "document_chunks" and name == "embedding_vec":
+        return False
+    if type_ == "index" and name == "ix_document_chunks_vec_hnsw":
+        return False
+    return True
+
+
 def run_migrations_offline() -> None:
     context.configure(
         url=get_url(),
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(connection=connection, target_metadata=target_metadata, include_object=include_object)
     with context.begin_transaction():
         context.run_migrations()
 
