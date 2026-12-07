@@ -5,12 +5,13 @@ from uuid import UUID, uuid4
 from app.autopilot.actions import execute_action, register_builtin_actions, undo_registered_action
 from app.autopilot.schemas import ActionContext, Reversibility
 from app.database.models import SetupAction, SetupPlan, TenantSetupLock
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class PlanLockConflictError(RuntimeError):
-    """Raised when another setup plan is actively executing for the same tenant."""
+    """Raised when a setup plan is already actively executing for the same tenant (including same plan_id)."""
 
 
 async def acquire_setup_lock(
@@ -20,34 +21,70 @@ async def acquire_setup_lock(
     plan_id: UUID,
     lease_seconds: int = 120,
 ) -> str:
-    """Acquire an exclusive per-tenant setup execution lock with lease expiry."""
+    """Atomically acquire an exclusive per-tenant setup lock (blocks concurrent same-plan and cross-plan runs)."""
     now = datetime.now(UTC)
+    new_exp = now + timedelta(seconds=lease_seconds)
     holder = f"plan:{plan_id}:{uuid4().hex[:8]}"
-    existing = await db.get(TenantSetupLock, tenant_id)
-    if existing is not None:
-        exp = existing.lease_expires_at
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=UTC)
-        if exp > now and existing.plan_id != plan_id:
-            raise PlanLockConflictError(
-                f"Tenant already has an active setup plan executing ({existing.plan_id})"
-            )
-        existing.plan_id = plan_id
-        existing.holder = holder
-        existing.lease_expires_at = now + timedelta(seconds=lease_seconds)
-        existing.acquired_at = now
-    else:
+
+    # 1. Atomically try to take over an *expired* lock row (only succeeds if lease_expires_at <= now)
+    upd = await db.execute(
+        update(TenantSetupLock)
+        .where(
+            TenantSetupLock.tenant_id == tenant_id,
+            TenantSetupLock.lease_expires_at <= now,
+        )
+        .values(
+            plan_id=plan_id,
+            holder=holder,
+            lease_expires_at=new_exp,
+            acquired_at=now,
+        )
+    )
+    if (upd.rowcount or 0) == 1:
+        await db.commit()
+        return holder
+
+    # 2. No expired lock claimed -> atomically INSERT a new lock row; PK conflict means an active lock exists
+    try:
         db.add(
             TenantSetupLock(
                 tenant_id=tenant_id,
                 plan_id=plan_id,
                 holder=holder,
-                lease_expires_at=now + timedelta(seconds=lease_seconds),
+                lease_expires_at=new_exp,
                 acquired_at=now,
             )
         )
+        await db.commit()
+        return holder
+    except IntegrityError as exc:
+        await db.rollback()
+        existing = await db.get(TenantSetupLock, tenant_id)
+        active_plan = existing.plan_id if existing is not None else plan_id
+        raise PlanLockConflictError(
+            f"Tenant already has an active setup plan executing ({active_plan})"
+        ) from exc
+
+
+async def renew_setup_lock(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    holder: str,
+    lease_seconds: int = 120,
+) -> bool:
+    """Extend the lease for an active lock holder during long-running plan execution."""
+    new_exp = datetime.now(UTC) + timedelta(seconds=lease_seconds)
+    res = await db.execute(
+        update(TenantSetupLock)
+        .where(
+            TenantSetupLock.tenant_id == tenant_id,
+            TenantSetupLock.holder == holder,
+        )
+        .values(lease_expires_at=new_exp)
+    )
     await db.commit()
-    return holder
+    return (res.rowcount or 0) == 1
 
 
 async def release_setup_lock(db: AsyncSession, *, tenant_id: UUID, holder: str) -> None:
@@ -167,7 +204,7 @@ async def apply_plan(
 
             act.status = "running"
             act.attempts = (act.attempts or 0) + 1
-            await db.commit()
+            await renew_setup_lock(db, tenant_id=tenant_id, holder=holder)
 
             try:
                 res = await execute_action(ctx, act.type, act.payload_json or {}, action_key=act.key)

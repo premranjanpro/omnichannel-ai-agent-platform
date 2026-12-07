@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from app.auth.deps import AuthContext, require_tenant
+from app.auth.deps import AuthContext, require_permission
 from app.autopilot.blueprint import analyze_business
 from app.autopilot.executor import (
     PlanLockConflictError,
@@ -70,7 +70,7 @@ class AutopilotSettingsRequest(BaseModel):
 @router.post("/blueprint", status_code=status.HTTP_201_CREATED)
 async def create_business_blueprint(
     body: CreateBlueprintRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Analyze business input -> BusinessBlueprint v2 -> CapabilityMatrix -> SetupPlan + Questions."""
@@ -159,7 +159,7 @@ async def create_business_blueprint(
 
 @router.get("/blueprint/latest")
 async def get_latest_blueprint(
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -185,7 +185,7 @@ async def get_latest_blueprint(
 
 @router.get("/capabilities")
 async def list_capability_matrix(
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
     assert auth.tenant is not None
@@ -212,7 +212,7 @@ async def list_capability_matrix(
 @router.get("/plans/{plan_id}")
 async def get_plan_with_preview(
     plan_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -234,7 +234,7 @@ async def get_plan_with_preview(
 async def get_plan_diff(
     plan_id: UUID,
     against: UUID = Query(...),
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -245,7 +245,7 @@ async def get_plan_diff(
 async def apply_setup_plan(
     plan_id: UUID,
     body: ApplyPlanRequest | None = None,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -269,7 +269,7 @@ async def apply_setup_plan(
 async def resume_setup_plan(
     plan_id: UUID,
     body: ApplyPlanRequest | None = None,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -291,7 +291,7 @@ async def resume_setup_plan(
 @router.post("/plans/{plan_id}/rollback")
 async def rollback_setup_plan(
     plan_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -304,7 +304,7 @@ async def rollback_setup_plan(
 @router.post("/actions/{action_id}/undo")
 async def undo_action_endpoint(
     action_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -316,7 +316,7 @@ async def undo_action_endpoint(
 
 @router.get("/questions")
 async def list_open_questions(
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
     assert auth.tenant is not None
@@ -345,7 +345,7 @@ async def list_open_questions(
 async def answer_setup_question(
     question_id: UUID,
     body: AnswerQuestionRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -490,7 +490,7 @@ async def answer_setup_question(
 
 @router.get("/home")
 async def autopilot_home(
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Single payload for Autopilot Home: what AI did, what needs attention, and settings."""
@@ -563,7 +563,7 @@ async def autopilot_home(
 @router.post("/incidents/{incident_id}/diagnose")
 async def diagnose_incident_endpoint(
     incident_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -576,7 +576,7 @@ async def diagnose_incident_endpoint(
 @router.post("/incidents/{incident_id}/fix")
 async def fix_incident_endpoint(
     incident_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -604,7 +604,7 @@ class RunSimulationRequest(BaseModel):
 
 @router.get("/knowledge-gaps")
 async def list_knowledge_gaps(
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
     assert auth.tenant is not None
@@ -635,7 +635,7 @@ async def list_knowledge_gaps(
 async def approve_knowledge_gap_endpoint(
     gap_id: UUID,
     body: ApproveKnowledgeGapRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -655,7 +655,7 @@ async def approve_knowledge_gap_endpoint(
 @router.post("/simulations")
 async def run_simulation_endpoint(
     body: RunSimulationRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
@@ -673,7 +673,7 @@ async def run_simulation_endpoint(
 @router.patch("/settings")
 async def update_autopilot_settings(
     body: AutopilotSettingsRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("autopilot", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
