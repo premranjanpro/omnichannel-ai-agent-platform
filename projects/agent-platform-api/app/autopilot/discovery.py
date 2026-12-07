@@ -31,7 +31,12 @@ class DiscoveredCapability:
 
     @property
     def is_live_tool(self) -> bool:
-        return self.source_kind in {"openapi", "mcp", "builtin"}
+        """True ONLY for executable, approved live tools (never pending_review or disabled)."""
+        return self.source_kind in {"openapi", "mcp", "builtin"} and self.status == ToolStatus.APPROVED.value
+
+    @property
+    def is_pending_approval(self) -> bool:
+        return self.source_kind in {"openapi", "mcp"} and self.status == ToolStatus.PENDING_REVIEW.value
 
 
 class CapabilitySource(Protocol):
@@ -82,6 +87,14 @@ class McpCapabilitySource:
             fq = str(item.get("fq_name") or t_name).strip()
             if not t_name:
                 continue
+            item_status = str(item.get("status") or ToolStatus.APPROVED.value).strip().lower()
+            if item.get("enabled") is False or item.get("permission") == "restricted" or item_status == ToolStatus.DISABLED.value:
+                continue
+            resolved_status = (
+                ToolStatus.PENDING_REVIEW.value
+                if item_status == ToolStatus.PENDING_REVIEW.value
+                else ToolStatus.APPROVED.value
+            )
             desc = str(item.get("description") or "")
             eff = classify_tool_effect(
                 http_method="POST" if item.get("permission") not in {None, "read"} else "GET",
@@ -96,7 +109,7 @@ class McpCapabilitySource:
                     description=desc,
                     capability_group="general",
                     effect_class=eff.effect_class,
-                    status=ToolStatus.APPROVED.value,
+                    status=resolved_status,
                     parameters_schema=item.get("input_schema") or {},
                     metadata={"raw_name": t_name, "server_name": item.get("server_name", "")},
                 )

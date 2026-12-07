@@ -1,8 +1,12 @@
 import re
 from typing import Any
+from uuid import UUID
 
-from app.autopilot.discovery import DiscoveredCapability, _tokenize, match_capabilities
+from app.autopilot.discovery import DiscoveredCapability, _tokenize, discover_tenant_capabilities, match_capabilities
 from app.autopilot.schemas import BusinessBlueprint
+from app.database.models import BusinessBlueprintRecord, CapabilityMatrixEntry
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 _LIVE_CLAIM_RE = re.compile(
     r"\b("
@@ -29,6 +33,7 @@ def resolve_blueprint_capabilities(
     matrix_rows: list[dict[str, Any]] = []
 
     kb_items = [c for c in catalog if c.source_kind == "knowledge"]
+    pending_items = [c for c in catalog if c.is_pending_approval]
 
     for cap in blueprint.capabilities:
         query = f"{cap.key} {cap.title} {cap.description}"
@@ -42,6 +47,11 @@ def resolve_blueprint_capabilities(
         strong_live.sort(
             key=lambda pair: (0 if pair[0].source_kind in {"openapi", "mcp"} else 1, -pair[1])
         )
+        pending_matches = [
+            (item, sc)
+            for item, sc in match_capabilities(query, pending_items, top_k=2, live_only=False)
+            if sc >= 0.34
+        ]
         kb_matches = match_capabilities(query, kb_items, top_k=2, live_only=False)
 
         mode = cap.mode
@@ -54,8 +64,21 @@ def resolve_blueprint_capabilities(
             backing = [item.ref for item, _ in strong_live]
             missing = []
             confidence = max(confidence, strong_live[0][1])
+        elif pending_matches:
+            # Honesty rule: pending_review tools are NOT executable live_api capabilities
+            pending_notes = [f"approval for {item.ref} (pending_review)" for item, _ in pending_matches]
+            if kb_matches:
+                mode = "knowledge_only"
+                backing = [item.ref for item, _ in kb_matches]
+                missing = list(dict.fromkeys([*missing, *pending_notes]))
+                confidence = min(confidence, 0.7)
+            else:
+                mode = "unavailable"
+                backing = []
+                missing = list(dict.fromkeys([*missing, *pending_notes]))
+                confidence = min(confidence, 0.45)
         elif mode == "live_api":
-            # Code-enforced downgrade: LLM claimed live_api but no live tool exists
+            # Code-enforced downgrade: LLM claimed live_api but no approved live tool exists
             if kb_matches:
                 mode = "knowledge_only"
                 backing = [item.ref for item, _ in kb_matches]
@@ -103,6 +126,47 @@ def resolve_blueprint_capabilities(
 
     updated_bp = blueprint.model_copy(update={"capabilities": resolved_caps})
     return updated_bp, matrix_rows
+
+
+async def refresh_tenant_capability_matrix(db: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
+    """Recompute and persist the Capability Matrix for the tenant's latest blueprint after tool approval/status changes."""
+    bp_rec = (
+        await db.execute(
+            select(BusinessBlueprintRecord)
+            .where(BusinessBlueprintRecord.tenant_id == tenant_id)
+            .order_by(BusinessBlueprintRecord.version.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if bp_rec is None:
+        return []
+
+    bp = BusinessBlueprint.model_validate(bp_rec.blueprint_json)
+    catalog = await discover_tenant_capabilities(db, tenant_id)
+    updated_bp, matrix_rows = resolve_blueprint_capabilities(bp, catalog)
+    bp_rec.blueprint_json = updated_bp.model_dump()
+
+    await db.execute(
+        delete(CapabilityMatrixEntry).where(
+            CapabilityMatrixEntry.tenant_id == tenant_id,
+            CapabilityMatrixEntry.blueprint_id == bp_rec.id,
+        )
+    )
+    for row in matrix_rows:
+        db.add(
+            CapabilityMatrixEntry(
+                tenant_id=tenant_id,
+                blueprint_id=bp_rec.id,
+                capability_key=row["capability_key"],
+                title=row["title"],
+                mode=row["mode"],
+                backing_json=row["backing"],
+                missing_json=row["missing"],
+                confidence=row["confidence"],
+            )
+        )
+    await db.flush()
+    return matrix_rows
 
 
 def build_capability_manifest(entries: list[dict[str, Any]]) -> str:

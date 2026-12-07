@@ -133,7 +133,7 @@ async def generate_workflow_action(ctx: ActionContext, p: GenerateWorkflowPayloa
                 select(ApiTool).where(
                     ApiTool.tenant_id == ctx.tenant_id,
                     ApiTool.name.in_(p.tool_sequence),
-                    ApiTool.status != ToolStatus.DISABLED.value,
+                    ApiTool.status == ToolStatus.APPROVED.value,
                 )
             )
         ).scalars().all()
@@ -146,7 +146,7 @@ async def generate_workflow_action(ctx: ActionContext, p: GenerateWorkflowPayloa
             reversibility=Reversibility.REVERSIBLE,
             effect_class=EffectClass.WRITE,
             diff=diff,
-            error="No matching tools found for workflow sequence",
+            error="No approved tools found for workflow sequence",
         )
 
     nodes, edges = _compile_linear_flow_graph(ordered_tools, p.reply_template)

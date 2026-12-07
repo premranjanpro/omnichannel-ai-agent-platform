@@ -17,6 +17,7 @@ _ACTION_POLICY: dict[str, tuple[str, EffectClass, Reversibility]] = {
     "create_agent": ("safe", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "attach_kb": ("safe", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "import_openapi": ("review", EffectClass.WRITE, Reversibility.REVERSIBLE),
+    "approve_tools": ("review", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "bind_tools": ("review", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "generate_workflow": ("review", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "create_eval_suite": ("safe", EffectClass.WRITE, Reversibility.REVERSIBLE),
@@ -189,7 +190,17 @@ async def build_setup_plan(
                 },
             )
         )
-        api_dep = ["api.import"]
+        specs.append(
+            _make_action(
+                key="api.approve",
+                action_type="approve_tools",
+                title=f"Approve imported API tools for '{api_name}'",
+                why="Explicit owner review required before pending_review tools become live executable capabilities.",
+                payload={"api_name": api_name.strip()},
+                depends_on=["api.import"],
+            )
+        )
+        api_dep = ["api.import", "api.approve"]
 
     # 3. Archetype Agents (only those justified by capability coverage)
     manifest_text = build_capability_manifest(matrix_rows)

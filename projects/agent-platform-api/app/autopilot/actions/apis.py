@@ -225,10 +225,14 @@ async def bind_tools_action(ctx: ActionContext, p: BindToolsPayload) -> ActionRe
             select(ApiTool).where(
                 ApiTool.tenant_id == ctx.tenant_id,
                 ApiTool.name.in_(p.tool_names),
-                ApiTool.status != ToolStatus.DISABLED.value,
+                ApiTool.status == ToolStatus.APPROVED.value,
             )
         )
     ).scalars().all()
+
+    approved_names = {t.name for t in tools}
+    skipped_unapproved = [n for n in p.tool_names if n not in approved_names]
+    diff["skipped_unapproved"] = skipped_unapproved
 
     existing_ids = {
         row.tool_id
@@ -259,4 +263,105 @@ async def bind_tools_action(ctx: ActionContext, p: BindToolsPayload) -> ActionRe
         diff=diff,
         applied={"agent_id": str(agent.id), "bound_tools": bound_names},
         undo={"agent_id": str(agent.id), "bound_tool_ids": newly_bound_ids, "previous_allowed": prev_allowed},
+    )
+
+
+class ApproveToolsPayload(BaseModel):
+    api_name: str | None = Field(default=None, max_length=120)
+    tool_names: list[str] = Field(default_factory=list)
+
+
+async def _undo_approve_tools(ctx: ActionContext, undo: dict[str, Any]) -> dict[str, Any]:
+    """Revert tools approved by this action back to their previous status and refresh capability matrix."""
+    from app.autopilot.capability_resolver import refresh_tenant_capability_matrix
+
+    reverted = 0
+    for item in undo.get("previous_statuses") or []:
+        tid = item.get("tool_id")
+        prev_status = item.get("status") or ToolStatus.PENDING_REVIEW.value
+        if not tid:
+            continue
+        t = await ctx.db.get(ApiTool, UUID(str(tid)))
+        if t is not None and t.tenant_id == ctx.tenant_id:
+            t.status = prev_status
+            reverted += 1
+    await ctx.db.flush()
+    await refresh_tenant_capability_matrix(ctx.db, ctx.tenant_id)
+    return {"reverted": reverted}
+
+
+@register_action(
+    "approve_tools",
+    schema=ApproveToolsPayload,
+    effect_class=EffectClass.WRITE,
+    reversibility=Reversibility.REVERSIBLE,
+    undo_handler=_undo_approve_tools,
+)
+async def approve_tools_action(ctx: ActionContext, p: ApproveToolsPayload) -> ActionResult:
+    """Explicit owner-reviewed action to approve pending_review ApiTools and refresh the Capability Matrix."""
+    from app.autopilot.capability_resolver import refresh_tenant_capability_matrix
+
+    stmt = select(ApiTool).where(
+        ApiTool.tenant_id == ctx.tenant_id,
+        ApiTool.status == ToolStatus.PENDING_REVIEW.value,
+    )
+    if p.tool_names:
+        stmt = stmt.where(ApiTool.name.in_(p.tool_names))
+    elif p.api_name:
+        conn = (
+            await ctx.db.execute(
+                select(ApiConnection).where(
+                    ApiConnection.tenant_id == ctx.tenant_id,
+                    ApiConnection.name == p.api_name.strip(),
+                )
+            )
+        ).scalar_one_or_none()
+        if conn is not None:
+            stmt = stmt.where(ApiTool.connection_id == conn.id)
+
+    pending_tools = list((await ctx.db.execute(stmt)).scalars().all())
+    diff = {
+        "api_name": p.api_name,
+        "tool_names": list(p.tool_names) or [t.name for t in pending_tools],
+        "pending_count": len(pending_tools),
+    }
+
+    if ctx.dry_run:
+        return ActionResult(
+            action_type="approve_tools",
+            status="dry_run",
+            reversibility=Reversibility.REVERSIBLE,
+            effect_class=EffectClass.WRITE,
+            dry_run=True,
+            diff=diff,
+        )
+
+    if not pending_tools:
+        return ActionResult(
+            action_type="approve_tools",
+            status="skipped",
+            reversibility=Reversibility.REVERSIBLE,
+            effect_class=EffectClass.WRITE,
+            diff=diff,
+            applied={"approved_tools": []},
+            undo=None,
+        )
+
+    prev_statuses: list[dict[str, str]] = []
+    approved_names: list[str] = []
+    for t in pending_tools:
+        prev_statuses.append({"tool_id": str(t.id), "status": t.status})
+        t.status = ToolStatus.APPROVED.value
+        approved_names.append(t.name)
+
+    await ctx.db.flush()
+    await refresh_tenant_capability_matrix(ctx.db, ctx.tenant_id)
+    return ActionResult(
+        action_type="approve_tools",
+        status="applied",
+        reversibility=Reversibility.REVERSIBLE,
+        effect_class=EffectClass.WRITE,
+        diff={**diff, "approved_count": len(approved_names)},
+        applied={"approved_tools": approved_names},
+        undo={"previous_statuses": prev_statuses},
     )

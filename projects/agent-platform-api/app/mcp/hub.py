@@ -220,8 +220,10 @@ async def invoke_mcp_with_governance(
 
     policy_key = target_name if kind == "tool" else f"{kind}:{target_name}"
     policy = (conn.tool_policies_json or {}).get(policy_key) or (conn.tool_policies_json or {}).get(target_name) or {}
-    if policy.get("enabled") is False or policy.get("permission") == "restricted":
-        return {"is_error": True, "error": f"MCP {kind} '{target_name}' is restricted by policy."}
+    if policy.get("enabled") is False or policy.get("permission") == "restricted" or policy.get("status") == "disabled":
+        return {"is_error": True, "error": f"MCP {kind} '{target_name}' is restricted or disabled by policy."}
+    if policy.get("status") == "pending_review":
+        return {"is_error": True, "error": f"MCP {kind} '{target_name}' is pending approval and cannot be executed yet."}
     allowed_roles = policy.get("allowed_roles")
     if allowed_roles and caller_role and caller_role.lower() not in {str(r).lower() for r in allowed_roles}:
         return {"is_error": True, "error": f"Role '{caller_role}' is not permitted to access MCP {kind} '{target_name}'."}
@@ -398,6 +400,8 @@ async def get_federated_mcp_catalog(db: AsyncSession, *, tenant_id: UUID) -> dic
         for t in c.discovered_tools_json or []:
             t_name = str(t.get("name", ""))
             pol = policies.get(t_name) or {}
+            is_disabled = pol.get("enabled") is False or pol.get("permission") == "restricted" or pol.get("status") == "disabled"
+            tool_status = "disabled" if is_disabled else str(pol.get("status") or "approved")
             tools.append(
                 {
                     "server_id": str(c.id),
@@ -409,6 +413,7 @@ async def get_federated_mcp_catalog(db: AsyncSession, *, tenant_id: UUID) -> dic
                     "permission": pol.get("permission", "read"),
                     "requires_confirmation": bool(pol.get("requires_confirmation", False)),
                     "enabled": pol.get("enabled", True),
+                    "status": tool_status,
                 }
             )
         for r in c.discovered_resources_json or []:

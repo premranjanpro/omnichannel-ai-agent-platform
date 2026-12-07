@@ -508,6 +508,10 @@ async def approve_tool(
             details_json={"name": tool.name},
         )
     )
+    from app.autopilot.capability_resolver import refresh_tenant_capability_matrix
+
+    await db.flush()
+    await refresh_tenant_capability_matrix(db, auth.tenant.id)
     await db.commit()
     await db.refresh(tool)
     return _to_tool_out(tool)
@@ -1125,7 +1129,10 @@ async def update_tool_settings(
         tool.audience_role = body.audience_role.strip() or "all"
     if body.capability_group is not None:
         tool.capability_group = body.capability_group.strip() or "general"
+    status_changed = False
     if body.status is not None and body.status in {"pending_review", "approved", "disabled"}:
+        if tool.status != body.status:
+            status_changed = True
         tool.status = body.status
     if body.response_mapping_json is not None:
         tool.response_mapping_json = body.response_mapping_json
@@ -1141,6 +1148,11 @@ async def update_tool_settings(
             details_json={"name": tool.name, "status": tool.status, "risk_level": tool.risk_level},
         )
     )
+    if status_changed:
+        from app.autopilot.capability_resolver import refresh_tenant_capability_matrix
+
+        await db.flush()
+        await refresh_tenant_capability_matrix(db, auth.tenant.id)
     await db.commit()
     await db.refresh(tool)
     return _to_tool_out(tool)
