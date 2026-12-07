@@ -1,11 +1,53 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { API_BASE, apiRequest } from './api';
 
+interface FeedbackBadge {
+  rating: number | null;
+  dismissed: boolean;
+  prompt_question: string;
+  selected_tags: string[];
+  comment: string;
+  topic_label: string;
+  sentiment: string;
+}
+
 interface ConvItem {
   id: string;
+  agent_id: string;
+  agent_name?: string;
   channel: string;
+  external_user_id?: string | null;
+  customer_name?: string;
   title: string | null;
   status: string;
+  session_number?: number;
+  session_summary?: string;
+  customer_session_count?: number;
+  feedback_state?: string;
+  feedback?: FeedbackBadge | null;
+  created_at?: string;
+}
+
+interface CustomerJourneySession {
+  conversation_id: string;
+  session_number: number;
+  agent_name: string;
+  channel: string;
+  status: string;
+  session_summary: string;
+  message_count: number;
+  feedback?: FeedbackBadge | null;
+  created_at: string;
+}
+
+interface CustomerJourney {
+  external_user_id: string;
+  customer_name: string;
+  phone?: string | null;
+  email?: string | null;
+  total_sessions: number;
+  average_rating: number | null;
+  sessions: CustomerJourneySession[];
 }
 
 interface MsgItem {
@@ -32,19 +74,35 @@ interface LiveInboxProps {
   defaultChannelFilter?: string;
 }
 
+function ratingBadgeColors(rating: number): { bg: string; fg: string } {
+  if (rating >= 4) return { bg: '#dcfce7', fg: '#166534' };
+  if (rating === 3) return { bg: '#fef3c7', fg: '#92400e' };
+  return { bg: '#fee2e2', fg: '#991b1b' };
+}
+
 export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveInboxProps) {
   const [channelFilter, setChannelFilter] = useState(defaultChannelFilter);
+  const [viewFilter, setViewFilter] = useState<'all' | 'rated' | 'low' | 'returning'>('all');
   const [conversations, setConversations] = useState<ConvItem[]>([]);
   const [selectedConvId, setSelectedConvId] = useState<string>('');
   const [messages, setMessages] = useState<MsgItem[]>([]);
+  const [journey, setJourney] = useState<CustomerJourney | null>(null);
+  const [rightTab, setRightTab] = useState<'journey' | 'inspect'>('journey');
   const [inspectedMsg, setInspectedMsg] = useState<MsgItem | null>(null);
   const [replyTo, setReplyTo] = useState<MsgItem | null>(null);
   const [opText, setOpText] = useState('');
 
   async function loadConversations() {
-    const list = await apiRequest<ConvItem[]>('/api/v1/conversations', {}, token).catch(() => []);
+    const params = new URLSearchParams();
+    if (viewFilter === 'rated') params.set('rating_filter', 'rated');
+    if (viewFilter === 'low') params.set('rating_filter', 'low');
+    if (viewFilter === 'returning') params.set('returning_only', 'true');
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const list = await apiRequest<ConvItem[]>(`/api/v1/conversations${qs}`, {}, token).catch(() => []);
     setConversations(list);
-    if (!selectedConvId && list[0]) setSelectedConvId(list[0].id);
+    if (list.length > 0 && !list.some((c) => c.id === selectedConvId)) {
+      setSelectedConvId(list[0].id);
+    }
   }
 
   async function loadMessages(convId: string) {
@@ -59,11 +117,28 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
 
   useEffect(() => {
     void loadConversations();
-  }, [token]);
+  }, [token, viewFilter]);
 
   useEffect(() => {
     if (selectedConvId) void loadMessages(selectedConvId);
   }, [selectedConvId]);
+
+  const activeConv = conversations.find((c) => c.id === selectedConvId) || null;
+
+  useEffect(() => {
+    const extId = activeConv?.external_user_id;
+    if (!extId) {
+      setJourney(null);
+      return;
+    }
+    void apiRequest<CustomerJourney>(
+      `/api/v1/feedback/customers/${encodeURIComponent(extId)}/sessions`,
+      {},
+      token
+    )
+      .then(setJourney)
+      .catch(() => setJourney(null));
+  }, [activeConv?.external_user_id, selectedConvId, token]);
 
   const lastSeqRef = useRef(0);
 
@@ -93,7 +168,6 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
   const filtered = conversations.filter((c) =>
     channelFilter === 'all' ? true : c.channel === channelFilter
   );
-  const activeConv = conversations.find((c) => c.id === selectedConvId) || null;
 
   async function toggleTakeover() {
     if (!activeConv) return;
@@ -123,21 +197,41 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
   }
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '280px 1fr 300px', gap: 12, height: '72vh' }}>
-      {/* Left: Conversations */}
+    <div style={{ display: 'grid', gridTemplateColumns: '310px 1fr 320px', gap: 12, height: '75vh' }}>
+      {/* Left: Sessions List with Feedback & Returning Filters */}
       <div style={{ border: '1px solid #e5e7eb', borderRadius: 10, padding: 10, overflowY: 'auto', background: '#fff' }}>
+        <div style={{ display: 'flex', gap: 4, marginBottom: 6, flexWrap: 'wrap' }}>
+          {(['all', 'rated', 'low', 'returning'] as const).map((vf) => (
+            <button
+              key={vf}
+              onClick={() => setViewFilter(vf)}
+              style={{
+                fontSize: 11,
+                padding: '4px 8px',
+                borderRadius: 999,
+                border: '1px solid #d1d5db',
+                background: viewFilter === vf ? '#0f172a' : '#fff',
+                color: viewFilter === vf ? '#fff' : '#334155',
+                cursor: 'pointer',
+                fontWeight: 600,
+              }}
+            >
+              {vf === 'all' ? 'All Chats' : vf === 'rated' ? '★ Rated' : vf === 'low' ? '⚠ Low 1–2★' : '🔁 Returning'}
+            </button>
+          ))}
+        </div>
         <div style={{ display: 'flex', gap: 4, marginBottom: 10, flexWrap: 'wrap' }}>
           {['all', 'web_public', 'whatsapp', 'voice'].map((ch) => (
             <button
               key={ch}
               onClick={() => setChannelFilter(ch)}
               style={{
-                fontSize: 11,
-                padding: '4px 8px',
+                fontSize: 10,
+                padding: '3px 7px',
                 borderRadius: 6,
-                border: '1px solid #d1d5db',
-                background: channelFilter === ch ? '#4f46e5' : '#fff',
-                color: channelFilter === ch ? '#fff' : '#374151',
+                border: '1px solid #e2e8f0',
+                background: channelFilter === ch ? '#4f46e5' : '#f8fafc',
+                color: channelFilter === ch ? '#fff' : '#475569',
                 cursor: 'pointer',
               }}
             >
@@ -145,39 +239,117 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
             </button>
           ))}
         </div>
-        {filtered.map((c) => (
-          <div
-            key={c.id}
-            onClick={() => setSelectedConvId(c.id)}
-            style={{
-              padding: 9,
-              borderRadius: 8,
-              marginBottom: 6,
-              cursor: 'pointer',
-              border: c.id === selectedConvId ? '1px solid #4f46e5' : '1px solid #f1f5f9',
-              background: c.id === selectedConvId ? '#eef2ff' : '#fafafa',
-            }}
-          >
-            <div style={{ fontSize: 12, fontWeight: 700 }}>
-              [{c.channel}] {c.title || c.id.slice(0, 8)}
-            </div>
-            <div style={{ fontSize: 11, color: c.status === 'human_assigned' ? '#b45309' : '#059669' }}>
-              {c.status === 'human_assigned' ? 'Human Takeover' : 'AI Active'}
-            </div>
+
+        {filtered.length === 0 && (
+          <div style={{ fontSize: 12, color: '#94a3b8', padding: 12, textAlign: 'center' }}>
+            No sessions match this filter.
           </div>
-        ))}
+        )}
+
+        {filtered.map((c) => {
+          const rating = c.feedback?.rating ?? null;
+          const rc = rating ? ratingBadgeColors(rating) : null;
+          return (
+            <div
+              key={c.id}
+              onClick={() => setSelectedConvId(c.id)}
+              style={{
+                padding: 10,
+                borderRadius: 8,
+                marginBottom: 7,
+                cursor: 'pointer',
+                border: c.id === selectedConvId ? '1px solid #4f46e5' : '1px solid #e5e7eb',
+                background: c.id === selectedConvId ? '#eef2ff' : '#fafafa',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {c.customer_name || c.external_user_id || 'Guest'}
+                </div>
+                <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                  {(c.customer_session_count || 1) > 1 && (
+                    <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 999, background: '#e0e7ff', color: '#3730a3', fontWeight: 700 }}>
+                      #{c.session_number || 1} ({c.customer_session_count}x)
+                    </span>
+                  )}
+                  {rating && rc && (
+                    <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 999, background: rc.bg, color: rc.fg, fontWeight: 700 }}>
+                      ★ {rating}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div style={{ fontSize: 11, color: '#475569', marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {c.session_summary || c.title || 'Chat session'}
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4, fontSize: 10, color: '#64748b' }}>
+                <span>{c.agent_name || c.channel}</span>
+                <span style={{ color: c.status === 'human_assigned' ? '#b45309' : '#059669', fontWeight: 600 }}>
+                  {c.status === 'human_assigned' ? 'Human' : 'AI'}
+                </span>
+              </div>
+            </div>
+          );
+        })}
       </div>
 
-      {/* Center: Real-time Chat Thread */}
-      <div style={{ border: '1px solid #e5e7eb', borderRadius: 10, display: 'flex', flexDirection: 'column', background: '#fff' }}>
-        <div style={{ padding: '10px 14px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <strong>{activeConv ? `${activeConv.channel.toUpperCase()} — ${activeConv.title || ''}` : 'Select a conversation'}</strong>
+      {/* Center: Session Transcript + Contextual Feedback Summary */}
+      <div style={{ border: '1px solid #e5e7eb', borderRadius: 10, display: 'flex', flexDirection: 'column', background: '#fff', overflow: 'hidden' }}>
+        <div style={{ padding: '10px 14px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontWeight: 700, fontSize: 14, color: '#0f172a' }}>
+              {activeConv
+                ? `${activeConv.customer_name || activeConv.external_user_id || 'Guest'} • Session #${activeConv.session_number || 1}`
+                : 'Select a chat session'}
+            </div>
+            {activeConv && (
+              <div style={{ fontSize: 11, color: '#64748b' }}>
+                {activeConv.agent_name || 'Agent'} • {activeConv.channel.toUpperCase()}
+                {activeConv.created_at ? ` • ${new Date(activeConv.created_at).toLocaleString()}` : ''}
+              </div>
+            )}
+          </div>
           {activeConv && (
-            <button onClick={toggleTakeover} style={{ padding: '5px 10px', borderRadius: 6, border: '1px solid #d1d5db', cursor: 'pointer' }}>
+            <button onClick={toggleTakeover} style={{ padding: '5px 10px', borderRadius: 6, border: '1px solid #d1d5db', cursor: 'pointer', fontSize: 12 }}>
               {activeConv.status === 'human_assigned' ? 'Hand Back to AI' : 'Take Over'}
             </button>
           )}
         </div>
+
+        {/* Contextual Customer Feedback Card */}
+        {activeConv?.feedback && !activeConv.feedback.dismissed && activeConv.feedback.rating && (
+          <div style={{ padding: '10px 14px', background: '#fffbeb', borderBottom: '1px solid #fde68a', fontSize: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div style={{ fontWeight: 700, color: '#92400e' }}>
+                {'★'.repeat(activeConv.feedback.rating)}{'☆'.repeat(5 - activeConv.feedback.rating)}{' '}
+                ({activeConv.feedback.rating}/5 • {activeConv.feedback.sentiment})
+              </div>
+              <span style={{ fontSize: 10, padding: '2px 7px', borderRadius: 999, background: '#fef3c7', color: '#78350f', fontWeight: 600 }}>
+                {activeConv.feedback.topic_label}
+              </span>
+            </div>
+            {activeConv.feedback.prompt_question && (
+              <div style={{ fontSize: 11, color: '#78350f', marginTop: 3 }}>
+                Prompt: <em>{activeConv.feedback.prompt_question}</em>
+              </div>
+            )}
+            {activeConv.feedback.selected_tags.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
+                {activeConv.feedback.selected_tags.map((tag) => (
+                  <span key={tag} style={{ fontSize: 11, padding: '2px 8px', borderRadius: 999, background: '#fff', border: '1px solid #fcd34d', color: '#92400e', fontWeight: 600 }}>
+                    ✓ {tag}
+                  </span>
+                ))}
+              </div>
+            )}
+            {activeConv.feedback.comment && (
+              <div style={{ marginTop: 5, padding: '6px 9px', borderRadius: 6, background: '#fff', border: '1px solid #fde68a', color: '#0f172a' }}>
+                "{activeConv.feedback.comment}"
+              </div>
+            )}
+          </div>
+        )}
+
         <div style={{ flex: 1, overflowY: 'auto', padding: 14, background: '#f9fafb' }}>
           {messages.map((m) => (
             <div key={m.id} style={{ marginBottom: 12, display: 'flex', flexDirection: 'column', alignItems: m.role === 'user' ? 'flex-start' : 'flex-end' }}>
@@ -198,7 +370,16 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
                   <span>{m.provider || m.role}{m.model ? `/${m.model}` : ''}</span>
                   <button type="button" onClick={() => setReplyTo(m)} style={{ fontSize: 10, cursor: 'pointer' }}>Reply</button>
                   {m.role === 'assistant' && (
-                    <button type="button" onClick={() => setInspectedMsg(m)} style={{ fontSize: 10, cursor: 'pointer', color: '#4f46e5' }}>Why this reply?</button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInspectedMsg(m);
+                        setRightTab('inspect');
+                      }}
+                      style={{ fontSize: 10, cursor: 'pointer', color: '#4f46e5' }}
+                    >
+                      Why this reply?
+                    </button>
                   )}
                 </div>
               </div>
@@ -219,11 +400,126 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
         </form>
       </div>
 
-      {/* Right: Why This Reply? Inspector */}
+      {/* Right: Returning Customer Journey Timeline | Why This Reply? Inspector */}
       <div style={{ border: '1px solid #e5e7eb', borderRadius: 10, padding: 12, overflowY: 'auto', background: '#fff' }}>
-        <h4 style={{ marginTop: 0 }}>Why This Reply? (Model Log)</h4>
-        {!inspectedMsg ? (
-          <p style={{ fontSize: 12, color: '#6b7280' }}>Click "Why this reply?" on any AI message to inspect model, scope, RAG sources, and tools.</p>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 12 }}>
+          <button
+            type="button"
+            onClick={() => setRightTab('journey')}
+            style={{
+              flex: 1,
+              fontSize: 11,
+              fontWeight: 700,
+              padding: '6px 8px',
+              borderRadius: 6,
+              border: '1px solid #d1d5db',
+              background: rightTab === 'journey' ? '#0f172a' : '#fff',
+              color: rightTab === 'journey' ? '#fff' : '#334155',
+              cursor: 'pointer',
+            }}
+          >
+            Customer History ({journey?.total_sessions || 0})
+          </button>
+          <button
+            type="button"
+            onClick={() => setRightTab('inspect')}
+            style={{
+              flex: 1,
+              fontSize: 11,
+              fontWeight: 700,
+              padding: '6px 8px',
+              borderRadius: 6,
+              border: '1px solid #d1d5db',
+              background: rightTab === 'inspect' ? '#0f172a' : '#fff',
+              color: rightTab === 'inspect' ? '#fff' : '#334155',
+              cursor: 'pointer',
+            }}
+          >
+            Why This Reply?
+          </button>
+        </div>
+
+        {rightTab === 'journey' ? (
+          !journey ? (
+            <p style={{ fontSize: 12, color: '#6b7280' }}>
+              Select a conversation to view this customer&apos;s full session history and ratings.
+            </p>
+          ) : (
+            <div style={{ display: 'grid', gap: 10 }}>
+              <div style={{ padding: 10, borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                <div style={{ fontWeight: 700, fontSize: 13, color: '#0f172a' }}>{journey.customer_name}</div>
+                <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                  {journey.phone || journey.email || journey.external_user_id}
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginTop: 6, fontSize: 11, fontWeight: 600 }}>
+                  <span style={{ padding: '2px 7px', borderRadius: 999, background: '#e0e7ff', color: '#3730a3' }}>
+                    {journey.total_sessions} {journey.total_sessions === 1 ? 'Session' : 'Sessions'}
+                  </span>
+                  {journey.average_rating !== null && (
+                    <span style={{ padding: '2px 7px', borderRadius: 999, background: '#fef3c7', color: '#92400e' }}>
+                      Avg ★ {journey.average_rating.toFixed(1)}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div style={{ fontSize: 11, fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>
+                All Sessions (Click to Inspect)
+              </div>
+
+              {journey.sessions.map((s) => {
+                const isCurrent = s.conversation_id === selectedConvId;
+                const rc = s.feedback?.rating ? ratingBadgeColors(s.feedback.rating) : null;
+                return (
+                  <button
+                    key={s.conversation_id}
+                    type="button"
+                    onClick={() => setSelectedConvId(s.conversation_id)}
+                    style={{
+                      textAlign: 'left',
+                      padding: 9,
+                      borderRadius: 8,
+                      border: isCurrent ? '1px solid #4f46e5' : '1px solid #e2e8f0',
+                      background: isCurrent ? '#eef2ff' : '#fff',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ fontSize: 12, color: '#0f172a' }}>
+                        Session #{s.session_number}
+                      </strong>
+                      {s.feedback?.rating && rc ? (
+                        <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 999, background: rc.bg, color: rc.fg, fontWeight: 700 }}>
+                          ★ {s.feedback.rating}
+                        </span>
+                      ) : (
+                        <span style={{ fontSize: 10, color: '#94a3b8' }}>{s.message_count} msgs</span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 11, color: '#334155', marginTop: 3 }}>
+                      {s.session_summary}
+                    </div>
+                    {s.feedback?.selected_tags && s.feedback.selected_tags.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3, marginTop: 4 }}>
+                        {s.feedback.selected_tags.slice(0, 3).map((t) => (
+                          <span key={t} style={{ fontSize: 10, padding: '1px 6px', borderRadius: 999, background: '#f1f5f9', color: '#475569' }}>
+                            {t}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 4 }}>
+                      {s.agent_name} • {new Date(s.created_at).toLocaleString()}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )
+        ) : !inspectedMsg ? (
+          <p style={{ fontSize: 12, color: '#6b7280' }}>
+            Click &quot;Why this reply?&quot; on any AI message to inspect model, scope, RAG sources, and tools.
+          </p>
         ) : (
           <div style={{ fontSize: 12, display: 'grid', gap: 8 }}>
             <div><strong>Provider / Model:</strong> {inspectedMsg.provider} / {inspectedMsg.model}</div>

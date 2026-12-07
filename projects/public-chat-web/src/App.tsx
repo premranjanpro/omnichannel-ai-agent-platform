@@ -2,7 +2,21 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 're
 import AnimatedAgentAvatar from './AnimatedAgentAvatar';
 import CallModal from './CallModal';
 import CheckoutView from './CheckoutView';
+import FeedbackCard, { FeedbackPrompt } from './FeedbackCard';
 import RichChatBlocks, { UiBlock } from './RichChatBlocks';
+
+interface PastSessionSummary {
+  conversation_id: string;
+  session_number: number;
+  session_summary: string;
+  message_count: number;
+  feedback?: {
+    rating: number | null;
+    selected_tags: string[];
+    comment: string;
+  } | null;
+  created_at: string;
+}
 
 interface Citation {
   filename: string;
@@ -88,6 +102,12 @@ export default function App() {
   const [otpSent, setOtpSent] = useState(false);
   const [otpNote, setOtpNote] = useState('');
   const [showCallModal, setShowCallModal] = useState(false);
+
+  // Smart non-irritating feedback + returning customer session history
+  const [feedbackPrompt, setFeedbackPrompt] = useState<FeedbackPrompt | null>(null);
+  const [feedbackThanks, setFeedbackThanks] = useState<string>('');
+  const [pastSessions, setPastSessions] = useState<PastSessionSummary[]>([]);
+  const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [customerToken, setCustomerToken] = useState<string | null>(() =>
     localStorage.getItem(`cust_tok_${publicSlug}`)
   );
@@ -208,6 +228,8 @@ export default function App() {
   async function sendMessageText(userText: string) {
     if (!userText.trim() || loading) return;
     setLoading(true);
+    // Quietly hide any open feedback card if the user continues chatting
+    setFeedbackPrompt(null);
     const replyTargetId = replyTo?.id || null;
     setMessages((prev) => [...prev, { role: 'user', text: userText, reply_to_message_id: replyTargetId }]);
     setReplyTo(null);
@@ -239,11 +261,155 @@ export default function App() {
           ui_blocks: data.ui_blocks || [],
         },
       ]);
+      if (data.feedback_prompt) {
+        setFeedbackPrompt(data.feedback_prompt);
+        setFeedbackThanks('');
+      }
+      void loadCustomerSessions();
     } catch (err) {
       setMessages((prev) => [...prev, { role: 'assistant', text: `Error: ${(err as Error).message}` }]);
     } finally {
       setLoading(false);
     }
+  }
+
+  const loadCustomerSessions = useCallback(async () => {
+    if (!customerToken) return;
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/public/chat/${encodeURIComponent(publicSlug)}/sessions?session_id=${encodeURIComponent(sessionId)}`,
+        { headers: { Authorization: `Bearer ${customerToken}` } }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setPastSessions(data.sessions || []);
+      }
+    } catch {
+      // non-blocking
+    }
+  }, [customerToken, publicSlug, sessionId]);
+
+  useEffect(() => {
+    void loadCustomerSessions();
+  }, [loadCustomerSessions]);
+
+  // Graceful idle trigger (75s after a resolved >=2-turn chat) — asks backend once
+  useEffect(() => {
+    if (!customerToken || !conversationId || feedbackPrompt || feedbackThanks || loading) return;
+    const userCount = messages.filter((m) => m.role === 'user').length;
+    if (userCount < 2) return;
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/v1/public/chat/${encodeURIComponent(publicSlug)}/feedback-prompt?conversation_id=${encodeURIComponent(conversationId)}&session_id=${encodeURIComponent(sessionId)}`,
+          { headers: { Authorization: `Bearer ${customerToken}` } }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (data.feedback_prompt) setFeedbackPrompt(data.feedback_prompt);
+        }
+      } catch {
+        // silent
+      }
+    }, 75000);
+    return () => window.clearTimeout(timer);
+  }, [customerToken, conversationId, messages, feedbackPrompt, feedbackThanks, loading, publicSlug, sessionId]);
+
+  async function handleStartNewSession() {
+    if (!customerToken) return;
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/public/chat/${encodeURIComponent(publicSlug)}/sessions/new`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${customerToken}`,
+          },
+          body: JSON.stringify({ session_id: sessionId }),
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setConversationId(data.conversation_id);
+        setMessages([]);
+        setFeedbackPrompt(null);
+        setFeedbackThanks('');
+        setHasMoreHistory(false);
+        setNextBeforeId(null);
+        setShowHistoryDrawer(false);
+        void loadCustomerSessions();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleOpenPastSession(targetConvId: string) {
+    if (!customerToken) return;
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/public/chat/${encodeURIComponent(publicSlug)}/history?limit=40&session_id=${encodeURIComponent(sessionId)}&conversation_id=${encodeURIComponent(targetConvId)}`,
+        { headers: { Authorization: `Bearer ${customerToken}` } }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setConversationId(data.conversation_id);
+        setMessages(data.messages || []);
+        setHasMoreHistory(Boolean(data.has_more));
+        setNextBeforeId(data.next_before_id || null);
+        setFeedbackPrompt(null);
+        setFeedbackThanks('');
+        setShowHistoryDrawer(false);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleFeedbackSubmit(payload: {
+    rating: number;
+    selected_tags: string[];
+    comment: string;
+  }) {
+    if (!feedbackPrompt) return;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (customerToken) headers.Authorization = `Bearer ${customerToken}`;
+    await fetch(`${API_BASE}/api/v1/public/chat/${encodeURIComponent(publicSlug)}/feedback`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        conversation_id: feedbackPrompt.conversation_id,
+        session_id: sessionId,
+        rating: payload.rating,
+        selected_tags: payload.selected_tags,
+        comment: payload.comment,
+        dismissed: false,
+        prompt_question: feedbackPrompt.question,
+        topic_label: feedbackPrompt.topic_label,
+      }),
+    });
+    setFeedbackPrompt(null);
+    setFeedbackThanks(`Thanks for your ${payload.rating}★ feedback!`);
+    void loadCustomerSessions();
+  }
+
+  async function handleFeedbackDismiss() {
+    if (!feedbackPrompt) return;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (customerToken) headers.Authorization = `Bearer ${customerToken}`;
+    await fetch(`${API_BASE}/api/v1/public/chat/${encodeURIComponent(publicSlug)}/feedback`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        conversation_id: feedbackPrompt.conversation_id,
+        session_id: sessionId,
+        dismissed: true,
+        prompt_question: feedbackPrompt.question,
+        topic_label: feedbackPrompt.topic_label,
+      }),
+    });
+    setFeedbackPrompt(null);
   }
 
   async function handleSend(e: FormEvent) {
@@ -428,8 +594,43 @@ export default function App() {
           </div>
         </div>
 
-        {/* Right: Call AI + User Profile + Name + Logout */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        {/* Right: History + New Chat + Call AI + User Profile + Logout */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+          {pastSessions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowHistoryDrawer((v) => !v)}
+              style={{
+                fontSize: 12,
+                padding: '6px 11px',
+                borderRadius: 999,
+                border: '1px solid #cbd5e1',
+                background: showHistoryDrawer ? '#eef2ff' : '#fff',
+                color: '#334155',
+                cursor: 'pointer',
+                fontWeight: 600,
+              }}
+            >
+              History ({pastSessions.length})
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleStartNewSession()}
+            disabled={Boolean(error)}
+            style={{
+              fontSize: 12,
+              padding: '6px 11px',
+              borderRadius: 999,
+              border: `1px solid ${brandColor}`,
+              background: '#fff',
+              color: brandColor,
+              cursor: 'pointer',
+              fontWeight: 600,
+            }}
+          >
+            + New Chat
+          </button>
           <button
             type="button"
             onClick={() => setShowCallModal(true)}
@@ -458,6 +659,66 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {showHistoryDrawer && (
+        <div style={{ padding: '12px 18px', background: '#f8fafc', borderBottom: '1px solid #e2e8f0', maxHeight: 220, overflowY: 'auto' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <strong style={{ fontSize: 13, color: '#0f172a' }}>Your Past Chat Sessions</strong>
+            <button
+              type="button"
+              onClick={() => setShowHistoryDrawer(false)}
+              style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer', fontSize: 12 }}
+            >
+              Close
+            </button>
+          </div>
+          <div style={{ display: 'grid', gap: 6 }}>
+            {pastSessions.map((s) => {
+              const isCurrent = s.conversation_id === conversationId;
+              return (
+                <button
+                  key={s.conversation_id}
+                  type="button"
+                  onClick={() => void handleOpenPastSession(s.conversation_id)}
+                  style={{
+                    textAlign: 'left',
+                    padding: '8px 12px',
+                    borderRadius: 10,
+                    border: `1px solid ${isCurrent ? brandColor : '#e2e8f0'}`,
+                    background: isCurrent ? '#eef2ff' : '#ffffff',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#0f172a' }}>
+                      Session #{s.session_number} {isCurrent ? '(Current)' : ''}
+                    </div>
+                    <div style={{ fontSize: 12, color: '#475569', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {s.session_summary}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                    {s.feedback?.rating ? (
+                      <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 7px', borderRadius: 999, background: '#fef3c7', color: '#b45309' }}>
+                        ★ {s.feedback.rating}
+                      </span>
+                    ) : (
+                      <span style={{ fontSize: 11, color: '#94a3b8' }}>{s.message_count} msgs</span>
+                    )}
+                    <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
+                      {new Date(s.created_at).toLocaleDateString()}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <main
         ref={chatScrollRef}
@@ -559,6 +820,34 @@ export default function App() {
             </div>
           </div>
         ))}
+
+        {feedbackPrompt && (
+          <FeedbackCard
+            prompt={feedbackPrompt}
+            brandColor={brandColor}
+            onSubmit={handleFeedbackSubmit}
+            onDismiss={handleFeedbackDismiss}
+          />
+        )}
+
+        {feedbackThanks && (
+          <div
+            className="msg-animate"
+            style={{
+              display: 'inline-block',
+              margin: '4px 0 14px',
+              padding: '7px 13px',
+              borderRadius: 999,
+              background: '#ecfdf5',
+              border: '1px solid #a7f3d0',
+              color: '#065f46',
+              fontSize: 12,
+              fontWeight: 600,
+            }}
+          >
+            ✓ {feedbackThanks}
+          </div>
+        )}
       </main>
 
       <form onSubmit={handleSend} style={{ padding: 14, borderTop: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 8, background: '#ffffff' }}>

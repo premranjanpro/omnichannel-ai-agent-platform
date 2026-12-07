@@ -72,6 +72,39 @@ How a new business joins, sets up multiple specialized agents, captures & attrac
 
 ---
 
+## Smart Post-Chat Rating, Contextual Feedback & Returning Customer Sessions
+
+Every public chat (`http://localhost:5174/?agent=<public_slug>`) includes a **non-irritating, AI-timed rating & contextual feedback engine** (`app/feedback/service.py`) plus full returning-customer session continuity:
+
+### 1. Anti-Fatigue Rules (Never Irritate the Customer)
+- **Only triggers on genuine resolution**: fires after ≥ 2 user turns + closing gratitude (`thanks`, `shukriya`, `dhanyawad`, `got it`, `bye`), or right after a completed major action (booking, order, quote, payment, lead capture), or once after 75s of idle post-resolution.
+- **Never interrupts mid-flow**: suppressed whenever a workflow is `WAITING_INPUT` / `WAITING_APPROVAL`, the assistant just asked a clarifying question, or a human operator took over.
+- **Strict cooldown**: maximum **1 prompt per session** and a **24-hour per-customer cooldown** across repeat visits (unless a brand-new booking/order completes). Clicking **Not now** or sending another message collapses the card silently.
+
+### 2. Dynamic Contextual Feedback Examples (Business + Customer + Question + Language)
+Prompts and 1-tap quick-chips adapt automatically to what the customer actually asked — with zero hardcoded industry locks:
+
+| Conversation Context | Auto-Generated Contextual Question | 1-Tap Quick-Feedback Chips |
+| :--- | :--- | :--- |
+| **Sales & Pricing Inquiry** (`sales-executive`) | *"Was the pricing & options info from AgentOS Live Studio clear for your needs?"* | `Clear pricing` · `Helpful advisor` · `Need custom quote` · `Want a callback` |
+| **Support / Problem Resolution (Hinglish)** (`support-resolver`) | *"Kya Meera — Support & Problem Resolver ne aapki problem solve kar di?"* | `Problem solve ho gayi` · `Fast response` · `Abhi bhi issue hai` · `Human agent chahiye` |
+| **Booking / Service Request** | *"How smooth was your booking/request experience with {Business Name}?"* | `Quick & easy` · `Clear details` · `Confusing steps` · `Missing info` |
+
+### 3. Returning Customer Session History & Admin Logs
+- **Public Chat (`:5174`)**: Returning customers see **`History (N)`** and **`+ New Chat`** in the header so they can start a fresh session (`Session #2`, `Session #3`) while browsing past transcripts and ratings anytime.
+- **Admin UI Live Inbox (`:5173`)**: 3-pane layout with filters (**All Chats**, **★ Rated**, **⚠ Low 1–2★**, **🔁 Returning**), a **Customer Feedback Card** above each transcript (stars, contextual question, selected chips, comment), and a right-hand **Customer History (N)** timeline listing every visit by that customer (click any past session to inspect its full log).
+- **Dashboard CSAT Card (`FeedbackAnalyticsCard`)**: Tracks Average Rating, Sentiment split (Positive/Neutral/Negative), Top Feedback Themes, Per-Agent Ratings, and Low-Rating alerts.
+
+---
+
+## AI Sales Executive & Unified Business Operations (Sales · Support · Problems)
+
+The platform ships with two ready-to-use global templates (`tpl-sales-executive`, `tpl-support-resolver`) and live demo agents on `AgentOS Live Studio`:
+- **AI Sales Executive** (`http://localhost:5174/?agent=sales-executive`): Follows a **5-stage consultative sales playbook** — (1) Discover goal/volume/timeline in 1–2 short questions → (2) Pitch verified plans & ROI strictly from RAG KB → (3) Handle price/timing objections with factual proof → (4) Capture & score leads (`HOT` / `WARM` / `COLD`) and offer a demo/quote/payment link → (5) Hand off custom enterprise deals to a human closer with a deal brief.
+- **Business Support & Problem Resolver** (`http://localhost:5174/?agent=support-resolver`): Diagnoses issues empathetically, checks policies/orders via RAG & approved tools, enforces confirmation before refunds/cancellations, escalates unresolved issues into **Live Inbox** + **Self-Healing Incident Center**, and collects contextual resolution feedback.
+
+---
+
 ## What Your Agents Can Do & How to Configure Each Task
 
 | Agent Capability | What the Agent Does | How to Configure (Exact Steps) |
@@ -224,10 +257,10 @@ python -m pytest -q
 ```
 
 Latest locally verified suite results (2026-12-07):
-- **Backend unit & API integration (`pytest -q`)**: **`186 passed, 3 skipped`** (3 skipped tests are the live PostgreSQL tests below; covers Business Automation Engine Phases 0–7, Gate G1 vertical slices, 80-case multi-industry EN/HI/Hinglish RAG eval, `FlowRun` workflow tool execution, MCP agent/role/tenant governance + circuit breaker + Bearer Auth, `dry_run` & `WAITING_INPUT` confirmation guard & LLM fallback DAG workflows, real HTTP mid-DAG compensation, OpenAPI 3.0/3.1 & Swagger 2.0 constraint preservation, payment validation & deduplication, Self-Healing Incident Fixes, Learning Loop & Cost Intelligence, Pre-Publish Playground & `EvalSuite` publish gate, RBAC, Quotas, Billing, SSRF IP Pinning, and Auth Revocation/MFA).
-- **Live PostgreSQL (`pgvector/pgvector:pg16`)**: Fresh DB `alembic upgrade head` (`0001 -> 0035_learning_and_cost_intel`) + `tests/test_pg_integration.py` + `tests/test_phase48_postgres_rls_live.py` (**`3 passed`**).
+- **Backend unit & API integration (`pytest -q`)**: **`188 passed, 3 skipped`** (3 skipped tests are the live PostgreSQL tests below; covers Smart Post-Chat Rating & Contextual Feedback, Returning Customer Sessions, Sales & Support templates, Business Automation Engine Phases 0–7, Gate G1 vertical slices, 80-case multi-industry EN/HI/Hinglish RAG eval, `FlowRun` workflow tool execution, MCP agent/role/tenant governance + circuit breaker + Bearer Auth, `dry_run` & `WAITING_INPUT` confirmation guard & LLM fallback DAG workflows, real HTTP mid-DAG compensation, OpenAPI 3.0/3.1 & Swagger 2.0 constraint preservation, payment validation & deduplication, Self-Healing Incident Fixes, Learning Loop & Cost Intelligence, Pre-Publish Playground & `EvalSuite` publish gate, RBAC, Quotas, Billing, SSRF IP Pinning, and Auth Revocation/MFA).
+- **Live PostgreSQL (`pgvector/pgvector:pg16`)**: Fresh DB `alembic upgrade head` (`0001 -> 0036_conversation_feedback`) + `tests/test_pg_integration.py` + `tests/test_phase48_postgres_rls_live.py` (**`3 passed`**).
 - **Lint & Dependency Audit**: `ruff check` (**0 errors**) and `pip-audit -r projects/agent-platform-api/requirements.txt` (**0 known vulnerabilities**).
-- **Admin UI**: `npm test` (**2/2 passing**) and `tsc -b && vite build` passing.
+- **Frontends**: `admin-ui` (`npm test` **2/2** + `tsc -b && vite build`) and `public-chat-web` (`tsc -b && vite build`) passing.
 - **Not verified without live external credentials**: Real end-to-end calls against Meta WhatsApp WABA, LiveKit SIP trunks, Razorpay live accounts, and paid external LLM APIs require production/sandbox provider keys.
 
 ---

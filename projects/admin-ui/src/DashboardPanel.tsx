@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api';
 import CostSavingsPanel from './CostSavingsPanel';
+import FeedbackAnalyticsCard from './FeedbackAnalyticsCard';
 import IncidentCenterCard from './IncidentCenterCard';
 import RichChatBlocks from './RichChatBlocks';
 
@@ -124,6 +125,8 @@ export default function DashboardPanel({
       <div style={{ marginBottom: 14 }}>
         <IncidentCenterCard token={token} onNavigate={(p) => onNavigate(p as 'agents')} />
       </div>
+
+      <FeedbackAnalyticsCard token={token} onOpenInbox={() => onNavigate('inbox')} />
 
       {data && (
         <>

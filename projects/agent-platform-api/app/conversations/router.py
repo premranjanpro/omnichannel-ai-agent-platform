@@ -64,13 +64,30 @@ class ChatResponse(BaseModel):
     tool_calls: list[ToolCallOut] = []
 
 
+class FeedbackBadgeOut(BaseModel):
+    rating: int | None = None
+    dismissed: bool = False
+    prompt_question: str = ""
+    selected_tags: list[str] = []
+    comment: str = ""
+    topic_label: str = "general"
+    sentiment: str = "neutral"
+
+
 class ConversationOut(BaseModel):
     id: UUID
     agent_id: UUID
+    agent_name: str = ""
     channel: str
     external_user_id: str | None
+    customer_name: str = ""
     title: str | None
     status: str
+    session_number: int = 1
+    session_summary: str = ""
+    customer_session_count: int = 1
+    feedback_state: str = "none"
+    feedback: FeedbackBadgeOut | None = None
     created_at: datetime
 
 
@@ -349,28 +366,111 @@ async def chat_with_agent(
 
 @router.get("/conversations", response_model=list[ConversationOut])
 async def list_conversations(
+    rating_filter: str = "all",
+    returning_only: bool = False,
     auth: AuthContext = Depends(require_tenant),
     db: AsyncSession = Depends(get_db),
 ) -> list[ConversationOut]:
-    """List conversations strictly scoped to the active tenant."""
+    """List conversations strictly scoped to the active tenant with session & feedback metadata."""
     assert auth.tenant is not None
-    result = await db.execute(
-        select(Conversation)
-        .where(Conversation.tenant_id == auth.tenant.id)
-        .order_by(desc(Conversation.created_at))
+    from app.database.models import ConversationFeedback, CustomerProfile
+
+    convs = list(
+        (
+            await db.execute(
+                select(Conversation)
+                .where(Conversation.tenant_id == auth.tenant.id)
+                .order_by(desc(Conversation.created_at))
+            )
+        ).scalars().all()
     )
-    return [
-        ConversationOut(
-            id=c.id,
-            agent_id=c.agent_id,
-            channel=c.channel,
-            external_user_id=c.external_user_id,
-            title=c.title,
-            status=c.status,
-            created_at=c.created_at,
+    if not convs:
+        return []
+
+    conv_ids = [c.id for c in convs]
+    agent_ids = list({c.agent_id for c in convs})
+    ext_ids = list({c.external_user_id for c in convs if c.external_user_id})
+
+    agents_map = {
+        a.id: a.name
+        for a in (await db.execute(select(Agent).where(Agent.id.in_(agent_ids)))).scalars().all()
+    }
+    fb_map = {
+        f.conversation_id: f
+        for f in (
+            await db.execute(
+                select(ConversationFeedback).where(
+                    ConversationFeedback.tenant_id == auth.tenant.id,
+                    ConversationFeedback.conversation_id.in_(conv_ids),
+                )
+            )
+        ).scalars().all()
+    }
+    profiles_map = (
+        {
+            p.external_user_id: (p.display_name or p.external_user_id)
+            for p in (
+                await db.execute(
+                    select(CustomerProfile).where(
+                        CustomerProfile.tenant_id == auth.tenant.id,
+                        CustomerProfile.external_user_id.in_(ext_ids),
+                    )
+                )
+            ).scalars().all()
+        }
+        if ext_ids
+        else {}
+    )
+
+    session_counts: dict[str, int] = {}
+    for c in convs:
+        if c.external_user_id:
+            session_counts[c.external_user_id] = session_counts.get(c.external_user_id, 0) + 1
+
+    out: list[ConversationOut] = []
+    for c in convs:
+        fb = fb_map.get(c.id)
+        cust_count = session_counts.get(c.external_user_id or "", 1)
+        if returning_only and cust_count < 2:
+            continue
+        if rating_filter == "rated" and (fb is None or fb.rating is None or fb.dismissed):
+            continue
+        if rating_filter == "low" and (fb is None or fb.rating is None or fb.rating > 2):
+            continue
+        if rating_filter == "high" and (fb is None or fb.rating is None or fb.rating < 4):
+            continue
+
+        out.append(
+            ConversationOut(
+                id=c.id,
+                agent_id=c.agent_id,
+                agent_name=agents_map.get(c.agent_id, "Agent"),
+                channel=c.channel,
+                external_user_id=c.external_user_id,
+                customer_name=profiles_map.get(c.external_user_id or "", c.external_user_id or "Guest"),
+                title=c.title,
+                status=c.status,
+                session_number=c.session_number or 1,
+                session_summary=c.session_summary or (fb.conversation_summary if fb else "") or c.title or "",
+                customer_session_count=cust_count,
+                feedback_state=c.feedback_state or "none",
+                feedback=(
+                    FeedbackBadgeOut(
+                        rating=fb.rating,
+                        dismissed=fb.dismissed,
+                        prompt_question=fb.prompt_question,
+                        selected_tags=fb.selected_tags_json or [],
+                        comment=fb.comment,
+                        topic_label=fb.topic_label,
+                        sentiment=fb.sentiment,
+                    )
+                    if fb
+                    else None
+                ),
+                created_at=c.created_at,
+            )
         )
-        for c in result.scalars().all()
-    ]
+    return out
 
 
 class OperatorReplyRequest(BaseModel):

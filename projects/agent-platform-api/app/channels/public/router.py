@@ -408,6 +408,23 @@ async def public_chat(
             },
         )
 
+    from app.feedback.service import evaluate_feedback_prompt
+
+    conv_obj = await db.get(Conversation, res.conversation_id)
+    feedback_prompt = None
+    if conv_obj is not None:
+        fp = await evaluate_feedback_prompt(
+            db,
+            tenant=tenant,
+            agent=agent,
+            conversation=conv_obj,
+            actions_performed=res.actions_performed,
+            paused_for_human=res.paused_for_human,
+            idle_trigger=False,
+        )
+        if fp is not None:
+            feedback_prompt = fp.model_dump()
+
     ui_blocks = _build_ui_blocks(res.actions_performed, body.message)
     return {
         "conversation_id": str(res.conversation_id),
@@ -422,6 +439,188 @@ async def public_chat(
         "ui_blocks": ui_blocks,
         "verified_customer": verified_customer,
         "paused_for_human": res.paused_for_human,
+        "feedback_prompt": feedback_prompt,
+    }
+
+
+class PublicFeedbackSubmitRequest(BaseModel):
+    conversation_id: UUID
+    session_id: str = Field(default="anon", min_length=1, max_length=120)
+    rating: int | None = Field(default=None, ge=1, le=5)
+    selected_tags: list[str] = Field(default_factory=list)
+    comment: str = Field(default="", max_length=1000)
+    dismissed: bool = False
+    prompt_question: str = Field(default="", max_length=300)
+    topic_label: str = Field(default="general", max_length=64)
+
+
+def _resolve_public_ext_id(
+    session_id: str,
+    authorization: str | None,
+    tenant_id: UUID,
+) -> str:
+    ext_id = session_id
+    if authorization and authorization.lower().startswith("bearer "):
+        raw_tok = authorization.split(" ", 1)[1].strip()
+        try:
+            claims = decode_customer_token(raw_tok)
+            if claims.get("tenant_id") == str(tenant_id) and claims.get("sub"):
+                ext_id = str(claims["sub"])
+        except Exception:
+            pass
+    return ext_id
+
+
+@router.get("/chat/{public_slug}/feedback-prompt")
+async def get_public_feedback_prompt(
+    public_slug: str,
+    conversation_id: UUID = Query(...),
+    session_id: str = Query(default="anon", min_length=1, max_length=120),
+    authorization: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Idle-trigger check: returns a contextual feedback prompt only if the session resolved cleanly."""
+    from app.feedback.service import evaluate_feedback_prompt
+
+    agent, tenant = await _resolve_public_agent(db, public_slug)
+    ext_id = _resolve_public_ext_id(session_id, authorization, tenant.id)
+    conv = (
+        await db.execute(
+            select(Conversation).where(
+                Conversation.id == conversation_id,
+                Conversation.tenant_id == tenant.id,
+                Conversation.agent_id == agent.id,
+                Conversation.external_user_id == ext_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conv is None:
+        return {"feedback_prompt": None}
+    fp = await evaluate_feedback_prompt(
+        db,
+        tenant=tenant,
+        agent=agent,
+        conversation=conv,
+        actions_performed=[],
+        paused_for_human=(conv.status == "human_takeover"),
+        idle_trigger=True,
+    )
+    return {"feedback_prompt": fp.model_dump() if fp else None}
+
+
+@router.post("/chat/{public_slug}/feedback")
+async def submit_public_feedback(
+    public_slug: str,
+    body: PublicFeedbackSubmitRequest,
+    authorization: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Submit or dismiss post-chat contextual rating & feedback for a public session."""
+    from app.feedback.service import submit_conversation_feedback
+
+    agent, tenant = await _resolve_public_agent(db, public_slug)
+    ext_id = _resolve_public_ext_id(body.session_id, authorization, tenant.id)
+    conv = (
+        await db.execute(
+            select(Conversation).where(
+                Conversation.id == body.conversation_id,
+                Conversation.tenant_id == tenant.id,
+                Conversation.agent_id == agent.id,
+                Conversation.external_user_id == ext_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conv is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+
+    fb = await submit_conversation_feedback(
+        db,
+        tenant_id=tenant.id,
+        agent_id=agent.id,
+        conversation=conv,
+        rating=body.rating,
+        selected_tags=body.selected_tags,
+        comment=body.comment,
+        dismissed=body.dismissed,
+        prompt_question=body.prompt_question,
+        topic_label=body.topic_label,
+    )
+    return {
+        "status": "dismissed" if fb.dismissed else "submitted",
+        "conversation_id": str(conv.id),
+        "rating": fb.rating,
+        "selected_tags": fb.selected_tags_json or [],
+        "sentiment": fb.sentiment,
+    }
+
+
+@router.get("/chat/{public_slug}/sessions")
+async def list_public_customer_sessions(
+    public_slug: str,
+    session_id: str = Query(default="anon", min_length=1, max_length=120),
+    authorization: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """List all past and current chat sessions (with summary & rating) for a returning customer."""
+    from app.feedback.service import get_customer_session_journey
+
+    agent, tenant = await _resolve_public_agent(db, public_slug)
+    ext_id = _resolve_public_ext_id(session_id, authorization, tenant.id)
+    journey = await get_customer_session_journey(db, tenant_id=tenant.id, external_user_id=ext_id)
+    # Scope to sessions with this public agent
+    agent_sessions = [s for s in journey["sessions"] if s["agent_id"] == str(agent.id)]
+    return {
+        "customer_name": journey["customer_name"],
+        "total_sessions": len(agent_sessions),
+        "sessions": agent_sessions,
+    }
+
+
+class NewPublicSessionRequest(BaseModel):
+    session_id: str = Field(default="anon", min_length=1, max_length=120)
+
+
+@router.post("/chat/{public_slug}/sessions/new")
+async def start_new_public_session(
+    public_slug: str,
+    body: NewPublicSessionRequest,
+    authorization: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Start a fresh chat session for a returning customer while preserving all past sessions."""
+    from sqlalchemy import func as sa_func
+
+    agent, tenant = await _resolve_public_agent(db, public_slug)
+    ext_id = _resolve_public_ext_id(body.session_id, authorization, tenant.id)
+    prev_count = int(
+        (
+            await db.execute(
+                select(sa_func.count(Conversation.id)).where(
+                    Conversation.tenant_id == tenant.id,
+                    Conversation.agent_id == agent.id,
+                    Conversation.external_user_id == ext_id,
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    new_conv = Conversation(
+        tenant_id=tenant.id,
+        agent_id=agent.id,
+        channel="web_public",
+        external_user_id=ext_id,
+        title=f"Session #{prev_count + 1}",
+        session_number=prev_count + 1,
+        status="ai_active",
+        feedback_state="none",
+    )
+    db.add(new_conv)
+    await db.commit()
+    await db.refresh(new_conv)
+    return {
+        "conversation_id": str(new_conv.id),
+        "session_number": new_conv.session_number,
+        "created_at": new_conv.created_at.isoformat(),
     }
 
 
@@ -429,22 +628,15 @@ async def public_chat(
 async def get_public_chat_history(
     public_slug: str,
     session_id: str = Query(default="anon", min_length=1, max_length=120),
+    conversation_id: UUID | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=50),
     before_id: UUID | None = Query(default=None),
     authorization: str | None = Header(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Return paginated chat history (newest chunk or older messages before `before_id`)."""
+    """Return paginated chat history for a specific session or the customer's latest session."""
     agent, tenant = await _resolve_public_agent(db, public_slug)
-    ext_id = session_id
-    if authorization and authorization.lower().startswith("bearer "):
-        raw_tok = authorization.split(" ", 1)[1].strip()
-        try:
-            claims = decode_customer_token(raw_tok)
-            if claims.get("tenant_id") == str(tenant.id) and claims.get("sub"):
-                ext_id = str(claims["sub"])
-        except Exception:
-            pass
+    ext_id = _resolve_public_ext_id(session_id, authorization, tenant.id)
 
     conv_res = await db.execute(
         select(Conversation.id)
@@ -459,11 +651,13 @@ async def get_public_chat_history(
     if not conv_ids:
         return {"conversation_id": None, "messages": [], "has_more": False, "next_before_id": None}
 
+    target_conv_id = conversation_id if (conversation_id and conversation_id in conv_ids) else conv_ids[0]
+
     stmt = (
         select(Message)
         .where(
             Message.tenant_id == tenant.id,
-            Message.conversation_id.in_(conv_ids),
+            Message.conversation_id == target_conv_id,
         )
         .order_by(desc(Message.created_at))
     )
@@ -489,7 +683,7 @@ async def get_public_chat_history(
         for m in chunk
     ]
     return {
-        "conversation_id": str(conv_ids[0]),
+        "conversation_id": str(target_conv_id),
         "messages": messages_out,
         "has_more": has_more,
         "next_before_id": messages_out[0]["id"] if has_more and messages_out else None,

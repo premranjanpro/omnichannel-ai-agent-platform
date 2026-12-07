@@ -1,3 +1,5 @@
+from uuid import UUID
+
 from app.core.config import get_settings
 from app.core.industry_seed import (
     _ensure_tenant_chat_history,
@@ -172,8 +174,55 @@ async def _ensure_demo_samples(session: AsyncSession, tenant_id, agent_id) -> No
     )
 
 
+async def _ensure_sales_and_support_demo_agents(session: AsyncSession, tenant_id: UUID) -> None:
+    """Idempotently seed ready-to-use AI Sales Executive and Support & Problem Resolver demo agents."""
+    specs = [
+        {
+            "slug": "sales-executive",
+            "public_slug": "sales-executive",
+            "name": "Aarav — AI Sales Executive",
+            "system_prompt": (
+                "You are Aarav, the AI Sales Executive for AgentOS Live Studio. Follow a 5-stage consultative sales flow: "
+                "(1) Discover customer goal, volume, and timeline in 1-2 short questions; "
+                "(2) Pitch verified plans and ROI from the Knowledge Base; "
+                "(3) Handle pricing/timing objections with concrete facts; "
+                "(4) Capture qualified leads (HOT/WARM/COLD) and offer a live demo or payment link; "
+                "(5) Hand off custom enterprise deals with a clear deal brief."
+            ),
+        },
+        {
+            "slug": "support-resolver",
+            "public_slug": "support-resolver",
+            "name": "Meera — Support & Problem Resolver",
+            "system_prompt": (
+                "You are Meera, the Business Support & Problem Resolver for AgentOS Live Studio. "
+                "Diagnose customer issues empathetically, provide step-by-step fixes grounded in the Knowledge Base, "
+                "ask confirmation before any refund/cancellation action, and escalate unresolved issues cleanly to human support."
+            ),
+        },
+    ]
+    for sp in specs:
+        existing = (
+            await session.execute(select(Agent).where(Agent.public_slug == sp["public_slug"]))
+        ).scalar_one_or_none()
+        if existing is None:
+            session.add(
+                Agent(
+                    tenant_id=tenant_id,
+                    name=sp["name"],
+                    slug=sp["slug"],
+                    public_slug=sp["public_slug"],
+                    industry="general",
+                    system_prompt=sp["system_prompt"],
+                    is_public=True,
+                    status="active",
+                )
+            )
+    await session.flush()
+
+
 async def ensure_demo_agent(session: AsyncSession, owner: User) -> None:
-    """Idempotently seed a default demo-agent + staff users, RAG, customers & chat history."""
+    """Idempotently seed a default demo-agent + Sales/Support agents, staff users, RAG, customers & chat history."""
     demo_ag = (
         await session.execute(select(Agent).where(Agent.public_slug == "demo-agent"))
     ).scalar_one_or_none()
@@ -181,6 +230,7 @@ async def ensure_demo_agent(session: AsyncSession, owner: User) -> None:
         if demo_ag.tenant_id is not None:
             await _ensure_demo_staff_users(session, demo_ag.tenant_id)
             await _ensure_demo_samples(session, demo_ag.tenant_id, demo_ag.id)
+            await _ensure_sales_and_support_demo_agents(session, demo_ag.tenant_id)
         if demo_ag.name == "Nova AI Assistant":
             demo_ag.name = "Puruva"
             demo_ag.system_prompt = (
@@ -223,4 +273,5 @@ async def ensure_demo_agent(session: AsyncSession, owner: User) -> None:
     session.add(demo_agent)
     await session.flush()
     await _ensure_demo_samples(session, demo_tenant.id, demo_agent.id)
+    await _ensure_sales_and_support_demo_agents(session, demo_tenant.id)
     await session.commit()

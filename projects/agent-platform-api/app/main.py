@@ -28,6 +28,7 @@ from app.customers.router import router as customers_router
 from app.database.models import ApiRequestLog, Base
 from app.database.session import AsyncSessionLocal, engine, get_db
 from app.delegation.router import router as delegation_router
+from app.feedback.router import router as feedback_router
 from app.files.router import router as files_router
 from app.heartbeats.router import router as heartbeats_router
 from app.incidents.router import router as incidents_router
@@ -360,6 +361,7 @@ def create_app() -> FastAPI:
     app.include_router(roles_router)
     app.include_router(cost_ledger_router)
     app.include_router(delegation_router)
+    app.include_router(feedback_router)
     app.include_router(ai_coach_router)
     app.include_router(incidents_router)
     app.include_router(heartbeats_router)

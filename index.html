@@ -204,6 +204,39 @@
         </ul>
       </section>
 
+      <section class="card" id="sec-feedback-sales">
+        <h2>4b. Smart Post-Chat Ratings, Returning Customer Sessions &amp; AI Sales Agents</h2>
+        <div class="callout">
+          <strong>Zero-Irritation Feedback:</strong> Post-chat ratings only appear when a conversation genuinely resolves (closing gratitude, completed booking/quote, or 75s idle post-resolution), enforce a <strong>1-per-session + 24h customer cooldown</strong>, and adapt dynamically to the business, customer, question, and language (EN / Hinglish).
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Scenario</th><th>Dynamic Feedback Question</th><th>Contextual Quick-Chips</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><strong>AI Sales Executive</strong><br /><code>?agent=sales-executive</code></td>
+                <td><em>"Was the pricing &amp; options info from AgentOS Live Studio clear for your needs?"</em></td>
+                <td><span class="pill">Clear pricing</span><span class="pill">Helpful advisor</span><span class="pill">Need custom quote</span><span class="pill">Want a callback</span></td>
+              </tr>
+              <tr>
+                <td><strong>Support &amp; Problem Resolver (Hinglish)</strong><br /><code>?agent=support-resolver</code></td>
+                <td><em>"Kya Meera — Support &amp; Problem Resolver ne aapki problem solve kar di?"</em></td>
+                <td><span class="pill">Problem solve ho gayi</span><span class="pill">Fast response</span><span class="pill">Abhi bhi issue hai</span><span class="pill">Human agent chahiye</span></td>
+              </tr>
+              <tr>
+                <td><strong>Booking / Service Request</strong></td>
+                <td><em>"How smooth was your booking/request experience with {Business Name}?"</em></td>
+                <td><span class="pill">Quick &amp; easy</span><span class="pill">Clear details</span><span class="pill">Confusing steps</span><span class="pill">Missing info</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <ul>
+          <li><strong>Returning Customer Continuity</strong>: Public Chat (<code>:5174</code>) provides <strong>+ New Chat</strong> and <strong>History (N)</strong>; Admin UI Live Inbox (<code>:5173</code>) shows a 3-pane view with <strong>★ Rated / ⚠ Low 1–2★ / 🔁 Returning</strong> filters, the session's <strong>Customer Feedback Card</strong>, and a chronological <strong>Customer History</strong> sidebar linking every repeat visit.</li>
+          <li><strong>Unified Sales, Support &amp; Problem Management</strong>: 5-stage consultative <strong>AI Sales Executive</strong> (Qualify → RAG Value Pitch → Objection Handling → Lead Score &amp; Demo/Payment → Human Closer Handoff) + <strong>Support &amp; Problem Resolver</strong> connected to Live Inbox, CSAT Analytics, and Self-Healing Incidents.</li>
+        </ul>
+      </section>
+
       <section class="card" id="sec-screenshots">
         <h2>5. Live Platform Screenshots</h2>
         <div class="shot-grid">
@@ -246,7 +279,7 @@
       <section class="card" id="sec-issues">
         <h2>7. Production Audit &amp; Known Issues (Honest Status)</h2>
         <div class="callout">
-          <strong>Phases A–F + P0/P1 Hardening Verified (159 backend passed, admin-ui tests + build green):</strong> 80-case multi-industry EN/HI/Hinglish RAG eval (<code>Recall@1=0.9500</code>, <code>MRR=0.9583</code>, <code>min_confidence=0.45</code>), real <code>FlowRun</code> workflow tool execution, MCP FastMCP/2.x + HTTP Bearer Auth + agent/role/tenant governance + <code>tool_error</code>/<code>infra_error</code> circuit breaker, complete OpenAPI 3.0/3.1 &amp; Swagger 2.0 constraints, explicit payment validation/dedup, <code>dry_run</code> playground mode, <code>WAITING_INPUT</code> + TTL, Meta WhatsApp submit/webhook/24h fallback, <code>agent-workers</code> RLS/voice HMAC auth, Capability Graph &amp; Onboarding Pipeline UI, <code>EvalSuite</code> publish gate, and CI <code>pgvector/pgvector:pg16</code> gate.
+          <strong>Verified Locally (2026-12-07):</strong> Backend <code>pytest -q</code> (<strong>188 passed, 3 skipped</strong>), fresh PostgreSQL <code>pgvector/pgvector:pg16</code> <code>alembic upgrade head</code> (<code>0001 → 0036_conversation_feedback</code>) + PG integration/RLS tests (<strong>3 passed</strong>), <code>ruff check</code> (<strong>0 errors</strong>), <code>pip-audit</code> (<strong>0 known vulnerabilities</strong>), and both frontends (<code>admin-ui</code> tests 2/2 + build, <code>public-chat-web</code> build) green. Live external provider calls (Meta WABA, LiveKit SIP, Razorpay live, paid LLM APIs) require external credentials.
         </div>
         <ol>
           <li><strong>MCP STDIO Isolation</strong>: STDIO transport is disabled by default; per-request containerized STDIO sandboxing requires Docker socket/runtime configuration (use Streamable HTTP for production).</li>

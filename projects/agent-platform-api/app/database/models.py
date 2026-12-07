@@ -144,6 +144,10 @@ class Conversation(Base):
     external_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="ai_active", nullable=False)
+    session_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    session_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    feedback_state: Mapped[str] = mapped_column(String(24), default="none", nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
@@ -1601,3 +1605,33 @@ class KnowledgeGap(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
+
+
+class ConversationFeedback(Base):
+    """Smart, contextual post-chat rating and feedback tied to a single conversation session."""
+
+    __tablename__ = "conversation_feedback"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, unique=True, index=True
+    )
+    customer_profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("customer_profiles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    external_user_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    dismissed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    prompt_question: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    selected_tags_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    comment: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    topic_label: Mapped[str] = mapped_column(String(64), default="general", nullable=False)
+    sentiment: Mapped[str] = mapped_column(String(24), default="neutral", nullable=False)
+    conversation_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
