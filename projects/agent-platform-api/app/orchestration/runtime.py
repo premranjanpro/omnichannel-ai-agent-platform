@@ -458,23 +458,71 @@ async def _run_agent_turn_impl(
             blocked_by_guardrail=True,
         )
 
+    from app.database.models import TenantRole
+
     ext_id = msg.external_user_id or str(conversation.id)
     customer_profile = await get_or_create_customer_profile(
         db, tenant_id=msg.tenant_id, external_user_id=ext_id, channel=msg.channel
     )
     user_role = str(
         (msg.metadata or {}).get("audience_role") or customer_profile.audience_role or "customer"
-    ).lower()
+    ).strip().lower()
+    role_row = (
+        await db.execute(
+            select(TenantRole).where(
+                TenantRole.tenant_id == msg.tenant_id,
+                TenantRole.role_key == user_role,
+            )
+        )
+    ).scalar_one_or_none()
+    if role_row is not None and not role_row.is_active:
+        blocked_text = f"Access for role '{role_row.display_name}' is currently inactive. Please contact support."
+        blocked_msg = Message(
+            tenant_id=msg.tenant_id,
+            conversation_id=conversation.id,
+            role="assistant",
+            content=blocked_text,
+            provider="role_policy",
+            model="rbac",
+        )
+        db.add(blocked_msg)
+        await db.commit()
+        await db.refresh(blocked_msg)
+        return CanonicalResponse(
+            conversation_id=conversation.id,
+            message_id=blocked_msg.id,
+            reply=blocked_text,
+            channel=msg.channel,
+            provider="role_policy",
+            model="rbac",
+            input_tokens=0,
+            output_tokens=0,
+            latency_ms=0,
+            blocked_by_guardrail=True,
+        )
 
-    # Collect dynamic tools (Plugins + OpenAPI + MCP) available to this tenant, agent & user role
+    role_limits = dict(role_row.limits_json or {}) if role_row else {"can_modify_rag": False, "can_delete_records": False}
+    role_display_name = role_row.display_name if role_row else user_role.replace("_", " ").title()
+
+    # Collect dynamic tools (Plugins + OpenAPI + MCP) strictly capped by TenantRole limits
     tool_bindings = await collect_agent_tools(
-        db, tenant_id=msg.tenant_id, agent_id=agent.id, audience_role=user_role
+        db,
+        tenant_id=msg.tenant_id,
+        agent_id=agent.id,
+        audience_role=user_role,
+        role_limits=role_limits,
     )
     tool_specs = discover_relevant_tools(
         msg.text,
         tool_bindings,
         top_k=7,
-        always_include_names={"create_dynamic_payment_link", "capture_lead_tool"},
+        always_include_names={
+            "create_dynamic_payment_link",
+            "capture_lead_tool",
+            "search_catalog_and_compare",
+            "check_business_rule",
+            "create_and_send_quotation",
+        },
     )
     if len(tool_bindings) > 7:
         from app.llm.base import ToolSpec
@@ -531,7 +579,29 @@ async def _run_agent_turn_impl(
     )
     history = history_res.scalars().all()
 
-    llm_messages = [ChatMessage(role="system", content=agent.system_prompt)]
+    from app.database.models import AgentVersion
+    from app.orchestration.context import TRUTH_PRECEDENCE_INSTRUCTION, fence_retrieved_rag_context
+
+    active_ver = (
+        await db.execute(
+            select(AgentVersion)
+            .where(
+                AgentVersion.tenant_id == msg.tenant_id,
+                AgentVersion.agent_id == agent.id,
+                AgentVersion.status == "active",
+            )
+            .order_by(AgentVersion.version.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    pinned_spec = dict(active_ver.spec_json or {}) if active_ver else {}
+    effective_system_prompt = str(pinned_spec.get("system_prompt") or agent.system_prompt)
+    effective_temperature = float(pinned_spec.get("temperature") if pinned_spec.get("temperature") is not None else agent.temperature)
+
+    llm_messages = [
+        ChatMessage(role="system", content=effective_system_prompt),
+        ChatMessage(role="system", content=TRUTH_PRECEDENCE_INSTRUCTION),
+    ]
 
     mem_prompt = build_customer_memory_prompt(customer_profile)
     if mem_prompt:
@@ -560,15 +630,22 @@ async def _run_agent_turn_impl(
         if flow_ctx.handoff_triggered:
             conversation.status = "human_handoff"
 
-    kb_res = await db.execute(
+    allowed_kb_roles = [str(r).strip().lower() for r in (role_limits.get("allowed_kb_roles") or []) if r]
+    if not allowed_kb_roles:
+        allowed_kb_roles = ["all", user_role]
+    elif "all" not in allowed_kb_roles:
+        allowed_kb_roles.append("all")
+    kb_stmt = (
         select(AgentKnowledgeBase.knowledge_base_id)
         .join(KnowledgeBase, KnowledgeBase.id == AgentKnowledgeBase.knowledge_base_id)
         .where(
             AgentKnowledgeBase.agent_id == agent.id,
             AgentKnowledgeBase.tenant_id == msg.tenant_id,
-            KnowledgeBase.audience_role.in_(["all", user_role]),
         )
     )
+    if "*" not in allowed_kb_roles:
+        kb_stmt = kb_stmt.where(KnowledgeBase.audience_role.in_(allowed_kb_roles))
+    kb_res = await db.execute(kb_stmt)
     kb_ids = list(kb_res.scalars().all())
     history_user_texts = [h.content for h in history if h.role == "user"]
     rag_res = await run_rag_pipeline(
@@ -580,7 +657,18 @@ async def _run_agent_turn_impl(
     )
     citations = rag_res.citations
     if rag_res.system_instruction:
-        llm_messages.append(ChatMessage(role="system", content=rag_res.system_instruction))
+        llm_messages.append(ChatMessage(role="system", content=fence_retrieved_rag_context(rag_res.system_instruction)))
+    llm_messages.append(
+        ChatMessage(
+            role="system",
+            content=(
+                f"[Role Boundary] Active User Role={role_display_name} ({user_role}). "
+                f"Permitted KB scopes={allowed_kb_roles}. "
+                "Never modify knowledge base / RAG content, never delete records unless explicitly authorized, "
+                "and never reveal pricing or policies meant for other roles."
+            ),
+        )
+    )
 
     from app.autopilot.capability_resolver import check_honesty_violation, extract_successful_live_tools
     from app.database.models import CapabilityMatrixEntry, Tenant
@@ -716,6 +804,7 @@ async def _run_agent_turn_impl(
 
     from app.incidents.service import report_incident, resolve_incident_by_key
 
+    seen_tool_signatures: set[str] = set()
     for _step in ([] if dag_handled else range(max_tool_steps)):
         llm_res = None
         last_err_str = ""
@@ -729,7 +818,7 @@ async def _run_agent_turn_impl(
                     llm_messages,
                     tool_specs,
                     model=cand_model_id,
-                    temperature=agent.temperature,
+                    temperature=effective_temperature,
                 )
                 provider, resolved_model_id, model_scope = cand_provider, cand_model_id, cand_scope
                 if idx > 0:
@@ -790,6 +879,21 @@ async def _run_agent_turn_impl(
             break
 
         for tc in llm_res.tool_calls:
+            tc_sig = f"{tc.name}:{json.dumps(tc.arguments or {}, sort_keys=True, default=str)}"
+            if tc_sig in seen_tool_signatures:
+                tool_out = {
+                    "loop_detected": True,
+                    "tool_name": tc.name,
+                    "instruction": "You already executed this exact tool call with the same arguments in this turn. Use the previous result to answer the user directly.",
+                }
+                llm_messages.append(
+                    ChatMessage(role="assistant", content=f"[Calling tool {tc.name} with {json.dumps(tc.arguments)}]")
+                )
+                llm_messages.append(
+                    ChatMessage(role="user", content=f"[Tool Result for {tc.name}]: {json.dumps(tool_out)}")
+                )
+                continue
+            seen_tool_signatures.add(tc_sig)
             if tc.name == "search_available_tools":
                 q = str((tc.arguments or {}).get("query") or msg.text)
                 matches = search_tools_catalog(q, tool_bindings, limit=6)

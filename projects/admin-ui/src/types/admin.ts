@@ -7,8 +7,10 @@ export interface MeInfo {
   active_tenant_id: string | null;
   active_tenant_slug: string | null;
   role?: string | null;
+  role_display_name?: string;
   allowed_menus?: string[];
   menu_permissions?: Record<string, string[]>;
+  role_limits?: Record<string, unknown>;
   impersonated_by?: string | null;
 }
 
@@ -132,11 +134,28 @@ export interface ModelItem {
 
 export interface RoleItem {
   id: string;
+  tenant_id?: string | null;
   role_key: string;
   display_name: string;
+  role_scope?: 'audience' | 'staff' | 'both';
   industry: string;
   description: string;
   is_default?: boolean;
+  is_default_public?: boolean;
+  is_system?: boolean;
+  is_active?: boolean;
+  template_public?: boolean;
+  menu_permissions?: Record<string, string[]>;
+  limits?: {
+    can_modify_rag?: boolean;
+    can_delete_records?: boolean;
+    can_export_data?: boolean;
+    can_manage_roles?: boolean;
+    allowed_kb_roles?: string[];
+    allowed_tool_risk_levels?: string[];
+    max_daily_messages?: number;
+    max_payment_inr?: number;
+  };
 }
 
 export interface ContactItem {
@@ -155,6 +174,7 @@ export type TabKey =
   | 'models'
   | 'flows'
   | 'rag'
+  | 'catalog'
   | 'plugins'
   | 'apis'
   | 'wa'

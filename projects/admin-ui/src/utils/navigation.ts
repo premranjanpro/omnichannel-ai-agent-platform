@@ -3,7 +3,7 @@ import { MeInfo, NavGroup, TabKey } from '../types/admin';
 export type AuthMode = 'login' | 'signup' | 'forgot' | 'reset';
 
 export const VALID_TABS: TabKey[] = [
-  'autopilot', 'dashboard', 'agents', 'models', 'flows', 'rag', 'plugins', 'apis', 'wa', 'templates',
+  'autopilot', 'dashboard', 'agents', 'models', 'flows', 'rag', 'catalog', 'plugins', 'apis', 'wa', 'templates',
   'voice', 'roles', 'contacts', 'customers', 'inbox', 'approvals', 'evals',
   'campaigns', 'payments', 'team', 'reports', 'superadmin', 'help',
 ];
@@ -33,8 +33,13 @@ export function canSeeTab(me: MeInfo, key: TabKey): boolean {
   return (me.allowed_menus || ['*']).includes('*') || (me.allowed_menus || []).includes(key);
 }
 
-export function canDo(me: MeInfo, key: TabKey, action: 'read' | 'add' | 'edit'): boolean {
+export function canDo(me: MeInfo, key: TabKey, action: 'read' | 'add' | 'edit' | 'delete'): boolean {
   if (me.is_superadmin || me.role === 'owner') return true;
+  const limits = (me.role_limits || {}) as Record<string, unknown>;
+  if (action === 'delete' && limits.can_delete_records === false) return false;
+  if (key === 'rag' && action !== 'read' && limits.can_modify_rag === false) return false;
+  if (key === 'roles' && action !== 'read' && limits.can_manage_roles === false) return false;
+
   const perms = me.menu_permissions;
   if (perms && Object.keys(perms).length > 0) {
     if (perms['*'] && (perms['*'].includes(action) || perms['*'].includes('*'))) return true;
@@ -42,6 +47,7 @@ export function canDo(me: MeInfo, key: TabKey, action: 'read' | 'add' | 'edit'):
     return false;
   }
   if (!canSeeTab(me, key)) return false;
+  if (action === 'delete') return me.role === 'admin';
   return me.role !== 'viewer' || action === 'read';
 }
 
@@ -54,6 +60,7 @@ export function buildNavGroups(me: MeInfo, waConnected: boolean, pendingApproval
         { key: 'apis' as TabKey, label: 'Business APIs' },
         { key: 'plugins' as TabKey, label: 'Plugins & MCP' },
         { key: 'rag' as TabKey, label: 'RAG Knowledge' },
+        { key: 'catalog' as TabKey, label: 'Catalog & Rules' },
         { key: 'roles' as TabKey, label: 'User Roles' },
       ]).filter((item) => canSeeTab(me, item.key)),
     },

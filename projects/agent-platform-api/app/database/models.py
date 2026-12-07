@@ -1035,19 +1035,27 @@ class PaymentTransaction(Base):
 
 
 class TenantRole(Base):
-    """Multi-industry end-user roles per tenant (customer, driver, vendor, corporate, etc.)."""
+    """Unified multi-industry roles & Superadmin global role templates (staff + audience)."""
 
     __tablename__ = "tenant_roles"
     __table_args__ = (UniqueConstraint("tenant_id", "role_key", name="uq_tenant_role_key"),)
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    tenant_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=True, index=True
     )
     role_key: Mapped[str] = mapped_column(String(64), nullable=False)
     display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    role_scope: Mapped[str] = mapped_column(String(24), default="audience", nullable=False, index=True)
     industry: Mapped[str] = mapped_column(String(64), default="general", nullable=False)
     description: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    is_default_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_system: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    template_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    menu_permissions_json: Mapped[dict[str, list[str]]] = mapped_column(JSON, default=dict, nullable=False)
+    limits_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    source_template_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
@@ -1122,6 +1130,15 @@ class LeadRecord(Base):
     follow_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     follow_up_channel: Mapped[str] = mapped_column(String(32), default="whatsapp", nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="new", nullable=False, index=True)
+    reference_code: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)
+    workflow_stage: Mapped[str] = mapped_column(String(32), default="new", nullable=False, index=True)
+    domain_adapter: Mapped[str] = mapped_column(String(32), default="general", nullable=False, index=True)
+    amount_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    paid_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
+    external_ref_id: Mapped[str] = mapped_column(String(120), default="", nullable=False, index=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    domain_payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
     updated_at: Mapped[datetime] = mapped_column(
@@ -1747,3 +1764,339 @@ class EmailDeliveryLog(Base):
     idempotency_key: Mapped[str] = mapped_column(String(160), default="", nullable=False, index=True)
     error_detail: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class CatalogItem(Base):
+    """Industry-agnostic product, service, app, subscription, rate card, or package catalog item."""
+
+    __tablename__ = "catalog_items"
+    __table_args__ = (UniqueConstraint("tenant_id", "sku_code", name="uq_catalog_tenant_sku"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    item_type: Mapped[str] = mapped_column(
+        String(32), default="product", nullable=False, index=True
+    )  # product | service | app | subscription | rate_card | package
+    sku_code: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    category: Mapped[str] = mapped_column(String(80), default="general", nullable=False, index=True)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    unit: Mapped[str] = mapped_column(String(32), default="unit", nullable=False)
+    base_price_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
+    tax_rate_bps: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # e.g. 1800 = 18.00%
+    hsn_sac_code: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    stock_qty: Mapped[int | None] = mapped_column(Integer, nullable=True)  # None = unlimited/service
+    checkout_mode: Mapped[str] = mapped_column(
+        String(32), default="quote_first", nullable=False
+    )  # instant_pay | quote_first | booking_advance | app_install
+    install_url_android: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    install_url_ios: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    attributes_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class BusinessRule(Base):
+    """Deterministic per-tenant operational, pricing, zone, discount, and approval rules."""
+
+    __tablename__ = "business_rules"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    rule_type: Mapped[str] = mapped_column(
+        String(48), nullable=False, index=True
+    )  # service_zone | advance_policy | bulk_discount | max_negotiable_discount | working_hours | tax_policy | approval_threshold
+    applies_to_item_type: Mapped[str] = mapped_column(String(32), default="all", nullable=False)
+    description: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    condition_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    action_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, default=100, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class AgentVersion(Base):
+    """Immutable versioned snapshot of an Agent specification for safe test-and-activate rollouts."""
+
+    __tablename__ = "agent_versions"
+    __table_args__ = (UniqueConstraint("agent_id", "version", name="uq_agent_version_num"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    agent_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), default="draft", nullable=False, index=True
+    )  # draft | tested | active | archived
+    domain_adapter: Mapped[str] = mapped_column(String(32), default="general", nullable=False)
+    spec_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class TenantApiKey(Base):
+    """Scoped, revocable API keys for external MCP/A2A clients (Claude, Codex, Antigravity, ERP)."""
+
+    __tablename__ = "tenant_api_keys"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    key_prefix: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    key_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    role_scope: Mapped[str] = mapped_column(String(32), default="operator", nullable=False)  # read | operator | admin
+    scopes_json: Mapped[list[str]] = mapped_column(JSON, default=lambda: ["mcp:read"], nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class Quotation(Base):
+    """Universal multi-industry itemized Quotation (QT-YYYYMM-SEQ) with versioning & expiry."""
+
+    __tablename__ = "quotations"
+    __table_args__ = (UniqueConstraint("tenant_id", "quote_number", name="uq_quotation_tenant_num"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    lead_record_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lead_records.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    customer_profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("customer_profiles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    quote_number: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    superseded_by_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    domain_adapter: Mapped[str] = mapped_column(String(32), default="general", nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), default="draft", nullable=False, index=True
+    )  # draft | sent | accepted | pending_payment | paid | superseded | expired | cancelled
+    customer_name: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    customer_email: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    customer_phone: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    buyer_state: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    seller_state: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
+    subtotal_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    discount_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tax_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tax_breakup_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    total_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    advance_due_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    terms_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    pdf_file_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("generated_files.id", ondelete="SET NULL"), nullable=True
+    )
+    payment_link_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("payment_links.id", ondelete="SET NULL"), nullable=True
+    )
+    sent_channels_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class QuotationLineItem(Base):
+    """Normalized line items belonging to a Quotation."""
+
+    __tablename__ = "quotation_line_items"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    quotation_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("quotations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    catalog_item_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("catalog_items.id", ondelete="SET NULL"), nullable=True
+    )
+    sku_code: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    qty: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+    unit: Mapped[str] = mapped_column(String(32), default="unit", nullable=False)
+    unit_price_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    discount_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tax_rate_bps: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tax_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    line_total_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    attributes_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+
+class BusinessInvoice(Base):
+    """Immutable tenant-to-customer GST/Tax Invoice & Payment Receipt (INV-YYYYMM-SEQ)."""
+
+    __tablename__ = "business_invoices"
+    __table_args__ = (UniqueConstraint("tenant_id", "invoice_number", name="uq_business_invoice_tenant_num"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    lead_record_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("lead_records.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    quotation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("quotations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    payment_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("payment_transactions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    customer_profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("customer_profiles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    invoice_number: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    invoice_type: Mapped[str] = mapped_column(
+        String(24), default="tax_invoice", nullable=False
+    )  # tax_invoice | proforma | receipt
+    domain_adapter: Mapped[str] = mapped_column(String(32), default="general", nullable=False)
+    seller_details_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    buyer_details_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    line_items_snapshot_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
+    subtotal_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    discount_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tax_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tax_breakup_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    total_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    paid_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    balance_due_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), default="paid", nullable=False, index=True
+    )  # issued | partially_paid | paid | refunded | void
+    pdf_file_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("generated_files.id", ondelete="SET NULL"), nullable=True
+    )
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class SocialChannelConfig(Base):
+    """Connected social media accounts (Facebook Page, Instagram Business, LinkedIn, X/Twitter) per tenant."""
+
+    __tablename__ = "social_channel_configs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    platform: Mapped[str] = mapped_column(
+        String(32), nullable=False, index=True
+    )  # facebook | instagram | linkedin | x
+    account_name: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    account_external_id: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    page_url: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    vault_secret_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("secret_vault_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(String(24), default="connected", nullable=False)  # connected | disconnected
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class GrowthCampaignLink(Base):
+    """Smart App-Install & Product Checkout Router (/go/{code}) with click/lead/sale attribution."""
+
+    __tablename__ = "growth_campaign_links"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    catalog_item_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("catalog_items.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    agent_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("agents.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    short_code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(180), nullable=False)
+    campaign_type: Mapped[str] = mapped_column(
+        String(32), default="product_sell", nullable=False
+    )  # product_sell | app_sell | lead_gen | event
+    public_agent_slug: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    play_store_url: Mapped[str] = mapped_column(String(600), default="", nullable=False)
+    app_store_url: Mapped[str] = mapped_column(String(600), default="", nullable=False)
+    web_fallback_url: Mapped[str] = mapped_column(String(600), default="", nullable=False)
+    utm_source: Mapped[str] = mapped_column(String(64), default="social", nullable=False)
+    utm_medium: Mapped[str] = mapped_column(String(64), default="organic", nullable=False)
+    utm_campaign: Mapped[str] = mapped_column(String(96), default="", nullable=False)
+    promo_headline: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+    promo_cta_label: Mapped[str] = mapped_column(String(80), default="Buy / Get Quote Now", nullable=False)
+    clicks_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    android_clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ios_clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    web_clicks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    leads_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    conversions_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    revenue_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class BroadcastOffer(Base):
+    """Two-sided marketplace broadcast offer (drivers/technicians/partners) with atomic Redis claim-lock."""
+
+    __tablename__ = "broadcast_offers"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    lead_record_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("lead_records.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    target_profile_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("customer_profiles.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    target_identifier: Mapped[str] = mapped_column(String(160), default="", nullable=False, index=True)
+    target_name: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    title: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    summary_masked: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    customer_payout_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    claim_fee_minor: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    currency: Mapped[str] = mapped_column(String(8), default="INR", nullable=False)
+    payment_link_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("payment_links.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    lock_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(
+        String(32), default="sent", nullable=False, index=True
+    )  # sent | locked_pending_fee | fee_paid | expired | cancelled
+    unlocked_details_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)

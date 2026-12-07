@@ -16,6 +16,8 @@ import FlowBuilder from './FlowBuilder';
 import HelpCenterPage from './HelpCenterPage';
 import LiveInbox from './LiveInbox';
 import ApprovalsPage from './pages/ApprovalsPage';
+import CatalogRulesPanel from './CatalogRulesPanel';
+import GrowthSocialPanel from './GrowthSocialPanel';
 import ContactsPage from './pages/ContactsPage';
 import ModelsPage from './pages/ModelsPage';
 import RolesPage from './pages/RolesPage';
@@ -433,6 +435,7 @@ export default function App() {
         {tab === 'models' && <ModelsPage token={token} me={me} models={models} onRefresh={refresh} onNotice={setNotice} />}
         {tab === 'flows' && <FlowBuilder token={token} agentId={selectedAgentId} />}
         {tab === 'rag' && <RagPanel token={token} kbs={kbs} rolesList={rolesList} selectedAgentId={selectedAgentId} onRefresh={refresh} onNotice={setNotice} />}
+        {tab === 'catalog' && <CatalogRulesPanel token={token} hasTenantContext={Boolean(me.active_tenant_id)} onNotice={setNotice} />}
         {tab === 'plugins' && <PluginsPage token={token} onNotice={setNotice} marketplace={marketplace as MarketplacePluginItem[]} onConnectGoogle={connectGoogleWorkspace} installPluginId={installPluginId} setInstallPluginId={setInstallPluginId} pluginCredsJson={pluginCredsJson} setPluginCredsJson={setPluginCredsJson} onInstallPlugin={handleInstallPlugin} />}
         {tab === 'apis' && <BusinessApisPage token={token} tools={tools as ApiToolItem[]} rolesList={rolesList} oaName={oaName} setOaName={setOaName} oaBaseUrl={oaBaseUrl} setOaBaseUrl={setOaBaseUrl} oaSpecText={oaSpecText} setOaSpecText={setOaSpecText} onImportOpenApi={handleImportOpenApi} onApproveTool={approveTool} onOpenEventsModal={(t) => setEventHookTool(t)} onRefresh={refresh} onNotice={setNotice} />}
         {tab === 'wa' && <WhatsAppPanel token={token} selectedAgentId={selectedAgentId} channels={waChannels} onRefresh={refresh} />}
@@ -448,7 +451,18 @@ export default function App() {
         {tab === 'reports' && <ReportsPanel token={token} isSuperadmin={me.is_superadmin} hasTenantContext={Boolean(me.active_tenant_id)} tenants={tenants} />}
         {tab === 'approvals' && <ApprovalsPage approvals={approvals} onDecide={(id, dec) => void decideApproval(id, dec)} />}
         {tab === 'evals' && <EvalsPanel token={token} agents={agents} selectedAgentId={selectedAgentId} setSelectedAgentId={setSelectedAgentId} evalPrompt={evalPrompt} setEvalPrompt={setEvalPrompt} shadowResults={shadowResults} onRunReplay={runShadowReplay} onNotice={setNotice} />}
-        {tab === 'campaigns' && <SettingsPanel tenantSlug={me.active_tenant_slug} defaultPublicSlug={agents[0]?.public_slug || 'demo-agent'} brandColor={brandColor} setBrandColor={setBrandColor} brandLogoUrl={brandLogoUrl} setBrandLogoUrl={setBrandLogoUrl} customDomain={customDomain} setCustomDomain={setCustomDomain} onSaveBranding={saveBranding} campName={campName} setCampName={setCampName} campTplId={campTplId} setCampTplId={setCampTplId} campPhones={campPhones} setCampPhones={setCampPhones} waTemplates={waTemplates} campaigns={campaigns} onSendCampaign={sendCampaign} csvFilename={csvFilename} setCsvFilename={setCsvFilename} csvHeaders={csvHeaders} setCsvHeaders={setCsvHeaders} csvRows={csvRows} setCsvRows={setCsvRows} filesList={filesList} onGenerateCsv={generateCsvReport} onGeneratePdf={generatePdfReport} onOpenProfile={() => setShowProfileModal(true)} onOpenPassword={() => setShowPasswordModal(true)} onNavigate={(nextTab) => setTab(nextTab)} />}
+        {tab === 'campaigns' && (
+          <>
+            <GrowthSocialPanel
+              token={token}
+              hasTenantContext={Boolean(me.active_tenant_id)}
+              tenantSlug={me.active_tenant_slug}
+              defaultPublicSlug={agents[0]?.public_slug || 'demo-agent'}
+              onNotice={setNotice}
+            />
+            <SettingsPanel tenantSlug={me.active_tenant_slug} defaultPublicSlug={agents[0]?.public_slug || 'demo-agent'} brandColor={brandColor} setBrandColor={setBrandColor} brandLogoUrl={brandLogoUrl} setBrandLogoUrl={setBrandLogoUrl} customDomain={customDomain} setCustomDomain={setCustomDomain} onSaveBranding={saveBranding} campName={campName} setCampName={setCampName} campTplId={campTplId} setCampTplId={setCampTplId} campPhones={campPhones} setCampPhones={setCampPhones} waTemplates={waTemplates} campaigns={campaigns} onSendCampaign={sendCampaign} csvFilename={csvFilename} setCsvFilename={setCsvFilename} csvHeaders={csvHeaders} setCsvHeaders={setCsvHeaders} csvRows={csvRows} setCsvRows={setCsvRows} filesList={filesList} onGenerateCsv={generateCsvReport} onGeneratePdf={generatePdfReport} onOpenProfile={() => setShowProfileModal(true)} onOpenPassword={() => setShowPasswordModal(true)} onNavigate={(nextTab) => setTab(nextTab)} />
+          </>
+        )}
       </main>
 
       <AdminCopilotDrawer token={token} open={showCopilot} onClose={() => setShowCopilot(false)} />

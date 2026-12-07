@@ -35,6 +35,9 @@ node_modules/
 projects/*/dist/
 projects/*/test-results/
 projects/*/playwright-report/
+*.tsbuildinfo
+*.log
+*.tmp
 
 # OS & IDEs
 .DS_Store

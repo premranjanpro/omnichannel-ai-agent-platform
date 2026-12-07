@@ -1,0 +1,631 @@
+"""Universal Multi-Industry Quotation-to-Cash & Auto-Invoice Settlement Service."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from app.commerce.pdf_renderer import render_invoice_pdf, render_quotation_pdf
+from app.commerce.rules_engine import calculate_line_totals, evaluate_business_rules
+from app.database.models import (
+    ApprovalRequest,
+    AuditLog,
+    BusinessInvoice,
+    BusinessRule,
+    CatalogItem,
+    LeadRecord,
+    PaymentLink,
+    PaymentTransaction,
+    Quotation,
+    QuotationLineItem,
+    Tenant,
+)
+from app.email.dispatcher import dispatch_tenant_email
+from app.files.router import _sign_download_token
+from app.payments.service import create_dynamic_payment_link
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+async def _next_doc_number(db: AsyncSession, *, tenant_id: UUID, prefix: str, model_cls: type) -> str:
+    ym = datetime.now(UTC).strftime("%Y%m")
+    cnt = int(
+        (
+            await db.execute(select(func.count(model_cls.id)).where(model_cls.tenant_id == tenant_id))
+        ).scalar_one()
+        or 0
+    )
+    return f"{prefix}-{ym}-{cnt + 1:04d}"
+
+
+def build_signed_file_url(*, file_id: UUID | None, tenant_id: UUID) -> str:
+    if file_id is None:
+        return ""
+    tok = _sign_download_token(file_id=file_id, tenant_id=tenant_id, ttl_seconds=86400)
+    return f"/api/v1/files/download/{tok}"
+
+
+async def create_or_revise_quotation(
+    db: AsyncSession,
+    *,
+    tenant: Tenant,
+    domain_adapter: str = "general",
+    customer_name: str = "",
+    customer_email: str = "",
+    customer_phone: str = "",
+    buyer_state: str = "",
+    seller_state: str = "",
+    items_input: list[dict[str, Any]],
+    context: dict[str, Any] | None = None,
+    requested_discount_pct: float = 0.0,
+    valid_hours: int = 72,
+    terms_text: str = "Standard terms & taxes apply.",
+    lead_record_id: UUID | None = None,
+    customer_profile_id: UUID | None = None,
+    replaces_quotation_id: UUID | None = None,
+    create_payment_link_flag: bool = True,
+    send_email_flag: bool = False,
+    actor_user_id: UUID | None = None,
+) -> dict[str, Any]:
+    """Deterministically build a multi-industry Quotation, apply rules/GST, render PDF, link payment & email."""
+    ctx = dict(context or {})
+    ctx["requested_discount_pct"] = float(requested_discount_pct or 0.0)
+
+    # 1. Resolve CatalogItems when sku_code or catalog_item_id is supplied
+    resolved_lines: list[dict[str, Any]] = []
+    primary_item_type = "all"
+    for raw in items_input:
+        cat_item: CatalogItem | None = None
+        if raw.get("catalog_item_id"):
+            cat_item = await db.get(CatalogItem, UUID(str(raw["catalog_item_id"])))
+            if cat_item and cat_item.tenant_id != tenant.id:
+                cat_item = None
+        elif raw.get("sku_code"):
+            cat_item = (
+                await db.execute(
+                    select(CatalogItem).where(
+                        CatalogItem.tenant_id == tenant.id,
+                        CatalogItem.sku_code == str(raw["sku_code"]).strip().upper(),
+                    )
+                )
+            ).scalar_one_or_none()
+
+        if cat_item is not None and primary_item_type == "all":
+            primary_item_type = cat_item.item_type
+
+        resolved_lines.append(
+            {
+                "catalog_item_id": str(cat_item.id) if cat_item else None,
+                "sku_code": cat_item.sku_code if cat_item else str(raw.get("sku_code") or ""),
+                "title": str(raw.get("title") or (cat_item.name if cat_item else "Item")),
+                "qty": float(raw.get("qty", 1)),
+                "unit": str(raw.get("unit") or (cat_item.unit if cat_item else "unit")),
+                "unit_price_minor": int(
+                    raw["unit_price_minor"]
+                    if raw.get("unit_price_minor") is not None
+                    else (cat_item.base_price_minor if cat_item else 0)
+                ),
+                "discount_minor": int(raw.get("discount_minor", 0)),
+                "tax_rate_bps": int(
+                    raw["tax_rate_bps"]
+                    if raw.get("tax_rate_bps") is not None
+                    else (cat_item.tax_rate_bps if cat_item else 0)
+                ),
+                "attributes": dict(raw.get("attributes") or {}),
+            }
+        )
+
+    # 2. Evaluate active deterministic BusinessRules
+    rule_rows = (
+        await db.execute(
+            select(BusinessRule).where(
+                BusinessRule.tenant_id == tenant.id,
+                BusinessRule.is_active.is_(True),
+            )
+        )
+    ).scalars().all()
+    rules_dicts = [
+        {
+            "name": r.name,
+            "rule_type": r.rule_type,
+            "applies_to_item_type": r.applies_to_item_type,
+            "condition_json": r.condition_json or {},
+            "action_json": r.action_json or {},
+            "priority": r.priority,
+            "is_active": r.is_active,
+        }
+        for r in rule_rows
+    ]
+    prelim = calculate_line_totals(resolved_lines, buyer_state=buyer_state, seller_state=seller_state)
+    ctx.setdefault("qty", sum(float(x["qty"]) for x in resolved_lines))
+    ctx["total_minor"] = prelim["total_minor"]
+    rule_eval = evaluate_business_rules(rules_dicts, item_type=primary_item_type, context=ctx)
+    if not rule_eval["allowed"]:
+        return {
+            "blocked": True,
+            "block_reasons": rule_eval["block_reasons"],
+            "rules_evaluation": rule_eval,
+        }
+
+    # If requested discount exceeds AI cap, hold discount at cap and log ApprovalRequest
+    applied_extra_disc = float(rule_eval["bulk_discount_pct"])
+    if not rule_eval["requires_human_approval"]:
+        applied_extra_disc += float(requested_discount_pct or 0.0)
+    elif rule_eval["max_negotiable_discount_pct"] is not None:
+        applied_extra_disc += float(rule_eval["max_negotiable_discount_pct"])
+
+    totals = calculate_line_totals(
+        resolved_lines,
+        buyer_state=buyer_state,
+        seller_state=seller_state,
+        extra_discount_pct=applied_extra_disc,
+        extra_discount_minor=int(rule_eval["bulk_discount_minor"]),
+        advance_minor=rule_eval["advance_policy"]["advance_minor"],
+        advance_pct=rule_eval["advance_policy"]["advance_pct"],
+    )
+
+    # 3. Versioning & Quote Number
+    version_num = 1
+    old_quote: Quotation | None = None
+    if replaces_quotation_id is not None:
+        old_quote = await db.get(Quotation, replaces_quotation_id)
+        if old_quote is not None and old_quote.tenant_id == tenant.id:
+            version_num = old_quote.version + 1
+            if lead_record_id is None:
+                lead_record_id = old_quote.lead_record_id
+
+    quote_number = await _next_doc_number(db, tenant_id=tenant.id, prefix="QT", model_cls=Quotation)
+    valid_until = datetime.now(UTC) + timedelta(hours=max(1, int(valid_hours)))
+
+    # 4. Upsert Universal LeadRecord Deal Spine
+    lead: LeadRecord | None = None
+    if lead_record_id is not None:
+        lead = await db.get(LeadRecord, lead_record_id)
+        if lead is not None and lead.tenant_id != tenant.id:
+            lead = None
+    if lead is None:
+        lead = LeadRecord(
+            tenant_id=tenant.id,
+            customer_profile_id=customer_profile_id,
+            customer_name=customer_name.strip() or "Customer",
+            contact_info=(customer_phone or customer_email).strip(),
+            intent_type="quote",
+            ai_score="hot",
+            ai_analysis_summary=f"Quotation {quote_number} generated ({len(resolved_lines)} item(s))",
+            budget_or_value=f"INR {totals['total_minor'] / 100.0:.2f}",
+            status="quoted",
+            reference_code=quote_number,
+            workflow_stage="quoted",
+            domain_adapter=domain_adapter,
+            amount_minor=totals["total_minor"],
+            currency="INR",
+            domain_payload_json=ctx,
+        )
+        db.add(lead)
+        await db.flush()
+    else:
+        lead.reference_code = quote_number
+        lead.amount_minor = totals["total_minor"]
+        lead.domain_adapter = domain_adapter
+        if lead.workflow_stage not in {"confirmed", "closed_won"}:
+            lead.workflow_stage = "quoted"
+            lead.status = "quoted"
+
+    # 5. Create Quotation + Normalized Line Items
+    q = Quotation(
+        tenant_id=tenant.id,
+        lead_record_id=lead.id,
+        customer_profile_id=customer_profile_id,
+        quote_number=quote_number,
+        version=version_num,
+        domain_adapter=domain_adapter,
+        status="sent" if send_email_flag else "draft",
+        customer_name=customer_name.strip(),
+        customer_email=customer_email.strip().lower(),
+        customer_phone=customer_phone.strip(),
+        buyer_state=buyer_state.strip(),
+        seller_state=seller_state.strip(),
+        currency="INR",
+        subtotal_minor=totals["subtotal_minor"],
+        discount_minor=totals["discount_minor"],
+        tax_minor=totals["tax_minor"],
+        tax_breakup_json=totals["tax_breakup"],
+        total_minor=totals["total_minor"],
+        advance_due_minor=totals["advance_due_minor"],
+        valid_until=valid_until,
+        terms_text=terms_text.strip(),
+        metadata_json={"rules_evaluation": rule_eval, "context": ctx},
+    )
+    db.add(q)
+    await db.flush()
+
+    if old_quote is not None:
+        old_quote.status = "superseded"
+        old_quote.superseded_by_id = q.id
+
+    for orig, calc in zip(resolved_lines, totals["line_items"], strict=False):
+        db.add(
+            QuotationLineItem(
+                tenant_id=tenant.id,
+                quotation_id=q.id,
+                catalog_item_id=UUID(orig["catalog_item_id"]) if orig.get("catalog_item_id") else None,
+                sku_code=calc["sku_code"],
+                title=calc["title"],
+                qty=calc["qty"],
+                unit=calc["unit"],
+                unit_price_minor=calc["unit_price_minor"],
+                discount_minor=calc["discount_minor"],
+                tax_rate_bps=calc["tax_rate_bps"],
+                tax_minor=calc["tax_minor"],
+                line_total_minor=calc["line_total_minor"],
+                attributes_json=calc["attributes"],
+            )
+        )
+
+    if rule_eval["requires_human_approval"]:
+        import hashlib
+        import json as _json
+
+        ap_payload = {
+            "quotation_id": str(q.id),
+            "quote_number": quote_number,
+            "reasons": rule_eval["approval_reasons"],
+            "requested_discount_pct": requested_discount_pct,
+        }
+        ap_hash = hashlib.sha256(_json.dumps(ap_payload, sort_keys=True).encode("utf-8")).hexdigest()
+        db.add(
+            ApprovalRequest(
+                tenant_id=tenant.id,
+                action_type="quotation_discount_or_threshold",
+                payload_json=ap_payload,
+                payload_hash=ap_hash,
+                idempotency_key=f"quote_approval:{q.id}",
+                status="pending",
+            )
+        )
+
+    # 6. Optional PaymentLink tied directly to Quotation + LeadRecord
+    payment_url = ""
+    payment_link_obj: PaymentLink | None = None
+    if create_payment_link_flag and totals["advance_due_minor"] > 0:
+        payment_link_obj = await create_dynamic_payment_link(
+            db,
+            scope="tenant",
+            tenant_id=tenant.id,
+            purpose="quotation",
+            entity_type="quotation",
+            entity_id=str(q.id),
+            amount_minor=totals["advance_due_minor"],
+            currency=q.currency,
+            description=f"Payment for {quote_number} ({customer_name or 'Customer'})",
+            payer_name=q.customer_name,
+            payer_email=q.customer_email,
+            payer_phone=q.customer_phone,
+            created_by="commerce_engine",
+            metadata_json={"quotation_id": str(q.id), "lead_record_id": str(lead.id), "quote_number": quote_number},
+        )
+        q.payment_link_id = payment_link_obj.id
+        q.status = "pending_payment"
+        lead.workflow_stage = "pending_payment"
+        payment_url = f"/pay/{payment_link_obj.short_code}"
+
+    # 7. Render Branded Quotation PDF
+    pdf_file, pdf_url = await render_quotation_pdf(
+        db,
+        tenant_id=tenant.id,
+        tenant_name=tenant.name,
+        quote_number=quote_number,
+        version=version_num,
+        domain_adapter=domain_adapter,
+        customer_name=q.customer_name,
+        customer_email=q.customer_email,
+        customer_phone=q.customer_phone,
+        currency=q.currency,
+        line_items=totals["line_items"],
+        subtotal_minor=q.subtotal_minor,
+        discount_minor=q.discount_minor,
+        tax_minor=q.tax_minor,
+        tax_breakup=q.tax_breakup_json,
+        total_minor=q.total_minor,
+        advance_due_minor=q.advance_due_minor,
+        valid_until=q.valid_until,
+        terms_text=q.terms_text,
+        payment_url=payment_url,
+    )
+    q.pdf_file_id = pdf_file.id
+
+    # 8. Optional Transactional Email Dispatch
+    email_result: dict[str, Any] | None = None
+    if send_email_flag and q.customer_email:
+        subj = f"Quotation {quote_number} from {tenant.name} ({q.currency} {q.total_minor / 100.0:,.2f})"
+        body_text = (
+            f"Hi {q.customer_name or 'Customer'},\n\n"
+            f"Please find your quotation {quote_number} (v{q.version}) from {tenant.name}.\n"
+            f"Grand Total: {q.currency} {q.total_minor / 100.0:,.2f}\n"
+            f"Advance Payable Now: {q.currency} {q.advance_due_minor / 100.0:,.2f}\n"
+            f"Download Quote PDF: {pdf_url}\n"
+            + (f"Accept & Pay Online: {payment_url}\n" if payment_url else "")
+            + f"\nValid Until: {q.valid_until.strftime('%Y-%m-%d %H:%M UTC') if q.valid_until else '-'}\n"
+        )
+        email_result = await dispatch_tenant_email(
+            db,
+            tenant_id=tenant.id,
+            to_email=q.customer_email,
+            subject=subj,
+            text_body=body_text,
+            event_type="quotation_sent",
+            recipient_role="customer",
+            idempotency_key=f"quote_email:{q.id}:v{q.version}",
+        )
+        if email_result.get("status") == "sent":
+            q.sent_channels_json = sorted(set([*(q.sent_channels_json or []), "email"]))
+
+    db.add(
+        AuditLog(
+            tenant_id=tenant.id,
+            actor_user_id=actor_user_id,
+            action="quotation.created",
+            target_type="quotation",
+            target_id=str(q.id),
+            details_json={"quote_number": quote_number, "total_minor": q.total_minor, "advance_due_minor": q.advance_due_minor},
+        )
+    )
+    await db.commit()
+    await db.refresh(q)
+
+    return {
+        "blocked": False,
+        "id": str(q.id),
+        "quote_number": q.quote_number,
+        "version": q.version,
+        "status": q.status,
+        "lead_record_id": str(lead.id),
+        "domain_adapter": q.domain_adapter,
+        "customer_name": q.customer_name,
+        "customer_email": q.customer_email,
+        "customer_phone": q.customer_phone,
+        "currency": q.currency,
+        "subtotal_minor": q.subtotal_minor,
+        "discount_minor": q.discount_minor,
+        "tax_minor": q.tax_minor,
+        "tax_breakup": q.tax_breakup_json,
+        "total_minor": q.total_minor,
+        "advance_due_minor": q.advance_due_minor,
+        "valid_until": q.valid_until.isoformat() if q.valid_until else None,
+        "pdf_url": pdf_url,
+        "payment_link_id": str(payment_link_obj.id) if payment_link_obj else None,
+        "payment_short_code": payment_link_obj.short_code if payment_link_obj else None,
+        "payment_url": payment_url,
+        "line_items": totals["line_items"],
+        "rules_evaluation": rule_eval,
+        "email_dispatch": email_result,
+    }
+
+
+async def settle_commerce_payment_for_link(
+    db: AsyncSession,
+    *,
+    link: PaymentLink,
+    tx: PaymentTransaction | None = None,
+    paid_amount_minor: int | None = None,
+) -> dict[str, Any] | None:
+    """Idempotently settle a Quotation/Lead payment: close Lead, deduct stock, generate Tax Invoice PDF, & email."""
+    if link.tenant_id is None:
+        return None
+
+    # Idempotency: never issue two BusinessInvoices for the same PaymentTransaction
+    if tx is not None:
+        existing_inv = (
+            await db.execute(
+                select(BusinessInvoice).where(
+                    BusinessInvoice.tenant_id == link.tenant_id,
+                    BusinessInvoice.payment_transaction_id == tx.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if existing_inv is not None:
+            return {
+                "invoice_id": str(existing_inv.id),
+                "invoice_number": existing_inv.invoice_number,
+                "status": existing_inv.status,
+                "pdf_url": build_signed_file_url(file_id=existing_inv.pdf_file_id, tenant_id=link.tenant_id),
+                "already_issued": True,
+            }
+
+    meta = dict(link.metadata_json or {})
+    quote: Quotation | None = None
+    if meta.get("quotation_id"):
+        quote = await db.get(Quotation, UUID(str(meta["quotation_id"])))
+    if quote is None and link.entity_type == "quotation" and link.entity_id:
+        try:
+            quote = await db.get(Quotation, UUID(link.entity_id))
+        except ValueError:
+            quote = None
+    if quote is None:
+        quote = (
+            await db.execute(
+                select(Quotation).where(
+                    Quotation.tenant_id == link.tenant_id,
+                    Quotation.payment_link_id == link.id,
+                )
+            )
+        ).scalar_one_or_none()
+
+    lead: LeadRecord | None = None
+    if quote is not None and quote.lead_record_id is not None:
+        lead = await db.get(LeadRecord, quote.lead_record_id)
+    elif meta.get("lead_record_id"):
+        lead = await db.get(LeadRecord, UUID(str(meta["lead_record_id"])))
+
+    if quote is None and lead is None:
+        return None
+
+    tenant = await db.get(Tenant, link.tenant_id)
+    tenant_name = tenant.name if tenant else "Business"
+    amount_paid = int(paid_amount_minor if paid_amount_minor is not None else (tx.amount_minor if tx else link.amount_minor))
+
+    # Load quote line items & deduct tracked stock once
+    snapshot_items: list[dict[str, Any]] = []
+    if quote is not None:
+        q_lines = (
+            await db.execute(
+                select(QuotationLineItem).where(QuotationLineItem.quotation_id == quote.id)
+            )
+        ).scalars().all()
+        q_meta = dict(quote.metadata_json or {})
+        should_deduct_stock = not bool(q_meta.get("stock_deducted"))
+        for ql in q_lines:
+            snapshot_items.append(
+                {
+                    "sku_code": ql.sku_code,
+                    "title": ql.title,
+                    "qty": ql.qty,
+                    "unit": ql.unit,
+                    "unit_price_minor": ql.unit_price_minor,
+                    "discount_minor": ql.discount_minor,
+                    "tax_rate_bps": ql.tax_rate_bps,
+                    "tax_minor": ql.tax_minor,
+                    "line_total_minor": ql.line_total_minor,
+                }
+            )
+            if should_deduct_stock and ql.catalog_item_id is not None:
+                cat = await db.get(CatalogItem, ql.catalog_item_id)
+                if cat is not None and cat.stock_qty is not None:
+                    cat.stock_qty = max(0, int(cat.stock_qty - int(round(ql.qty))))
+        if should_deduct_stock:
+            q_meta["stock_deducted"] = True
+            quote.metadata_json = q_meta
+        quote.status = "paid"
+
+    total_minor = quote.total_minor if quote is not None else (lead.amount_minor if lead else amount_paid)
+    if lead is not None:
+        lead.paid_minor = int(lead.paid_minor or 0) + amount_paid
+        fully_paid = lead.paid_minor >= total_minor > 0
+        lead.workflow_stage = "closed_won" if fully_paid else "confirmed"
+        lead.status = "won" if fully_paid else "confirmed"
+        if fully_paid and lead.closed_at is None:
+            lead.closed_at = datetime.now(UTC)
+        total_paid_so_far = lead.paid_minor
+    else:
+        total_paid_so_far = amount_paid
+        fully_paid = total_paid_so_far >= total_minor > 0
+
+    balance_due = max(0, total_minor - total_paid_so_far)
+    inv_status = "paid" if balance_due == 0 else "partially_paid"
+    inv_type = "tax_invoice" if balance_due == 0 else "receipt"
+    inv_number = await _next_doc_number(db, tenant_id=link.tenant_id, prefix="INV", model_cls=BusinessInvoice)
+    now = datetime.now(UTC)
+
+    seller_details = {"name": tenant_name, "gstin": "", "state": quote.seller_state if quote else ""}
+    buyer_details = {
+        "name": (quote.customer_name if quote else link.payer_name) or (lead.customer_name if lead else "Customer"),
+        "email": (quote.customer_email if quote else link.payer_email) or "",
+        "phone": (quote.customer_phone if quote else link.payer_phone) or "",
+        "state": quote.buyer_state if quote else "",
+    }
+    domain_adapter = quote.domain_adapter if quote else (lead.domain_adapter if lead else "general")
+
+    inv = BusinessInvoice(
+        tenant_id=link.tenant_id,
+        lead_record_id=lead.id if lead else None,
+        quotation_id=quote.id if quote else None,
+        payment_transaction_id=tx.id if tx else None,
+        customer_profile_id=quote.customer_profile_id if quote else (lead.customer_profile_id if lead else None),
+        invoice_number=inv_number,
+        invoice_type=inv_type,
+        domain_adapter=domain_adapter,
+        seller_details_json=seller_details,
+        buyer_details_json=buyer_details,
+        line_items_snapshot_json=snapshot_items or [{"title": link.description or "Payment", "qty": 1, "unit": "unit", "unit_price_minor": amount_paid, "tax_minor": 0, "line_total_minor": amount_paid}],
+        currency=link.currency,
+        subtotal_minor=quote.subtotal_minor if quote else amount_paid,
+        discount_minor=quote.discount_minor if quote else 0,
+        tax_minor=quote.tax_minor if quote else 0,
+        tax_breakup_json=quote.tax_breakup_json if quote else {"cgst_minor": 0, "sgst_minor": 0, "igst_minor": 0},
+        total_minor=total_minor,
+        paid_minor=total_paid_so_far,
+        balance_due_minor=balance_due,
+        status=inv_status,
+        issued_at=now,
+    )
+    db.add(inv)
+    await db.flush()
+
+    pdf_file, pdf_url = await render_invoice_pdf(
+        db,
+        tenant_id=link.tenant_id,
+        invoice_number=inv_number,
+        invoice_type=inv_type,
+        domain_adapter=domain_adapter,
+        seller_details=seller_details,
+        buyer_details=buyer_details,
+        currency=inv.currency,
+        line_items=inv.line_items_snapshot_json,
+        subtotal_minor=inv.subtotal_minor,
+        discount_minor=inv.discount_minor,
+        tax_minor=inv.tax_minor,
+        tax_breakup=inv.tax_breakup_json,
+        total_minor=inv.total_minor,
+        paid_minor=inv.paid_minor,
+        balance_due_minor=inv.balance_due_minor,
+        status=inv.status,
+        issued_at=now,
+    )
+    inv.pdf_file_id = pdf_file.id
+
+    # Update GrowthCampaignLink conversion & revenue funnel attribution if lead came from a campaign
+    if lead is not None and isinstance(lead.metadata_json, dict) and lead.metadata_json.get("campaign_code"):
+        from app.database.models import GrowthCampaignLink
+
+        camp_code = str(lead.metadata_json["campaign_code"]).strip()
+        camp = (
+            await db.execute(
+                select(GrowthCampaignLink).where(
+                    GrowthCampaignLink.tenant_id == link.tenant_id,
+                    GrowthCampaignLink.short_code == camp_code,
+                )
+            )
+        ).scalar_one_or_none()
+        if camp is not None:
+            camp.conversions_count = int(camp.conversions_count or 0) + 1
+            camp.revenue_minor = int(camp.revenue_minor or 0) + int(amount_paid)
+
+    buyer_email = str(buyer_details.get("email") or "").strip()
+    if buyer_email:
+        await dispatch_tenant_email(
+            db,
+            tenant_id=link.tenant_id,
+            to_email=buyer_email,
+            subject=f"{'Tax Invoice' if inv_type == 'tax_invoice' else 'Payment Receipt'} {inv_number} — {tenant_name}",
+            text_body=(
+                f"Hi {buyer_details['name']},\n\n"
+                f"Payment received! Your {'Tax Invoice' if inv_type == 'tax_invoice' else 'Payment Receipt'} {inv_number} is ready.\n"
+                f"Amount Paid: {inv.currency} {inv.paid_minor / 100.0:,.2f}\n"
+                f"Balance Due: {inv.currency} {inv.balance_due_minor / 100.0:,.2f}\n"
+                f"Download PDF: {pdf_url}\n"
+            ),
+            event_type="invoice_issued",
+            recipient_role="customer",
+            idempotency_key=f"invoice_email:{inv.id}",
+        )
+
+    db.add(
+        AuditLog(
+            tenant_id=link.tenant_id,
+            actor_user_id=None,
+            action="invoice.issued",
+            target_type="business_invoice",
+            target_id=str(inv.id),
+            details_json={"invoice_number": inv_number, "lead_stage": lead.workflow_stage if lead else None, "paid_minor": inv.paid_minor},
+        )
+    )
+    await db.flush()
+    return {
+        "invoice_id": str(inv.id),
+        "invoice_number": inv.invoice_number,
+        "invoice_type": inv.invoice_type,
+        "status": inv.status,
+        "lead_stage": lead.workflow_stage if lead else None,
+        "pdf_url": pdf_url,
+    }

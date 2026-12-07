@@ -42,7 +42,7 @@ export default function RagPanel({
 }: {
   token: string;
   kbs: RagKBItem[];
-  rolesList: { id: string; role_key: string; display_name: string }[];
+  rolesList: { id: string; role_key: string; display_name: string; role_scope?: string }[];
   selectedAgentId: string;
   onRefresh: () => Promise<void>;
   onNotice: (msg: string) => void;
@@ -93,7 +93,9 @@ export default function RagPanel({
 
   const availableRoles = useMemo(() => {
     const set = new Set<string>(['all', 'customer', 'driver', 'vendor', 'corporate']);
-    rolesList.forEach((r) => set.add(r.role_key));
+    rolesList
+      .filter((r) => (r.role_scope || 'audience') !== 'staff')
+      .forEach((r) => set.add(r.role_key));
     kbs.forEach((k) => {
       if (k.audience_role) set.add(k.audience_role);
     });

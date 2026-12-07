@@ -53,11 +53,12 @@ export default function CustomersPanel({
   token: string;
   hasTenantContext: boolean;
   customers: CustomerProfileItem[];
-  rolesList?: { id: string; role_key: string; display_name: string; is_default?: boolean }[];
+  rolesList?: { id: string; role_key: string; display_name: string; role_scope?: string; is_default?: boolean }[];
   onRefresh: () => Promise<void>;
 }) {
+  const audienceRoles = (rolesList || []).filter((r) => (r.role_scope || 'audience') !== 'staff');
   const defaultRoleKey =
-    rolesList?.find((r) => r.is_default)?.role_key || rolesList?.[0]?.role_key || 'customer';
+    audienceRoles.find((r) => r.is_default)?.role_key || audienceRoles[0]?.role_key || 'customer';
   const [notice, setNotice] = useState('');
   const [viewMode, setViewMode] = useState<'customers' | 'leads'>(() => {
     const parts = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
@@ -370,8 +371,8 @@ export default function CustomersPanel({
           <input value={cName} onChange={(e) => setCName(e.target.value)} placeholder="Full Name" required />
           <label style={{ fontSize: 12, fontWeight: 600 }}>User Type / Role</label>
           <select value={cRole} onChange={(e) => setCRole(e.target.value)}>
-            {(rolesList && rolesList.length > 0
-              ? rolesList
+            {(audienceRoles.length > 0
+              ? audienceRoles
               : [{ id: 'def', role_key: 'customer', display_name: 'Customer (Default)', is_default: true }]
             ).map((r) => (
               <option key={r.id} value={r.role_key}>
@@ -393,8 +394,8 @@ export default function CustomersPanel({
           <input value={eName} onChange={(e) => setEName(e.target.value)} placeholder="Display Name" required />
           <label style={{ fontSize: 12, fontWeight: 600 }}>User Type / Role</label>
           <select value={eRole} onChange={(e) => setERole(e.target.value)}>
-            {(rolesList && rolesList.length > 0
-              ? rolesList
+            {(audienceRoles.length > 0
+              ? audienceRoles
               : [{ id: 'def', role_key: 'customer', display_name: 'Customer (Default)', is_default: true }]
             ).map((r) => (
               <option key={r.id} value={r.role_key}>

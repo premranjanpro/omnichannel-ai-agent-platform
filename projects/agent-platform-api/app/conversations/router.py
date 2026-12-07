@@ -715,3 +715,43 @@ async def operator_reply(
             )
 
     return {"conversation_id": str(conv.id), "message_id": str(msg.id), "status": conv.status}
+
+
+class ResolveHandoffRequest(BaseModel):
+    resolution_note: str = Field(min_length=2, max_length=2000)
+    resume_ai: bool = True
+    approved_overrides: dict = Field(default_factory=dict)
+
+
+@router.post("/conversations/{conversation_id}/resolve-handoff")
+async def resolve_conversation_handoff(
+    conversation_id: UUID,
+    body: ResolveHandoffRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Resolve a human handoff with a persisted checkpoint and safely resume AI autonomy."""
+    from app.orchestration.handoff import resolve_human_handoff
+
+    assert auth.tenant is not None
+    conv = (
+        await db.execute(
+            select(Conversation).where(
+                Conversation.id == conversation_id,
+                Conversation.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if conv is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation not found")
+    res = await resolve_human_handoff(
+        db,
+        tenant_id=auth.tenant.id,
+        conversation=conv,
+        actor_user_id=auth.user.id,
+        resolution_note=body.resolution_note,
+        resume_ai=body.resume_ai,
+        approved_overrides=body.approved_overrides,
+    )
+    await db.commit()
+    return res

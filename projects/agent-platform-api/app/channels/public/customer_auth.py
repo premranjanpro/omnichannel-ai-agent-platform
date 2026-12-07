@@ -82,7 +82,9 @@ class CustomerOtpStore:
 customer_otp_store = CustomerOtpStore()
 
 
-def create_customer_token(*, tenant_id: UUID, public_slug: str, customer_id: str) -> str:
+def create_customer_token(
+    *, tenant_id: UUID, public_slug: str, customer_id: str, role: str = "customer"
+) -> str:
     settings = get_settings()
     now = datetime.now(UTC)
     payload = {
@@ -90,6 +92,7 @@ def create_customer_token(*, tenant_id: UUID, public_slug: str, customer_id: str
         "tenant_id": str(tenant_id),
         "public_slug": public_slug,
         "sub": customer_id,
+        "role": role,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=4)).timestamp()),
     }

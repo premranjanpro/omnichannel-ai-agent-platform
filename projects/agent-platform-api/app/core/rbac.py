@@ -12,19 +12,20 @@ ROLE_ACTIONS: dict[str, set[str]] = {
     "owner": {"read", "create", "update", "delete", "execute", "approve", "export", "administer"},
     "admin": {"read", "create", "update", "delete", "execute", "approve", "export", "administer"},
     "manager": {"read", "create", "update", "execute", "approve", "export"},
+    "rag_editor": {"read", "create", "update", "execute"},
     "operator": {"read", "create", "update", "execute"},
     "auditor": {"read", "export"},
     "viewer": {"read"},
 }
 
-# Map canonical resource actions to legacy menu permission verbs for backwards compatibility
+# Map canonical resource actions to menu permission verbs (delete stays strictly separate from edit)
 _ACTION_TO_MENU_VERB = {
     "read": "read",
     "export": "read",
     "create": "add",
     "execute": "add",
     "update": "edit",
-    "delete": "edit",
+    "delete": "delete",
     "approve": "edit",
     "administer": "edit",
 }
@@ -37,19 +38,28 @@ def has_resource_action(
     action: str,
     is_superadmin: bool = False,
     menu_permissions: dict[str, list[str]] | None = None,
+    role_limits: dict[str, Any] | None = None,
 ) -> bool:
     """Evaluate resource/action RBAC policy independently of frontend menu state."""
     if is_superadmin or role == "owner":
         return True
-    allowed_by_role = ROLE_ACTIONS.get((role or "viewer").lower(), {"read"})
-    if action not in allowed_by_role:
+    limits = role_limits or {}
+    if action == "delete" and limits.get("can_delete_records") is False:
         return False
+    if resource == "rag" and action in {"create", "add", "update", "edit", "delete"} and limits.get("can_modify_rag") is False:
+        return False
+    if resource == "roles" and action != "read" and limits.get("can_manage_roles") is False:
+        return False
+
     if menu_permissions and "*" not in menu_permissions:
         verb = _ACTION_TO_MENU_VERB.get(action, action)
         res_perms = menu_permissions.get(resource)
         if res_perms is not None:
             return action in res_perms or verb in res_perms or "*" in res_perms
-    return True
+        return False
+
+    allowed_by_role = ROLE_ACTIONS.get((role or "viewer").lower(), {"read", "create", "update"})
+    return action in allowed_by_role
 
 
 def require_action(resource: str, action: str):
@@ -62,6 +72,7 @@ def require_action(resource: str, action: str):
             action=action,
             is_superadmin=bool(auth.user.is_superadmin),
             menu_permissions=auth.menu_permissions,
+            role_limits=auth.role_limits,
         ):
             return auth
         raise HTTPException(

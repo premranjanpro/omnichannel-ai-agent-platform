@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#4f46e5" />
-  <meta name="description" content="Enterprise AI Agent Execution Platform — Master Index, Architecture, Developer Guides & Future Roadmap." />
+  <meta name="description" content="Universal Multi-Tenant AI Agent, Commerce, Growth & MCP v2 Platform — Master Index, Architecture, Live Modules & Roadmap." />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <title>Universal AI Agent Platform — Master Index</title>
+  <title>Universal AI Agent, Commerce &amp; MCP v2 Platform — Master Index</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -20,7 +20,6 @@
       --accent-soft: rgba(99, 102, 241, 0.14);
       --green: #22c55e;
       --amber: #f59e0b;
-      --red: #ef4444;
       --code-bg: #090d16;
     }
     [data-theme="light"] {
@@ -45,10 +44,7 @@
     .search-wrap input:focus { border-color: var(--accent); }
     .btn { padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); cursor: pointer; font-size: 0.84rem; font-weight: 600; white-space: nowrap; text-decoration: none; }
     .btn:hover { border-color: var(--accent); }
-    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; display: none; }
-    .badge { padding: 3px 9px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; border: 1px solid var(--border); }
-    .badge.online { color: var(--green); border-color: rgba(34,197,94,0.4); }
-    .badge.offline { color: var(--amber); border-color: rgba(245,158,11,0.4); }
+    .badge { padding: 3px 9px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; border: 1px solid var(--border); color: var(--green); border-color: rgba(34,197,94,0.4); }
     .menu-btn { display: none; }
     .layout { display: grid; grid-template-columns: 270px 1fr; min-height: calc(100vh - 53px); }
     .sidebar { border-right: 1px solid var(--border); padding: 16px 12px; position: sticky; top: 53px; height: calc(100vh - 53px); overflow-y: auto; background: var(--bg-elev); }
@@ -60,7 +56,7 @@
     .card.hidden { display: none; }
     h1, h2, h3 { margin-top: 0; line-height: 1.3; }
     h1 { font-size: 1.75rem; margin-bottom: 8px; }
-    h2 { font-size: 1.25rem; margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+    h2 { font-size: 1.22rem; margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
     code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85em; background: var(--code-bg); padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border); }
     pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px; overflow-x: auto; font-size: 0.83rem; line-height: 1.5; }
     .table-wrap { overflow-x: auto; margin: 12px 0; }
@@ -69,11 +65,6 @@
     th { background: var(--bg-elev); font-weight: 700; }
     .callout { padding: 12px 15px; border-left: 4px solid var(--accent); background: var(--accent-soft); border-radius: 0 8px 8px 0; margin: 12px 0; font-size: 0.92rem; }
     .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 600; background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(99,102,241,0.3); margin: 2px 4px 2px 0; }
-    .shot-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 12px; }
-    .shot { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--bg-elev); }
-    .shot img { width: 100%; display: block; border-bottom: 1px solid var(--border); }
-    .shot div { padding: 8px 10px; font-size: 0.82rem; font-weight: 600; }
-    .empty-search { display: none; text-align: center; padding: 40px 20px; color: var(--text-muted); }
     @media (max-width: 900px) {
       .menu-btn { display: inline-block; }
       .layout { grid-template-columns: 1fr; }
@@ -85,300 +76,143 @@
 </head>
 <body>
   <header class="topbar">
-    <button class="btn menu-btn" id="menuBtn" aria-label="Toggle Menu">☰</button>
+    <button class="btn menu-btn" id="menuBtn" aria-label="Toggle Menu">&#9776;</button>
     <div class="brand">
       <img src="./icon.svg" alt="AgentOS" />
-      <span>Enterprise AI Agent Platform</span>
+      <span>Universal AI Agent &amp; Commerce Platform</span>
     </div>
     <div class="search-wrap">
-      <input type="search" id="searchInput" placeholder="Search features, MCP, Swagger, Orchestration, WhatsApp, docs..." />
+      <input type="search" id="searchInput" placeholder="Search commerce, quotations, MCP v2, growth, readiness, schema..." />
     </div>
-    <span class="badge online" id="netBadge">Online</span>
-    <button class="btn btn-primary" id="installBtn">Install App</button>
+    <span class="badge">v1.0 Live (Phases 0–6)</span>
     <button class="btn" id="themeBtn" title="Toggle Theme">Theme</button>
   </header>
 
   <div class="layout">
     <aside class="sidebar" id="sidebar">
       <h4>Platform Overview</h4>
-      <a class="nav-link" href="#sec-overview">1. Implemented Features</a>
-      <a class="nav-link" href="#sec-journey">2. End-to-End Tenant-to-Payment Flow</a>
-      <a class="nav-link" href="#sec-swagger-mcp">3. Swagger Engine &amp; MCP Hub</a>
-      <a class="nav-link" href="#sec-orchestration">4. Option C Orchestration &amp; Replay</a>
-      <a class="nav-link" href="#sec-channels">5. Omnichannel &amp; RAG</a>
-      <a class="nav-link" href="#sec-screenshots">6. UI Screenshots</a>
-      <h4>Engineering &amp; Design</h4>
-      <a class="nav-link" href="#sec-devdocs">6. 10 Developer &amp; Design Docs</a>
-      <a class="nav-link" href="#sec-issues">7. Production Audit &amp; Known Issues</a>
-      <a class="nav-link" href="#sec-future">8. Future Features Roadmap</a>
+      <a class="nav-link" href="#sec-overview">1. Platform Summary</a>
+      <a class="nav-link" href="#sec-commerce">2. Commerce, Quotes &amp; GST Invoices</a>
+      <a class="nav-link" href="#sec-brain">3. Bounded AI Brain &amp; RBAC</a>
+      <a class="nav-link" href="#sec-growth">4. Growth, App Sell &amp; Claim-Lock</a>
+      <a class="nav-link" href="#sec-mcp">5. Universal MCP Server v2</a>
+      <a class="nav-link" href="#sec-readiness">6. Readiness Gate &amp; Test Lab</a>
+      <h4>Schema &amp; Roadmap</h4>
+      <a class="nav-link" href="#sec-schema">7. PostgreSQL Schema (80 Tables)</a>
+      <a class="nav-link" href="#sec-future">8. Future Roadmap (v2.0+)</a>
       <a class="nav-link" href="#sec-quickstart">9. Docker &amp; Testing</a>
     </aside>
 
     <main class="content">
       <section class="card" id="sec-overview">
-        <h1>Omnichannel Enterprise AI Agent Platform</h1>
-        <p>Multi-tenant AI Agent Execution Platform combining a <strong>Dynamic Swagger-to-Tool Engine</strong>, an <strong>Enterprise MCP Hub</strong>, and an <strong>Option C Orchestration Engine</strong> (Dynamic Planning + Specialist Delegation + Durable PostgreSQL Checkpoints + Run Replay).</p>
+        <h1>Universal Multi-Tenant AI Agent, Commerce, Growth &amp; MCP Platform</h1>
+        <p>A single-codebase, multi-tenant platform enabling any industry to sell products, promote &amp; install mobile apps, generate official GST quotations &amp; tax invoices, collect live Razorpay/Stripe payments, run two-sided broadcast dispatches, and connect external AI clients (**Claude, Codex, Cursor, Antigravity**) via **MCP v2**.</p>
         <div>
-          <span class="pill">OpenAPI 2.0 / 3.0 / 3.1</span>
-          <span class="pill">MCP Tools / Resources / Prompts</span>
-          <span class="pill">Durable Checkpoints &amp; Run Replay</span>
-          <span class="pill">WhatsApp · Voice · Web Chat</span>
-          <span class="pill">Strict PostgreSQL RLS</span>
-          <span class="pill">130 Passed + Live Docker Stack Verified</span>
+          <span class="pill">PostgreSQL 16 + pgvector + RLS</span>
+          <span class="pill">8 Pluggable Domain Adapters</span>
+          <span class="pill">Quotation PDF &rarr; Payment &rarr; GST Invoice</span>
+          <span class="pill">/go/{code} Smart OS Router</span>
+          <span class="pill">Redis Atomic Claim-Lock</span>
+          <span class="pill">Universal MCP v2 (/mcp/v2)</span>
+          <span class="pill">15-Scenario Test Lab</span>
         </div>
-      </section>
-
-      <section class="card" id="sec-journey">
-        <h2>2. End-to-End Business &amp; Customer Conversion Flow (Setup → Lead → Payment)</h2>
         <div class="callout">
-          From a brand-new tenant signing up to qualifying leads, engaging customers in natural language, calling live Business APIs, and collecting payments via <code>/pay/{short_code}</code>.
-        </div>
-        <ol>
-          <li><strong>New Tenant Signup &amp; 1-Click Onboarding</strong>: Register workspace → open <strong>Setup Business Wizard</strong> (<code>BusinessOnboardingBanner.tsx</code>) → set industry, timezone, language, or click a <strong>1-Click Industry Template</strong> (<strong>Cab</strong>, <strong>Hospital</strong>, <strong>E-commerce</strong>) to auto-create a Public Agent, Knowledge Base, and Customer Roles.</li>
-          <li><strong>Connect APIs &amp; Knowledge Base</strong>: Import Swagger/OpenAPI specs in <strong>Business APIs</strong> (auto-classified into <code>search</code>, <code>booking</code>, <code>lookup</code>, <code>cancellation</code>, <code>payment</code> groups with <strong>Integration Health</strong> tracking) and upload PDF/DOCX/Website docs in <strong>RAG Knowledge</strong>.</li>
-          <li><strong>Create Multiple Agents &amp; Assign Tasks</strong>: Create a Public Customer Agent plus Specialist Agents (<em>Sales Qualifier</em>, <em>Follow-Up</em>, <em>Support &amp; Booking</em>). Assign specific tools (<code>allowed_tool_names</code>), Knowledge Bases (<code>AgentKnowledgeBase</code>), and Groq/OpenRouter/OpenAI models; verify in <strong>Test Chat Playground</strong> before clicking <strong>Publish</strong>.</li>
-          <li><strong>Lead Discovery, Attraction &amp; Qualification</strong>: On Web Chat (<code>:5174</code>), WhatsApp, or Voice, the agent answers policy questions with RAG citations, engages visitors with <strong>Rich UI Cards</strong> &amp; quick replies, and calls <code>capture_and_analyze_lead</code> to score leads (<code>hot</code> / <code>warm</code> / <code>cold</code>).</li>
-          <li><strong>Clarification, Booking &amp; Payment Collection</strong>: If required inputs are missing, the runtime asks clarifying questions first; once confirmed, it executes the Business API, verifies state, and calls <code>create_dynamic_payment_link</code> to send a live checkout card directly in chat. Operators monitor everything in <strong>Live Inbox</strong> with the <em>Why This Reply?</em> execution timeline.</li>
-        </ol>
-        <h3>What Your Agents Can Do &amp; How to Set Up Each Task</h3>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Capability</th><th>What the Agent Does</th><th>How to Configure</th></tr></thead>
-            <tbody>
-              <tr><td><strong>RAG-Only Q&amp;A (No API Needed)</strong></td><td>Answers FAQs, pricing &amp; policies with citations</td><td><strong>RAG Knowledge</strong> → Upload PDF/DOCX/URL or clone Global KB → attach in <strong>Agents → 3. Knowledge</strong></td></tr>
-              <tr><td><strong>Live API Booking &amp; Lookup</strong></td><td>Searches slots, books rides/appointments, verifies &amp; cancels</td><td><strong>Business APIs</strong> → Import Swagger/OpenAPI + Auth → assign in <strong>Agents → 2. Capabilities</strong></td></tr>
-              <tr><td><strong>Lead Scoring &amp; Follow-Up</strong></td><td>Qualifies <code>hot/warm/cold</code> leads &amp; schedules outreach</td><td>Built-in <code>capture_and_analyze_lead</code> + <code>schedule_followup</code> + <strong>Agents → 5. Schedule</strong></td></tr>
-              <tr><td><strong>Payment Collection</strong></td><td>Sends live <code>/pay/{short_code}</code> checkout cards in chat</td><td>Enable gateway in <strong>Payments &amp; Gateways</strong> → agent calls <code>create_dynamic_payment_link</code></td></tr>
-              <tr><td><strong>Guided Flows &amp; Templates</strong></td><td>Deterministic multi-step workflows</td><td><strong>Flow Builder</strong> → Clone Ready-Made Flow Template or build visually</td></tr>
-              <tr><td><strong>Omnichannel &amp; Handoff</strong></td><td>Web Chat, WhatsApp, Voice + Human Takeover</td><td>Enable Public Agent or connect <strong>WhatsApp / Voice</strong>; monitor in <strong>Live Inbox</strong></td></tr>
-            </tbody>
-          </table>
-        </div>
-        <h3>How the Agent Works Internally (Runtime Execution Flow)</h3>
-        <ol>
-          <li><strong>Channel Ingress &amp; Guards</strong>: Every Web Chat, WhatsApp, Voice, or Playground message enters <code>run_agent_turn</code> (<code>app/orchestration/runtime.py</code>), which checks tenant token quotas, pauses if <code>status == "human_assigned"</code>, and runs prompt-injection guardrails.</li>
-          <li><strong>Customer Memory &amp; Visual Flow</strong>: Loads <code>CustomerProfile</code> + <code>audience_role</code> and advances any active Visual Flow (<code>advance_conversation_flow</code>).</li>
-          <li><strong>Role-Scoped RAG Search</strong>: Queries only the agent's attached <code>AgentKnowledgeBase</code>s matching <code>audience_role</code> (<code>run_rag_pipeline</code>) and attaches inline citations. Works 100% even with zero external APIs.</li>
-          <li><strong>Capability Isolation &amp; Smart Tool Selection</strong>: <code>collect_agent_tools</code> filters tools by <code>allowed_tool_names</code>, and <code>discover_relevant_tools</code> ranks tools using <code>capability_group</code> + English/Hinglish intent keywords (<code>search</code>, <code>booking</code>, <code>lookup</code>, <code>cancellation</code>, <code>payment</code>).</li>
-          <li><strong>Dual-Model Routing &amp; Multi-Step Tool Loop</strong>: Routes short queries to <code>fast_model_id</code> and complex/tool queries to <code>deep_model_id</code>. Checks missing required fields first (<code>clarification_needed</code>), enforces confirmation gates, executes API/MCP/Lead/Payment tools with SSRF &amp; Idempotency protection, and prompts post-action lookup verification.</li>
-          <li><strong>Error Handling, Cost Ledger &amp; Live Inbox</strong>: Global LLM failures return <code>GLOBAL_LLM_FALLBACK_ERROR_MESSAGE</code>; Tenant BYOK failures surface the actual provider error. Tokens/costs are logged and broadcast via WebSocket to <strong>Live Inbox</strong>.</li>
-        </ol>
-      </section>
-
-      <section class="card" id="sec-swagger-mcp">
-        <h2>2. Dynamic Swagger Engine &amp; Enterprise MCP Hub</h2>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Engine</th><th>Implemented Capabilities</th></tr></thead>
-            <tbody>
-              <tr>
-                <td><strong>Dynamic Swagger-to-Tool</strong><br/><code>app/tools/</code></td>
-                <td>OpenAPI 3.0/3.1 &amp; Swagger 2.0 (JSON/YAML URL &amp; file upload), <code>$ref</code>/<code>allOf</code> resolution, encrypted vault credentials (<code>Bearer</code>, <code>API Key</code>, <code>Basic</code>, <code>OAuth2</code>), JSON Schema pre-validation, <code>Idempotency-Key</code> + retries, response field filtering, SSRF protection, version diffing, and Top-K tool discovery for 100+ tools.</td>
-              </tr>
-              <tr>
-                <td><strong>Enterprise MCP Hub</strong><br/><code>app/mcp/</code></td>
-                <td><code>streamable_http</code>, <code>sse</code>, and <code>stdio</code> transports; separate <strong>Tools</strong>, <strong>Resources</strong>, and <strong>Prompts</strong> primitives; multi-server tool federation; 3-failure circuit breaker + incident reporting; per-tool policies &amp; confirmation gates; schema diffing; redacted <code>McpExecutionLog</code>.</td>
-              </tr>
-            </tbody>
-          </table>
+          <strong>Key Docs:</strong>
+          <a href="./PRODUCT_BLUEPRINT_AND_ROADMAP.md">PRODUCT_BLUEPRINT_AND_ROADMAP.md</a> &middot;
+          <a href="./README.md">README.md</a> &middot;
+          <a href="./database-schema/SCHEMA_OVERVIEW.md">database-schema/SCHEMA_OVERVIEW.md</a> &middot;
+          <a href="./database-schema/schema.sql">database-schema/schema.sql</a>
         </div>
       </section>
 
-      <section class="card" id="sec-orchestration">
-        <h2>3. Option C Orchestration, Workflows &amp; Run Replay</h2>
+      <section class="card" id="sec-commerce">
+        <h2>2. Universal Commerce, Quotations &amp; Immutable GST Tax Invoices (Phases 1 &amp; 2)</h2>
         <ul>
-          <li><strong>Dynamic Planner (<code>app/orchestration/planner.py</code>)</strong>: Generates dependency DAGs with <code>parallel_group</code>s, confirmation gates, post-mutation verification tools, and compensation policies.</li>
-          <li><strong>Tool-Enabled Specialists (<code>app/delegation/broker.py</code>)</strong>: Specialist agents execute with their own role-scoped tools, <code>allowed_tool_names_json</code>, and depth guards.</li>
-          <li><strong>Durable Checkpoints &amp; Run Replay</strong>: <code>PENDING → RUNNING → WAITING_APPROVAL → COMPLETED / FAILED / COMPENSATED</code> stored in PostgreSQL with chronological replay (sensitive fields redacted) and <strong>Approve &amp; Resume</strong> UI.</li>
-          <li><strong>Resumable Visual Flows &amp; Heartbeats</strong>: <code>@xyflow/react</code> workflows with <code>{{variable}}</code> interpolation + Paperclip-style heartbeat timers, recurring <code>AgentRoutine</code>s, and OpenClaw external webhook runners.</li>
+          <li><strong>Industry-Agnostic Core Tables:</strong> <code>catalog_items</code>, <code>business_rules</code>, <code>lead_records</code>, <code>quotations</code>, <code>quotation_line_items</code>, and <code>business_invoices</code> — zero per-industry SQL tables.</li>
+          <li><strong>Deterministic Math Engine:</strong> Exact Python calculations for CGST/SGST vs IGST, reducing-balance EMI, bulk discounts, advance rules, and partner commission splits.</li>
+          <li><strong>Quotation-to-Cash Flow:</strong> Numbered <code>QT-YYYYMM-SEQ</code> PDFs with version revisions &amp; discount approval gates &rarr; Live Razorpay/Stripe Payment Links &rarr; idempotent webhook closes lead (<code>closed_won</code>), deducts stock, issues immutable <code>INV-YYYYMM-SEQ</code> GST Tax Invoice PDF + email, and exports GST CSV.</li>
         </ul>
       </section>
 
-      <section class="card" id="sec-channels">
-        <h2>4. Omnichannel, RAG &amp; Operations</h2>
+      <section class="card" id="sec-brain">
+        <h2>3. Bounded AI Brain, 6-Level Truth Precedence &amp; Dynamic RBAC (Phase 0 &amp; Phase 3)</h2>
         <ul>
-          <li><strong>WhatsApp Cloud API</strong>: <code>X-Hub-Signature-256</code> verification, Redis-backed <code>wamid</code> deduplication, audio voice-note STT, and Meta templates.</li>
-          <li><strong>Voice / LiveKit</strong>: Fail-closed <code>X-Voice-Secret</code> auth, <code>X-Voice-Timestamp</code> (±300s) freshness, <code>X-Voice-Event-Id</code> replay deduplication, and dynamic per-tenant <code>stt_provider</code>, <code>tts_provider</code>, and <code>voice_id</code>.</li>
-          <li><strong>Realtime Inbox &amp; Health Probes</strong>: Monotonic <code>seq</code> ordering, Redis-backed tenant event history (<code>agentos:rt:hist:{tenant_id}</code>), <code>after_seq</code> missed-event reconnect in <code>LiveInbox.tsx</code>, Redis scheduler leader lock (<code>agentos:scheduler:leader</code>), and <code>/health/ready</code> DB + Redis readiness probe.</li>
-          <li><strong>RAG &amp; Operations</strong>: PDF/DOCX/TXT/MD/CSV/JSON + SSRF-safe website URL ingestion, Incident Center deduplication, Cost Ledger, and GDPR tenant export/deletion.</li>
+          <li><strong>Dynamic Role Governance:</strong> Superadmin public/private role templates, industry-tailored default public roles (Passenger, Patient, Shopper, etc.), and strict <code>read</code>/<code>add</code>/<code>edit</code>/<code>delete</code> separation.</li>
+          <li><strong>5 Native Brain Tools:</strong> <code>search_catalog_and_compare</code>, <code>check_business_rule</code>, <code>calculate_math</code>, <code>create_and_send_quotation</code>, and <code>query_business_records</code> wired into central <code>unified_registry.py</code>.</li>
+          <li><strong>Safety &amp; Recovery:</strong> 6-level Truth Precedence, <code>&lt;retrieved_data&gt;</code> RAG prompt-injection fencing, tool-call loop detection, pinned immutable <code>AgentVersion</code>, and Human Handoff Resolve-and-Resume (<code>POST /api/v1/conversations/{id}/resolve-handoff</code>).</li>
         </ul>
       </section>
 
-      <section class="card" id="sec-feedback-sales">
-        <h2>4b. Smart Post-Chat Ratings, Returning Customer Sessions &amp; AI Sales Agents</h2>
-        <div class="callout">
-          <strong>Zero-Irritation Feedback:</strong> Post-chat ratings only appear when a conversation genuinely resolves (closing gratitude, completed booking/quote, or 75s idle post-resolution), enforce a <strong>1-per-session + 24h customer cooldown</strong>, and adapt dynamically to the business, customer, question, and language (EN / Hinglish).
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Scenario</th><th>Dynamic Feedback Question</th><th>Contextual Quick-Chips</th></tr></thead>
-            <tbody>
-              <tr>
-                <td><strong>AI Sales Executive</strong><br /><code>?agent=sales-executive</code></td>
-                <td><em>"Was the pricing &amp; options info from AgentOS Live Studio clear for your needs?"</em></td>
-                <td><span class="pill">Clear pricing</span><span class="pill">Helpful advisor</span><span class="pill">Need custom quote</span><span class="pill">Want a callback</span></td>
-              </tr>
-              <tr>
-                <td><strong>Support &amp; Problem Resolver (Hinglish)</strong><br /><code>?agent=support-resolver</code></td>
-                <td><em>"Kya Meera — Support &amp; Problem Resolver ne aapki problem solve kar di?"</em></td>
-                <td><span class="pill">Problem solve ho gayi</span><span class="pill">Fast response</span><span class="pill">Abhi bhi issue hai</span><span class="pill">Human agent chahiye</span></td>
-              </tr>
-              <tr>
-                <td><strong>Booking / Service Request</strong></td>
-                <td><em>"How smooth was your booking/request experience with {Business Name}?"</em></td>
-                <td><span class="pill">Quick &amp; easy</span><span class="pill">Clear details</span><span class="pill">Confusing steps</span><span class="pill">Missing info</span></td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+      <section class="card" id="sec-growth">
+        <h2>4. Product &amp; App Selling Growth Engine + Broadcast Claim-Lock (Phase 4)</h2>
         <ul>
-          <li><strong>Returning Customer Continuity</strong>: Public Chat (<code>:5174</code>) provides <strong>+ New Chat</strong> and <strong>History (N)</strong>; Admin UI Live Inbox (<code>:5173</code>) shows a 3-pane view with <strong>★ Rated / ⚠ Low 1–2★ / 🔁 Returning</strong> filters, the session's <strong>Customer Feedback Card</strong>, and a chronological <strong>Customer History</strong> sidebar linking every repeat visit.</li>
-          <li><strong>Unified Sales, Support &amp; Problem Management</strong>: 5-stage consultative <strong>AI Sales Executive</strong> (Qualify → RAG Value Pitch → Objection Handling → Lead Score &amp; Demo/Payment → Human Closer Handoff) + <strong>Support &amp; Problem Resolver</strong> connected to Live Inbox, CSAT Analytics, and Self-Healing Incidents.</li>
+          <li><strong>Smart OS Router (<code>GET /go/{short_code}</code>):</strong> Routes Android to Play Store, iOS to App Store, and Web/Desktop to <code>/chat/{slug}?campaign={code}</code> with a promoted product/app checkout banner and full funnel analytics.</li>
+          <li><strong>1-Click Social Auto-Poster &amp; Meta Lead Ads:</strong> Encrypted social OAuth tokens (Facebook, Instagram, LinkedIn, X) + <code>POST /api/v1/growth/webhooks/meta-leads/{tenant_slug}</code> with instant outbox follow-up &amp; 3-day feedback scheduling.</li>
+          <li><strong>Atomic BroadcastOffer Claim-Lock:</strong> Redis <code>SET NX EX 120</code> lock ensures only 1 partner/driver wins a job (<code>409 Conflict</code> for others); customer details stay strictly masked until claim-fee webhook settles (<code>fee_paid</code>).</li>
         </ul>
       </section>
 
-      <section class="card" id="sec-screenshots">
-        <h2>5. Live Platform Screenshots</h2>
-        <div class="shot-grid">
-          <div class="shot"><img src="./docs/screenshots/01-auth-workspace.jpg" alt="Auth Workspace" /><div>1. Sign In &amp; Create Workspace</div></div>
-          <div class="shot"><img src="./docs/screenshots/07-business-onboarding.png" alt="Business Onboarding Wizard" /><div>2. 1-Click Business Onboarding Wizard</div></div>
-          <div class="shot"><img src="./docs/screenshots/02-superadmin-console.jpg" alt="Superadmin" /><div>3. Superadmin Health, Models &amp; Quotas</div></div>
-          <div class="shot"><img src="./docs/screenshots/admin-dashboard.png" alt="Dashboard" /><div>4. Dashboard &amp; Incident Center</div></div>
-          <div class="shot"><img src="./docs/screenshots/05-plugins-business-apis.jpg" alt="Business APIs" /><div>5. Business APIs, Grouping &amp; Plugins</div></div>
-          <div class="shot"><img src="./docs/screenshots/03-rag-knowledge.jpg" alt="RAG Knowledge" /><div>6. Role-Scoped RAG Knowledge</div></div>
-          <div class="shot"><img src="./docs/screenshots/04-flow-builder.jpg" alt="Flow Builder" /><div>7. Visual Flow Builder</div></div>
-          <div class="shot"><img src="./docs/screenshots/06-reports-traffic.jpg" alt="Reports" /><div>8. API Traffic &amp; Run Replay</div></div>
-          <div class="shot"><img src="./docs/screenshots/public-chat-puruva.png" alt="Public Chat Lead Capture" /><div>9. Public Web Chat &amp; Lead Capture</div></div>
-          <div class="shot"><img src="./docs/screenshots/public-chat-rich-ui.png" alt="Public Chat Rich UI Payment" /><div>10. Rich UI Cards &amp; Payment Checkout</div></div>
-          <div class="shot"><img src="./docs/screenshots/admin-copilot.png" alt="Admin Copilot" /><div>11. Admin AI Copilot</div></div>
-          <div class="shot"><img src="./docs/screenshots/team-rbac.png" alt="Team RBAC" /><div>12. Team &amp; RBAC Permissions</div></div>
-        </div>
-      </section>
-
-      <section class="card" id="sec-devdocs">
-        <h2>6. 10 Developer &amp; Design Guide Files</h2>
+      <section class="card" id="sec-mcp">
+        <h2>5. Universal Self-Describing MCP Server v2 &amp; A2A (Phase 5)</h2>
+        <p>External AI clients connect to <code>POST /mcp/v2</code> using only a scoped per-tenant <code>Authorization: Bearer ag_mcp_live_...</code> key.</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>#</th><th>File</th><th>What It Covers</th></tr></thead>
+            <thead><tr><th>Primitive</th><th>Exposed Endpoints / Capabilities</th></tr></thead>
             <tbody>
-              <tr><td>01</td><td><a href="./docs/dev/01_ARCHITECTURE_AND_SYSTEM_DESIGN.md">01_ARCHITECTURE_AND_SYSTEM_DESIGN.md</a></td><td>System topology, 3 core engines, Postgres/Redis/ARQ worker flow</td></tr>
-              <tr><td>02</td><td><a href="./docs/dev/02_DATABASE_SCHEMA_AND_MODELS.md">02_DATABASE_SCHEMA_AND_MODELS.md</a></td><td>All SQLAlchemy models, checkpoints, MCP, RAG, and incident tables</td></tr>
-              <tr><td>03</td><td><a href="./docs/dev/03_API_REFERENCE_AND_ENDPOINTS.md">03_API_REFERENCE_AND_ENDPOINTS.md</a></td><td>REST &amp; WebSocket endpoint map across all domains</td></tr>
-              <tr><td>04</td><td><a href="./docs/dev/04_SECURITY_AND_TENANT_ISOLATION.md">04_SECURITY_AND_TENANT_ISOLATION.md</a></td><td>Tenant isolation, Fernet vault, SSRF guard, HMAC signatures, redaction</td></tr>
-              <tr><td>05</td><td><a href="./docs/dev/05_MCP_AND_SWAGGER_INTEGRATION_GUIDE.md">05_MCP_AND_SWAGGER_INTEGRATION_GUIDE.md</a></td><td>OpenAPI 2.0/3.x parser, tool discovery, MCP Hub &amp; circuit breakers</td></tr>
-              <tr><td>06</td><td><a href="./docs/dev/06_ORCHESTRATION_AND_WORKFLOW_GUIDE.md">06_ORCHESTRATION_AND_WORKFLOW_GUIDE.md</a></td><td>Option C Planner, specialist delegation, durable runs, Run Replay</td></tr>
-              <tr><td>07</td><td><a href="./docs/dev/07_FRONTEND_DESIGN_SYSTEM_AND_UI_GUIDE.md">07_FRONTEND_DESIGN_SYSTEM_AND_UI_GUIDE.md</a></td><td>React/Vite pages, modals, CSS design tokens, build checks</td></tr>
-              <tr><td>08</td><td><a href="./docs/dev/08_OMNICHANNEL_WEBHOOKS_AND_REALTIME.md">08_OMNICHANNEL_WEBHOOKS_AND_REALTIME.md</a></td><td>WhatsApp dedup, Voice/LiveKit auth + STT/TTS, WebSocket seq replay</td></tr>
-              <tr><td>09</td><td><a href="./docs/dev/09_LOCAL_DEV_DOCKER_AND_TESTING.md">09_LOCAL_DEV_DOCKER_AND_TESTING.md</a></td><td>Docker Compose services, ports, pytest, Mailpit, sample data</td></tr>
-              <tr><td>10</td><td><a href="./docs/dev/10_CONTRIBUTING_AND_CODE_STANDARDS.md">10_CONTRIBUTING_AND_CODE_STANDARDS.md</a></td><td>Module boundaries, coding standards, adding new endpoints/UI panels</td></tr>
+              <tr><td><strong>Self-Describing Resources</strong></td><td><code>business://brain</code>, <code>business://records/schema</code>, <code>business://analytics/today</code></td></tr>
+              <tr><td><strong>12 Universal Central Tools</strong></td><td><code>search_knowledge</code>, <code>get_catalog_and_rules</code>, <code>calculate_math</code>, <code>query_records</code>, <code>upsert_record</code>, <code>create_and_send_quotation</code>, <code>create_payment_link</code>, <code>check_payment</code>, <code>get_invoice</code>, <code>execute_business_api</code>, <code>send_business_email</code>, <code>publish_social_campaign</code></td></tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <section class="card" id="sec-issues">
-        <h2>7. Production Audit &amp; Known Issues (Honest Status)</h2>
-        <div class="callout">
-          <strong>Verified Locally (2026-12-07):</strong> Backend <code>pytest -q</code> (<strong>206 passed, 3 skipped</strong>), PostgreSQL <code>pgvector/pgvector:pg16</code> <code>alembic upgrade head</code> (<code>0001 → 0038_metered_invoices</code>) + <code>alembic check</code> (<strong>0 diffs</strong>, blocking CI gate), <code>ruff check</code> (<strong>0 errors</strong>, blocking CI gate), <code>admin-ui</code> modular tests (<strong>3/3</strong>) + build, <code>public-chat-web</code> build, and Chromium <strong>Playwright E2E</strong> (<strong>1/1</strong>) green. Live external provider calls (Meta WABA, LiveKit SIP, Razorpay live, paid LLM APIs) require external credentials.
-        </div>
-        <ol>
-          <li><strong>MCP STDIO Isolation</strong>: STDIO transport is disabled by default; per-request containerized STDIO sandboxing requires Docker socket/runtime configuration (use Streamable HTTP for production).</li>
-          <li><strong>Planner &amp; Live Chat</strong>: Compound multi-step requests in <code>run_agent_turn()</code> now auto-route to <code>create_and_run_orchestration()</code> with entity extraction, missing-argument clarification, and confirmation resume across turns.</li>
-          <li><strong>App DB Role &amp; Deployment Gates</strong>: Local Docker uses default <code>postgres</code> role; production deployment uses <code>agentos_app</code> non-superuser role, Caddy TLS, and CI/CD release gates.</li>
-          <li><strong>LiveKit Media Daemon</strong>: Always-on LiveKit audio streaming worker container is optional in <code>docker-compose.yml</code>.</li>
-        </ol>
+      <section class="card" id="sec-readiness">
+        <h2>6. Readiness Gate, 15-Scenario Test Lab &amp; Operations Timeline (Phase 6)</h2>
+        <ul>
+          <li><strong>Strict Readiness Gate:</strong> Classifies <code>Ready &amp; Tested</code> vs <code>Missing Catalog/Rules</code> / <code>Missing Payment/Email</code> / <code>Needs Testing</code> and blocks unsafe activation with <code>409 Conflict</code>.</li>
+          <li><strong>15-Scenario Regression Suite:</strong> Repeatable automated test lab persisted on each <code>AgentVersion</code> snapshot.</li>
+          <li><strong>Unified Operations Timeline &amp; 1-Click Rollback:</strong> Chronological trace across Conversations, Agent Runs, Tool Executions, Quotations, Payments, Invoices, and Emails with instant version rollback.</li>
+        </ul>
+      </section>
+
+      <section class="card" id="sec-schema">
+        <h2>7. PostgreSQL 16 Schema (80 Live Tables + RLS)</h2>
+        <p>Alembic Head: <code>0043_growth_broadcast_offers</code>. Full DDL dump available in <a href="./database-schema/schema.sql">database-schema/schema.sql</a> and documented in <a href="./database-schema/SCHEMA_OVERVIEW.md">database-schema/SCHEMA_OVERVIEW.md</a>.</p>
       </section>
 
       <section class="card" id="sec-future">
-        <h2>8. Roadmap &amp; Newly Shipped Capabilities</h2>
-        <div class="callout">See <a href="./features/FULL_CODE_ANALYSIS_AND_MASTER_PLAN.md">FULL_CODE_ANALYSIS_AND_MASTER_PLAN.md</a>, <a href="./features/STABILIZATION_AND_ROADMAP_PLAN.md">STABILIZATION_AND_ROADMAP_PLAN.md</a> &amp; <a href="./docs/FUTURE_FEATURES.md">docs/FUTURE_FEATURES.md</a>:</div>
+        <h2>8. Future Roadmap (v2.0+)</h2>
         <ul>
-          <li><strong>Newly Shipped (Phases A–F + P0/P1)</strong>: Real <code>FlowRun</code> workflow tools, MCP HTTP Bearer Auth &amp; agent/role governance, complete OpenAPI 3.0/3.1/2.0 constraints, explicit payment validation/dedup, Universal Capability Graph &amp; Safe Sync UI, Pre-Publish Verify (<code>dry_run</code>) + <code>EvalSuite</code> Publish Gate, Onboarding Pipeline + Status Tracking, and Orchestration Metrics.</li>
-          <li><strong>1. Intelligent Workflow Generator (High Priority)</strong>: Connect Swagger API and let AI auto-generate executable workflows (e.g. <code>Search Cab → Calculate Fare → Create Booking → Payment Link → Verify Booking</code>).</li>
-          <li><strong>2. Intelligent Capability Registry</strong>: Select only relevant tools from 500+ tools with a live dependency, I/O schema, and permission graph.</li>
-          <li><strong>3. Advanced Agent Orchestrator</strong>: <code>Supervisor → Specialist → Tool Execution → Verifier → Final Response</code> with retry, recovery, and compensation.</li>
-          <li><strong>4. Business Memory &amp; Knowledge Graph</strong>: Structured memory for customers, bookings, products, policies, and relationships across conversations.</li>
-          <li><strong>5. Agent Execution Intelligence</strong>: Full decision trace showing tool selection reasoning, generated arguments, outputs, and failure root causes.</li>
-          <li><strong>6. Agent Simulation &amp; Regression Lab</strong>: Simulate 100–500 sample conversations before publishing to catch wrong API calls, missing params, bad answers, and failed workflows.</li>
-          <li><strong>7. Industry Capability Marketplace</strong>: Ready-made agent templates, MCP servers, workflows, and API mappings across Cab, Hospital, Travel, School, and E-commerce.</li>
+          <li><strong>P1:</strong> Interactive OAuth2 popup connect &amp; scheduled post calendar for Meta, LinkedIn, X, and YouTube Shorts.</li>
+          <li><strong>P1:</strong> Multi-currency FX, international VAT/Sales Tax, and Stripe Connect / Razorpay Route automated split payouts.</li>
+          <li><strong>P2:</strong> Live Voice Commerce (simultaneous quote readback + WhatsApp/SMS payment link during LiveKit/SIP call).</li>
+          <li><strong>P2:</strong> Visual Flow-to-Commerce triggers, cohort ROI analytics, and Enterprise SOC2/SSO compliance pack.</li>
         </ul>
       </section>
 
       <section class="card" id="sec-quickstart">
-        <h2>9. Quick Start &amp; Service Ports</h2>
+        <h2>9. Docker Quick Start &amp; Verification</h2>
         <pre>docker compose up -d --build
-# Admin UI: http://localhost:5173 | Public Chat: http://localhost:5174
-# API Docs: http://localhost:8000/docs | Mailpit: http://localhost:8025</pre>
+Invoke-RestMethod http://localhost:8000/health
+# Admin UI: http://localhost:5173 | Public Chat: http://localhost:5174 | MCP v2: http://localhost:8000/mcp/v2</pre>
       </section>
-
-      <div class="empty-search" id="emptySearch">No matching sections found. Clear the search box to view everything.</div>
     </main>
   </div>
 
   <script>
     const root = document.documentElement;
-    const savedTheme = localStorage.getItem('agentos_theme');
-    if (savedTheme) root.setAttribute('data-theme', savedTheme);
     document.getElementById('themeBtn').addEventListener('click', () => {
-      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-      root.setAttribute('data-theme', next);
-      localStorage.setItem('agentos_theme', next);
+      root.setAttribute('data-theme', root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
     });
-
-    const sidebar = document.getElementById('sidebar');
     document.getElementById('menuBtn').addEventListener('click', () => {
-      sidebar.classList.toggle('open');
+      document.getElementById('sidebar').classList.toggle('open');
     });
-    document.querySelectorAll('.nav-link').forEach((link) => {
-      link.addEventListener('click', () => sidebar.classList.remove('open'));
-    });
-
-    const searchInput = document.getElementById('searchInput');
-    const cards = Array.from(document.querySelectorAll('section.card'));
-    const emptySearch = document.getElementById('emptySearch');
-    searchInput.addEventListener('input', () => {
-      const q = searchInput.value.trim().toLowerCase();
-      let visible = 0;
-      cards.forEach((card) => {
-        const match = !q || card.innerText.toLowerCase().includes(q);
-        card.classList.toggle('hidden', !match);
-        if (match) visible++;
+    document.getElementById('searchInput').addEventListener('input', (e) => {
+      const q = (e.target.value || '').trim().toLowerCase();
+      document.querySelectorAll('main .card').forEach((card) => {
+        card.classList.toggle('hidden', Boolean(q) && !card.textContent.toLowerCase().includes(q));
       });
-      emptySearch.style.display = visible === 0 ? 'block' : 'none';
     });
-
-    const netBadge = document.getElementById('netBadge');
-    function updateNetStatus() {
-      const online = navigator.onLine;
-      netBadge.textContent = online ? 'Online' : 'Offline Ready';
-      netBadge.className = 'badge ' + (online ? 'online' : 'offline');
-    }
-    window.addEventListener('online', updateNetStatus);
-    window.addEventListener('offline', updateNetStatus);
-    updateNetStatus();
-
-    let deferredPrompt = null;
-    const installBtn = document.getElementById('installBtn');
-    window.addEventListener('beforeinstallprompt', (e) => {
-      e.preventDefault();
-      deferredPrompt = e;
-      installBtn.style.display = 'inline-block';
-    });
-    installBtn.addEventListener('click', async () => {
-      if (!deferredPrompt) return;
-      deferredPrompt.prompt();
-      await deferredPrompt.userChoice;
-      deferredPrompt = null;
-      installBtn.style.display = 'none';
-    });
-
-    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-      window.addEventListener('load', () => {
-        navigator.serviceWorker.register('./sw.js').catch((err) => {
-          console.warn('SW registration failed:', err);
-        });
-      });
-    }
   </script>
 </body>
 </html>

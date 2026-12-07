@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { apiRequest } from './api';
 import Modal from './Modal';
+import { RoleItem } from './types/admin';
 
 export interface StaffMemberItem {
   user_id: string;
@@ -17,6 +18,7 @@ export const ALL_MENU_OPTIONS: { key: string; label: string }[] = [
   { key: 'models', label: 'AI Models' },
   { key: 'flows', label: 'Flow Builder' },
   { key: 'rag', label: 'RAG' },
+  { key: 'catalog', label: 'Catalog & Rules' },
   { key: 'plugins', label: 'Plugins & APIs' },
   { key: 'wa', label: 'WhatsApp' },
   { key: 'templates', label: 'WA Templates' },
@@ -42,12 +44,20 @@ const ROLE_PRESETS: Record<string, string[]> = {
 };
 
 function buildDefaultPerms(role: string, menus: string[]): Record<string, string[]> {
-  if (role === 'owner' || menus.includes('*')) return { '*': ['read', 'add', 'edit'] };
-  const actions = role === 'viewer' ? ['read'] : ['read', 'add', 'edit'];
+  if (role === 'owner' || menus.includes('*')) return { '*': ['read', 'add', 'edit', 'delete'] };
+  const actions = role === 'viewer' ? ['read'] : role === 'admin' ? ['read', 'add', 'edit', 'delete'] : ['read', 'add', 'edit'];
   const map: Record<string, string[]> = {};
   for (const m of menus) map[m] = [...actions];
   return map;
 }
+
+const FALLBACK_STAFF_ROLES: RoleItem[] = [
+  { id: 'owner', role_key: 'owner', display_name: 'Owner (Full Access)', industry: 'general', description: '', role_scope: 'staff', menu_permissions: { '*': ['read', 'add', 'edit', 'delete'] } },
+  { id: 'admin', role_key: 'admin', display_name: 'Operations Admin', industry: 'general', description: '', role_scope: 'staff' },
+  { id: 'manager', role_key: 'manager', display_name: 'Manager', industry: 'general', description: '', role_scope: 'staff' },
+  { id: 'operator', role_key: 'operator', display_name: 'Operator', industry: 'general', description: '', role_scope: 'staff' },
+  { id: 'viewer', role_key: 'viewer', display_name: 'Viewer (Read-Only)', industry: 'general', description: '', role_scope: 'staff' },
+];
 
 export default function TeamPanel({
   token,
@@ -61,6 +71,7 @@ export default function TeamPanel({
   canEdit?: boolean;
 }) {
   const [members, setMembers] = useState<StaffMemberItem[]>([]);
+  const [staffRoles, setStaffRoles] = useState<RoleItem[]>(FALLBACK_STAFF_ROLES);
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -90,8 +101,12 @@ export default function TeamPanel({
     if (!hasTenantContext) return;
     setLoading(true);
     try {
-      const list = await apiRequest<StaffMemberItem[]>('/api/v1/tenants/me/members', {}, token);
+      const [list, dynamicStaffRoles] = await Promise.all([
+        apiRequest<StaffMemberItem[]>('/api/v1/tenants/me/members', {}, token),
+        apiRequest<RoleItem[]>('/api/v1/roles?scope=staff&include_inactive=false', {}, token).catch(() => []),
+      ]);
       setMembers(list);
+      if (dynamicStaffRoles.length > 0) setStaffRoles(dynamicStaffRoles);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Failed to load staff members');
     } finally {
@@ -142,11 +157,19 @@ export default function TeamPanel({
     }
   }
 
+  function permsForRoleKey(roleKey: string): Record<string, string[]> {
+    const matched = staffRoles.find((r) => r.role_key === roleKey);
+    if (matched?.menu_permissions && Object.keys(matched.menu_permissions).length > 0) {
+      return { ...matched.menu_permissions };
+    }
+    return buildDefaultPerms(roleKey, ROLE_PRESETS[roleKey] || ['inbox', 'customers']);
+  }
+
   function toggleAction(
     perms: Record<string, string[]>,
     setPerms: (v: Record<string, string[]>) => void,
     menuKey: string,
-    action: 'read' | 'add' | 'edit',
+    action: 'read' | 'add' | 'edit' | 'delete',
   ) {
     const next = { ...perms };
     delete next['*'];
@@ -158,7 +181,7 @@ export default function TeamPanel({
       }
     } else {
       cur.add(action);
-      cur.add('read'); // add/edit implies read
+      cur.add('read'); // add/edit/delete implies read
     }
     if (cur.size === 0) {
       delete next[menuKey];
@@ -248,7 +271,11 @@ export default function TeamPanel({
   function renderPermissionMatrix(
     perms: Record<string, string[]>,
     setPerms: (v: Record<string, string[]>) => void,
+    roleKey: string,
   ) {
+    const activeRole = staffRoles.find((r) => r.role_key === roleKey);
+    const canDeleteByRole = activeRole?.limits?.can_delete_records !== false;
+    const canRagByRole = activeRole?.limits?.can_modify_rag !== false;
     const isFull = Boolean(perms['*']);
     return (
       <div>
@@ -260,11 +287,11 @@ export default function TeamPanel({
               setPerms(
                 isFull
                   ? buildDefaultPerms('viewer', ['dashboard', 'inbox'])
-                  : { '*': ['read', 'add', 'edit'] },
+                  : { '*': ['read', 'add', 'edit', ...(canDeleteByRole ? ['delete'] : [])] },
               )
             }
           />
-          Full Access (All Menus: Read, Add, Edit)
+          Full Access (All Menus)
         </label>
         {!isFull && (
           <div style={{ maxHeight: 250, overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: 8, padding: 8 }}>
@@ -275,6 +302,7 @@ export default function TeamPanel({
                   <th style={{ textAlign: 'center' }}>Read</th>
                   <th style={{ textAlign: 'center' }}>Add</th>
                   <th style={{ textAlign: 'center' }}>Edit</th>
+                  <th style={{ textAlign: 'center' }}>Delete</th>
                 </tr>
               </thead>
               <tbody>
@@ -283,11 +311,12 @@ export default function TeamPanel({
                   return (
                     <tr key={opt.key} style={{ borderBottom: '1px solid #f1f5f9' }}>
                       <td style={{ padding: '4px 6px', fontWeight: 500 }}>{opt.label}</td>
-                      {(['read', 'add', 'edit'] as const).map((act) => (
+                      {(['read', 'add', 'edit', 'delete'] as const).map((act) => (
                         <td key={act} style={{ textAlign: 'center' }}>
                           <input
                             type="checkbox"
                             checked={acts.includes(act)}
+                            disabled={(act === 'delete' && !canDeleteByRole) || (opt.key === 'rag' && act !== 'read' && !canRagByRole)}
                             onChange={() => toggleAction(perms, setPerms, opt.key, act)}
                           />
                         </td>
@@ -408,23 +437,23 @@ export default function TeamPanel({
           <input value={newFullName} onChange={(e) => setNewFullName(e.target.value)} placeholder="Full Name" required />
           <input type="email" value={newEmail} onChange={(e) => setNewEmail(e.target.value)} placeholder="Staff Email" required />
           <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="Initial Password (min 8 chars)" minLength={8} required />
-          <label style={{ fontSize: 12, fontWeight: 600 }}>Staff Role</label>
+          <label style={{ fontSize: 12, fontWeight: 600 }}>Staff Role (Dynamic from User Roles)</label>
           <select
             value={newRole}
             onChange={(e) => {
               const r = e.target.value;
               setNewRole(r);
-              setNewPerms(buildDefaultPerms(r, ROLE_PRESETS[r] || ['inbox']));
+              setNewPerms(permsForRoleKey(r));
             }}
           >
-            <option value="owner">Owner (Full Access)</option>
-            <option value="admin">Admin</option>
-            <option value="manager">Manager</option>
-            <option value="operator">Operator</option>
-            <option value="viewer">Viewer (Read-Only)</option>
+            {staffRoles.map((sr) => (
+              <option key={sr.role_key} value={sr.role_key}>
+                {sr.display_name} ({sr.role_key})
+              </option>
+            ))}
           </select>
           <label style={{ fontSize: 12, fontWeight: 600, marginTop: 4 }}>Menu Action Permissions</label>
-          {renderPermissionMatrix(newPerms, setNewPerms)}
+          {renderPermissionMatrix(newPerms, setNewPerms, newRole)}
           <button type="submit" className="btn btn-primary">Create Staff User</button>
         </form>
       </Modal>
@@ -435,16 +464,23 @@ export default function TeamPanel({
         onClose={() => setEditingMember(null)}
       >
         <form onSubmit={handleSavePermissions} style={{ display: 'grid', gap: 10 }}>
-          <label style={{ fontSize: 12, fontWeight: 600 }}>Staff Role</label>
-          <select value={editRole} onChange={(e) => setEditRole(e.target.value)}>
-            <option value="owner">Owner</option>
-            <option value="admin">Admin</option>
-            <option value="manager">Manager</option>
-            <option value="operator">Operator</option>
-            <option value="viewer">Viewer (Read-Only)</option>
+          <label style={{ fontSize: 12, fontWeight: 600 }}>Staff Role (Dynamic from User Roles)</label>
+          <select
+            value={editRole}
+            onChange={(e) => {
+              const r = e.target.value;
+              setEditRole(r);
+              setEditPerms(permsForRoleKey(r));
+            }}
+          >
+            {staffRoles.map((sr) => (
+              <option key={sr.role_key} value={sr.role_key}>
+                {sr.display_name} ({sr.role_key})
+              </option>
+            ))}
           </select>
           <label style={{ fontSize: 12, fontWeight: 600, marginTop: 4 }}>Menu Action Permissions</label>
-          {renderPermissionMatrix(editPerms, setEditPerms)}
+          {renderPermissionMatrix(editPerms, setEditPerms, editRole)}
           <button type="submit" className="btn btn-primary">Save Permissions</button>
         </form>
       </Modal>

@@ -17,6 +17,7 @@ from app.database.models import (
     LoginLog,
     Message,
     TenantMembership,
+    TenantRole,
     TenantUsageQuota,
     User,
     WalletAccount,
@@ -32,15 +33,47 @@ router = APIRouter(prefix="/api/v1/tenants", tags=["tenants"])
 
 DEFAULT_ROLE_MENUS: dict[str, list[str]] = {
     "owner": ["*"],
-    "admin": ["dashboard", "agents", "models", "flows", "rag", "plugins", "wa", "templates", "voice", "roles", "customers", "inbox", "approvals", "evals", "campaigns", "payments", "team", "audit", "reports"],
-    "manager": ["dashboard", "customers", "inbox", "approvals", "campaigns", "wa", "templates", "reports"],
+    "admin": ["dashboard", "agents", "models", "flows", "rag", "catalog", "plugins", "apis", "wa", "templates", "voice", "roles", "customers", "inbox", "approvals", "evals", "campaigns", "payments", "team", "audit", "reports"],
+    "manager": ["dashboard", "catalog", "customers", "inbox", "approvals", "campaigns", "wa", "templates", "reports"],
+    "rag_editor": ["dashboard", "agents", "flows", "rag", "evals"],
     "operator": ["inbox", "customers", "voice", "contacts"],
     "viewer": ["dashboard", "evals", "payments", "customers", "reports"],
 }
 
+CORE_STAFF_ROLE_KEYS = {"owner", "admin", "manager", "rag_editor", "operator", "viewer", "auditor"}
+
+
+async def _resolve_staff_role_defaults(
+    db: AsyncSession, *, tenant_id: UUID, role_key: str
+) -> tuple[list[str], dict[str, list[str]] | None]:
+    clean_key = role_key.strip().lower()
+    t_role = (
+        await db.execute(
+            select(TenantRole).where(
+                TenantRole.tenant_id == tenant_id,
+                TenantRole.role_key == clean_key,
+            )
+        )
+    ).scalar_one_or_none()
+    if t_role is not None:
+        if not t_role.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Role '{clean_key}' is inactive for this tenant",
+            )
+        perms = dict(t_role.menu_permissions_json or {}) or None
+        menus = ["*"] if (perms and "*" in perms) else (list(perms.keys()) if perms else DEFAULT_ROLE_MENUS.get(clean_key, ["inbox", "customers"]))
+        return menus, perms
+    if clean_key not in CORE_STAFF_ROLE_KEYS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unknown tenant role '{clean_key}'. Create or enable this role first.",
+        )
+    return DEFAULT_ROLE_MENUS.get(clean_key, ["inbox", "customers"]), None
+
 
 class UpdateMemberPermissionsRequest(BaseModel):
-    role: str = Field(pattern=r"^(owner|admin|manager|operator|viewer)$")
+    role: str = Field(min_length=2, max_length=64, pattern=r"^[a-z0-9_]+$")
     allowed_menus: list[str] = Field(min_length=1)
     menu_permissions: dict[str, list[str]] | None = None
 
@@ -121,16 +154,20 @@ async def add_tenant_member(
     if existing.scalar_one_or_none() is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User already in tenant")
 
-    menus = body.allowed_menus or (list(body.menu_permissions.keys()) if body.menu_permissions else DEFAULT_ROLE_MENUS.get(body.role, ["inbox", "customers"]))
+    role_key = body.role.strip().lower()
+    default_menus, role_perms = await _resolve_staff_role_defaults(
+        db, tenant_id=auth.tenant.id, role_key=role_key
+    )
+    menus = body.allowed_menus or (list(body.menu_permissions.keys()) if body.menu_permissions else default_menus)
     perms = build_menu_permissions(
-        role=body.role,
+        role=role_key,
         allowed_menus=menus,
-        explicit_perms=body.menu_permissions,
+        explicit_perms=body.menu_permissions if body.menu_permissions else (None if body.allowed_menus else role_perms),
     )
     membership = TenantMembership(
         tenant_id=auth.tenant.id,
         user_id=user.id,
-        role=body.role,
+        role=role_key,
         allowed_menus_json=menus,
         menu_permissions_json=perms,
     )
@@ -140,7 +177,7 @@ async def add_tenant_member(
         action="tenant.member_added",
         target_type="user",
         target_id=str(user.id),
-        details_json={"email": email, "role": body.role, "allowed_menus": menus, "menu_permissions": perms},
+        details_json={"email": email, "role": role_key, "allowed_menus": menus, "menu_permissions": perms},
     )
     db.add_all([membership, audit])
     await db.commit()
@@ -149,7 +186,7 @@ async def add_tenant_member(
         user_id=user.id,
         email=user.email,
         full_name=user.full_name,
-        role=body.role,
+        role=role_key,
         allowed_menus=menus,
         menu_permissions=perms,
     )
@@ -179,12 +216,16 @@ async def update_member_permissions(
     if row is None:
         raise HTTPException(status_code=404, detail="Member not found in tenant")
     membership, user = row
-    membership.role = body.role
+    role_key = body.role.strip().lower()
+    _, role_perms = await _resolve_staff_role_defaults(
+        db, tenant_id=auth.tenant.id, role_key=role_key
+    )
+    membership.role = role_key
     membership.allowed_menus_json = body.allowed_menus
     perms = build_menu_permissions(
-        role=body.role,
+        role=role_key,
         allowed_menus=body.allowed_menus,
-        explicit_perms=body.menu_permissions,
+        explicit_perms=body.menu_permissions or (role_perms if not body.allowed_menus else None),
     )
     membership.menu_permissions_json = perms
     db.add(

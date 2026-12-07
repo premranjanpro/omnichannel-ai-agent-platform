@@ -1,3 +1,4 @@
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field
@@ -9,6 +10,7 @@ class RegisterTenantRequest(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
+    industry: str = Field(default="general", max_length=64)
 
 
 class LoginRequest(BaseModel):
@@ -38,8 +40,10 @@ class MeResponse(BaseModel):
     active_tenant_id: UUID | None = None
     active_tenant_slug: str | None = None
     role: str | None = None
+    role_display_name: str = ""
     allowed_menus: list[str] = Field(default_factory=lambda: ["*"])
-    menu_permissions: dict[str, list[str]] = Field(default_factory=lambda: {"*": ["read", "add", "edit"]})
+    menu_permissions: dict[str, list[str]] = Field(default_factory=lambda: {"*": ["read", "add", "edit", "delete"]})
+    role_limits: dict[str, Any] = Field(default_factory=dict)
     impersonated_by: UUID | None = None
 
 
@@ -92,7 +96,7 @@ class InviteMemberRequest(BaseModel):
     email: EmailStr
     full_name: str = Field(min_length=2, max_length=120)
     password: str = Field(min_length=8, max_length=128)
-    role: str = Field(default="operator", pattern=r"^(owner|admin|manager|operator|viewer)$")
+    role: str = Field(default="operator", min_length=2, max_length=64, pattern=r"^[a-z0-9_]+$")
     allowed_menus: list[str] | None = None
     menu_permissions: dict[str, list[str]] | None = None
 

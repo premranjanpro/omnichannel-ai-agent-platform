@@ -18,6 +18,7 @@ from app.llm.base import ToolSpec
 from app.mcp.hub import invoke_mcp_with_governance, mcp_fq_tool_name
 from app.payments.service import create_dynamic_payment_link
 from app.plugins.registry import get_plugin
+from app.tools.commerce_tools import COMMERCE_TOOL_SPECS, execute_commerce_tool
 from app.tools.event_hooks import dispatch_api_event_hooks
 from app.tools.executor import execute_api_tool
 from app.tools.lifecycle_tools import LIFECYCLE_TOOL_SPECS, execute_lifecycle_tool
@@ -70,6 +71,7 @@ async def collect_agent_tools(
     audience_role: str = "all",
     include_workflows: bool = False,
     respect_agent_allowlist: bool = True,
+    role_limits: dict[str, Any] | None = None,
 ) -> dict[str, RegisteredToolBinding]:
     """Gather all enabled plugins, approved OpenAPI tools, and MCP tools for an agent."""
     bindings: dict[str, RegisteredToolBinding] = {}
@@ -248,6 +250,33 @@ async def collect_agent_tools(
                 raw_tool_name=spec.name,
             )
 
+    # 5b. Universal Commerce & Brain Tools (auto-enabled when tenant has CatalogItem or BusinessRule)
+    from app.database.models import BusinessRule, CatalogItem
+
+    has_commerce = (
+        (
+            await db.execute(
+                select(CatalogItem.id).where(CatalogItem.tenant_id == tenant_id, CatalogItem.is_active.is_(True)).limit(1)
+            )
+        ).scalar_one_or_none()
+        is not None
+        or (
+            await db.execute(
+                select(BusinessRule.id).where(BusinessRule.tenant_id == tenant_id, BusinessRule.is_active.is_(True)).limit(1)
+            )
+        ).scalar_one_or_none()
+        is not None
+    )
+    if has_commerce:
+        for c_spec in COMMERCE_TOOL_SPECS:
+            if c_spec.name not in bindings:
+                bindings[c_spec.name] = RegisteredToolBinding(
+                    spec=c_spec,
+                    kind="builtin_commerce",
+                    raw_tool_name=c_spec.name,
+                    risk_level="write" if c_spec.name == "create_and_send_quotation" else "read",
+                )
+
     # 6. Active Workflow Actions (Flows) attached to this tenant (opt-in for planner/capability registry)
     if include_workflows:
         flow_res = await db.execute(
@@ -279,15 +308,37 @@ async def collect_agent_tools(
 
     if respect_agent_allowlist and allowed_set:
         lifecycle_names = {s.name for s in LIFECYCLE_TOOL_SPECS}
+        commerce_names = {s.name for s in COMMERCE_TOOL_SPECS}
         explicit_lifecycle_filter = bool(allowed_set & lifecycle_names)
+        explicit_commerce_filter = bool(allowed_set & commerce_names)
         bindings = {
             name: b
             for name, b in bindings.items()
             if (b.kind == "builtin_lifecycle" and not explicit_lifecycle_filter)
+            or (b.kind == "builtin_commerce" and not explicit_commerce_filter)
             or name in allowed_set
             or (b.raw_tool_name and b.raw_tool_name in allowed_set)
             or (b.kind == "plugin" and b.plugin_id and f"{b.plugin_id}:*" in allowed_set)
         }
+
+    # Enforce active TenantRole limits strictly on chat/runtime tool discovery
+    if role_limits:
+        can_delete = role_limits.get("can_delete_records", False)
+        allowed_risks = {str(r).lower() for r in (role_limits.get("allowed_tool_risk_levels") or ["read", "write"])}
+        max_pay = role_limits.get("max_payment_inr")
+        filtered: dict[str, RegisteredToolBinding] = {}
+        for name, b in bindings.items():
+            r_lvl = (b.risk_level or "read").lower()
+            if not can_delete and (r_lvl in {"destructive", "delete"} or "delete" in (b.raw_tool_name or name).lower()):
+                continue
+            if r_lvl in {"destructive", "high", "admin"} and "admin" not in allowed_risks and "destructive" not in allowed_risks:
+                continue
+            if r_lvl in {"write", "medium"} and not ({"write", "admin"} & allowed_risks):
+                continue
+            if b.kind == "builtin_payment" and max_pay == 0:
+                continue
+            filtered[name] = b
+        bindings = filtered
 
     return bindings
 
@@ -510,6 +561,24 @@ async def authorize_and_execute_capability(
             tool_name=binding.raw_tool_name,
             arguments=arguments,
         )
+
+    if binding.kind == "builtin_commerce":
+        res = await execute_commerce_tool(
+            db,
+            tenant_id=tenant_id,
+            tool_name=binding.raw_tool_name,
+            arguments=clean_args,
+        )
+        await record_audit_event(
+            db,
+            tenant_id=tenant_id,
+            actor_user_id=None,
+            action="capability.commerce_executed",
+            target_type="commerce_tool",
+            target_id=binding.raw_tool_name,
+            details={"caller_role": caller_role, "blocked": bool(res.get("blocked"))},
+        )
+        return res
 
     if binding.kind == "mcp" and binding.mcp_conn:
 

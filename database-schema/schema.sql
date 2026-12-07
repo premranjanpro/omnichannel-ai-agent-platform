@@ -1,8 +1,8 @@
---
+﻿--
 -- PostgreSQL database dump
 --
 
-\restrict 17VxrdBebXC36rFeBNZit3s6WHkKrfcXn5nLha8JwbJUmioSvxDw5qk5FcnOR0y
+\restrict T3IHAfD7RnGemuUhHeUmAaiXYRWLXCClh96IvjXv7UcoZYTKvH3jbtzS78Z326h
 
 -- Dumped from database version 16.16 (Debian 16.16-1.pgdg12+1)
 -- Dumped by pg_dump version 16.16 (Debian 16.16-1.pgdg12+1)
@@ -230,6 +230,26 @@ ALTER TABLE ONLY public.agent_tools FORCE ROW LEVEL SECURITY;
 
 
 --
+-- Name: agent_versions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.agent_versions (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    agent_id uuid NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    status character varying(24) DEFAULT 'draft'::character varying NOT NULL,
+    domain_adapter character varying(32) DEFAULT 'general'::character varying NOT NULL,
+    spec_json json DEFAULT '{}'::json NOT NULL,
+    created_by_user_id uuid,
+    activated_at timestamp with time zone,
+    created_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE ONLY public.agent_versions FORCE ROW LEVEL SECURITY;
+
+
+--
 -- Name: agents; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -435,6 +455,31 @@ ALTER TABLE ONLY public.broadcast_campaigns FORCE ROW LEVEL SECURITY;
 
 
 --
+-- Name: broadcast_offers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.broadcast_offers (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    lead_record_id uuid NOT NULL,
+    target_profile_id uuid,
+    target_identifier character varying(160) DEFAULT ''::character varying NOT NULL,
+    target_name character varying(160) DEFAULT ''::character varying NOT NULL,
+    title character varying(200) DEFAULT ''::character varying NOT NULL,
+    summary_masked text DEFAULT ''::text NOT NULL,
+    customer_payout_minor integer DEFAULT 0 NOT NULL,
+    claim_fee_minor integer DEFAULT 0 NOT NULL,
+    currency character varying(8) DEFAULT 'INR'::character varying NOT NULL,
+    payment_link_id uuid,
+    lock_expires_at timestamp with time zone,
+    status character varying(32) DEFAULT 'sent'::character varying NOT NULL,
+    unlocked_details_json json DEFAULT '{}'::json NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
 -- Name: business_blueprints; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -449,6 +494,62 @@ CREATE TABLE public.business_blueprints (
     created_by_user_id uuid,
     created_at timestamp with time zone NOT NULL
 );
+
+
+--
+-- Name: business_invoices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.business_invoices (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    lead_record_id uuid,
+    quotation_id uuid,
+    payment_transaction_id uuid,
+    customer_profile_id uuid,
+    invoice_number character varying(64) NOT NULL,
+    invoice_type character varying(24) DEFAULT 'tax_invoice'::character varying NOT NULL,
+    domain_adapter character varying(32) DEFAULT 'general'::character varying NOT NULL,
+    seller_details_json json DEFAULT '{}'::json NOT NULL,
+    buyer_details_json json DEFAULT '{}'::json NOT NULL,
+    line_items_snapshot_json json DEFAULT '[]'::json NOT NULL,
+    currency character varying(8) DEFAULT 'INR'::character varying NOT NULL,
+    subtotal_minor integer DEFAULT 0 NOT NULL,
+    discount_minor integer DEFAULT 0 NOT NULL,
+    tax_minor integer DEFAULT 0 NOT NULL,
+    tax_breakup_json json DEFAULT '{}'::json NOT NULL,
+    total_minor integer DEFAULT 0 NOT NULL,
+    paid_minor integer DEFAULT 0 NOT NULL,
+    balance_due_minor integer DEFAULT 0 NOT NULL,
+    status character varying(24) DEFAULT 'paid'::character varying NOT NULL,
+    pdf_file_id uuid,
+    issued_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE ONLY public.business_invoices FORCE ROW LEVEL SECURITY;
+
+
+--
+-- Name: business_rules; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.business_rules (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    name character varying(160) NOT NULL,
+    rule_type character varying(48) NOT NULL,
+    applies_to_item_type character varying(32) DEFAULT 'all'::character varying NOT NULL,
+    description character varying(500) DEFAULT ''::character varying NOT NULL,
+    condition_json json DEFAULT '{}'::json NOT NULL,
+    action_json json DEFAULT '{}'::json NOT NULL,
+    priority integer DEFAULT 100 NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE ONLY public.business_rules FORCE ROW LEVEL SECURITY;
 
 
 --
@@ -467,6 +568,36 @@ CREATE TABLE public.capability_matrix (
     confidence double precision NOT NULL,
     updated_at timestamp with time zone NOT NULL
 );
+
+
+--
+-- Name: catalog_items; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.catalog_items (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    item_type character varying(32) DEFAULT 'product'::character varying NOT NULL,
+    sku_code character varying(64) NOT NULL,
+    name character varying(200) NOT NULL,
+    category character varying(80) DEFAULT 'general'::character varying NOT NULL,
+    description text DEFAULT ''::text NOT NULL,
+    unit character varying(32) DEFAULT 'unit'::character varying NOT NULL,
+    base_price_minor integer DEFAULT 0 NOT NULL,
+    currency character varying(8) DEFAULT 'INR'::character varying NOT NULL,
+    tax_rate_bps integer DEFAULT 0 NOT NULL,
+    hsn_sac_code character varying(32) DEFAULT ''::character varying NOT NULL,
+    stock_qty integer,
+    checkout_mode character varying(32) DEFAULT 'quote_first'::character varying NOT NULL,
+    install_url_android character varying(500) DEFAULT ''::character varying NOT NULL,
+    install_url_ios character varying(500) DEFAULT ''::character varying NOT NULL,
+    attributes_json json DEFAULT '{}'::json NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE ONLY public.catalog_items FORCE ROW LEVEL SECURITY;
 
 
 --
@@ -666,6 +797,29 @@ ALTER TABLE ONLY public.documents FORCE ROW LEVEL SECURITY;
 
 
 --
+-- Name: email_delivery_logs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.email_delivery_logs (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    email_config_id uuid,
+    conversation_id uuid,
+    event_type character varying(64) NOT NULL,
+    recipient_email character varying(255) NOT NULL,
+    recipient_role character varying(32) NOT NULL,
+    subject character varying(300) NOT NULL,
+    provider_used character varying(32) NOT NULL,
+    status character varying(32) NOT NULL,
+    idempotency_key character varying(160) NOT NULL,
+    error_detail text NOT NULL,
+    created_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE ONLY public.email_delivery_logs FORCE ROW LEVEL SECURITY;
+
+
+--
 -- Name: email_drafts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -766,6 +920,41 @@ ALTER TABLE ONLY public.generated_files FORCE ROW LEVEL SECURITY;
 
 
 --
+-- Name: growth_campaign_links; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.growth_campaign_links (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    catalog_item_id uuid,
+    agent_id uuid,
+    short_code character varying(32) NOT NULL,
+    title character varying(180) NOT NULL,
+    campaign_type character varying(32) DEFAULT 'product_sell'::character varying NOT NULL,
+    public_agent_slug character varying(120) DEFAULT ''::character varying NOT NULL,
+    play_store_url character varying(600) DEFAULT ''::character varying NOT NULL,
+    app_store_url character varying(600) DEFAULT ''::character varying NOT NULL,
+    web_fallback_url character varying(600) DEFAULT ''::character varying NOT NULL,
+    utm_source character varying(64) DEFAULT 'social'::character varying NOT NULL,
+    utm_medium character varying(64) DEFAULT 'organic'::character varying NOT NULL,
+    utm_campaign character varying(96) DEFAULT ''::character varying NOT NULL,
+    promo_headline character varying(240) DEFAULT ''::character varying NOT NULL,
+    promo_cta_label character varying(80) DEFAULT 'Buy / Get Quote Now'::character varying NOT NULL,
+    clicks_count integer DEFAULT 0 NOT NULL,
+    android_clicks integer DEFAULT 0 NOT NULL,
+    ios_clicks integer DEFAULT 0 NOT NULL,
+    web_clicks integer DEFAULT 0 NOT NULL,
+    leads_count integer DEFAULT 0 NOT NULL,
+    conversions_count integer DEFAULT 0 NOT NULL,
+    revenue_minor integer DEFAULT 0 NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    metadata_json json DEFAULT '{}'::json NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
 -- Name: ingestion_jobs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -848,7 +1037,16 @@ CREATE TABLE public.lead_records (
     status character varying(32) DEFAULT 'new'::character varying NOT NULL,
     metadata_json json DEFAULT '{}'::json NOT NULL,
     created_at timestamp with time zone NOT NULL,
-    updated_at timestamp with time zone NOT NULL
+    updated_at timestamp with time zone NOT NULL,
+    reference_code character varying(64) DEFAULT ''::character varying NOT NULL,
+    workflow_stage character varying(32) DEFAULT 'new'::character varying NOT NULL,
+    domain_adapter character varying(32) DEFAULT 'general'::character varying NOT NULL,
+    amount_minor integer DEFAULT 0 NOT NULL,
+    paid_minor integer DEFAULT 0 NOT NULL,
+    currency character varying(8) DEFAULT 'INR'::character varying NOT NULL,
+    external_ref_id character varying(120) DEFAULT ''::character varying NOT NULL,
+    closed_at timestamp with time zone,
+    domain_payload_json json DEFAULT '{}'::json NOT NULL
 );
 
 ALTER TABLE ONLY public.lead_records FORCE ROW LEVEL SECURITY;
@@ -1101,6 +1299,69 @@ ALTER TABLE ONLY public.platform_incidents FORCE ROW LEVEL SECURITY;
 
 
 --
+-- Name: quotation_line_items; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.quotation_line_items (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    quotation_id uuid NOT NULL,
+    catalog_item_id uuid,
+    sku_code character varying(64) DEFAULT ''::character varying NOT NULL,
+    title character varying(255) NOT NULL,
+    qty double precision DEFAULT '1'::double precision NOT NULL,
+    unit character varying(32) DEFAULT 'unit'::character varying NOT NULL,
+    unit_price_minor integer DEFAULT 0 NOT NULL,
+    discount_minor integer DEFAULT 0 NOT NULL,
+    tax_rate_bps integer DEFAULT 0 NOT NULL,
+    tax_minor integer DEFAULT 0 NOT NULL,
+    line_total_minor integer DEFAULT 0 NOT NULL,
+    attributes_json json DEFAULT '{}'::json NOT NULL
+);
+
+ALTER TABLE ONLY public.quotation_line_items FORCE ROW LEVEL SECURITY;
+
+
+--
+-- Name: quotations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.quotations (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    lead_record_id uuid,
+    customer_profile_id uuid,
+    quote_number character varying(64) NOT NULL,
+    version integer DEFAULT 1 NOT NULL,
+    superseded_by_id uuid,
+    domain_adapter character varying(32) DEFAULT 'general'::character varying NOT NULL,
+    status character varying(32) DEFAULT 'draft'::character varying NOT NULL,
+    customer_name character varying(255) DEFAULT ''::character varying NOT NULL,
+    customer_email character varying(255) DEFAULT ''::character varying NOT NULL,
+    customer_phone character varying(64) DEFAULT ''::character varying NOT NULL,
+    buyer_state character varying(64) DEFAULT ''::character varying NOT NULL,
+    seller_state character varying(64) DEFAULT ''::character varying NOT NULL,
+    currency character varying(8) DEFAULT 'INR'::character varying NOT NULL,
+    subtotal_minor integer DEFAULT 0 NOT NULL,
+    discount_minor integer DEFAULT 0 NOT NULL,
+    tax_minor integer DEFAULT 0 NOT NULL,
+    tax_breakup_json json DEFAULT '{}'::json NOT NULL,
+    total_minor integer DEFAULT 0 NOT NULL,
+    advance_due_minor integer DEFAULT 0 NOT NULL,
+    valid_until timestamp with time zone,
+    terms_text text DEFAULT ''::text NOT NULL,
+    pdf_file_id uuid,
+    payment_link_id uuid,
+    sent_channels_json json DEFAULT '[]'::json NOT NULL,
+    metadata_json json DEFAULT '{}'::json NOT NULL,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE ONLY public.quotations FORCE ROW LEVEL SECURITY;
+
+
+--
 -- Name: secret_vault_entries; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1191,6 +1452,47 @@ CREATE TABLE public.setup_questions (
 
 
 --
+-- Name: social_channel_configs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.social_channel_configs (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    platform character varying(32) NOT NULL,
+    account_name character varying(160) DEFAULT ''::character varying NOT NULL,
+    account_external_id character varying(160) DEFAULT ''::character varying NOT NULL,
+    page_url character varying(500) DEFAULT ''::character varying NOT NULL,
+    vault_secret_id uuid,
+    status character varying(24) DEFAULT 'connected'::character varying NOT NULL,
+    metadata_json json DEFAULT '{}'::json NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: tenant_api_keys; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.tenant_api_keys (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    name character varying(120) NOT NULL,
+    key_prefix character varying(24) NOT NULL,
+    key_hash character varying(128) NOT NULL,
+    role_scope character varying(32) DEFAULT 'operator'::character varying NOT NULL,
+    scopes_json json DEFAULT '["mcp:read"]'::json NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    last_used_at timestamp with time zone,
+    expires_at timestamp with time zone,
+    created_by_user_id uuid,
+    created_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE ONLY public.tenant_api_keys FORCE ROW LEVEL SECURITY;
+
+
+--
 -- Name: tenant_control_configs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1208,6 +1510,36 @@ CREATE TABLE public.tenant_control_configs (
 );
 
 ALTER TABLE ONLY public.tenant_control_configs FORCE ROW LEVEL SECURITY;
+
+
+--
+-- Name: tenant_email_configs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.tenant_email_configs (
+    id uuid NOT NULL,
+    tenant_id uuid NOT NULL,
+    label character varying(120) NOT NULL,
+    provider character varying(32) NOT NULL,
+    from_name character varying(120) NOT NULL,
+    from_email character varying(255) NOT NULL,
+    reply_to_email character varying(255) NOT NULL,
+    smtp_host character varying(255) NOT NULL,
+    smtp_port integer NOT NULL,
+    smtp_username character varying(255) NOT NULL,
+    use_tls boolean NOT NULL,
+    vault_entry_id uuid,
+    admin_alert_emails_json json NOT NULL,
+    is_active boolean NOT NULL,
+    is_default boolean NOT NULL,
+    verification_status character varying(24) NOT NULL,
+    last_error text NOT NULL,
+    last_tested_at timestamp with time zone,
+    created_at timestamp with time zone NOT NULL,
+    updated_at timestamp with time zone NOT NULL
+);
+
+ALTER TABLE ONLY public.tenant_email_configs FORCE ROW LEVEL SECURITY;
 
 
 --
@@ -1250,12 +1582,20 @@ ALTER TABLE ONLY public.tenant_plugins FORCE ROW LEVEL SECURITY;
 
 CREATE TABLE public.tenant_roles (
     id uuid NOT NULL,
-    tenant_id uuid NOT NULL,
+    tenant_id uuid,
     role_key character varying(64) NOT NULL,
     display_name character varying(120) NOT NULL,
     industry character varying(64) DEFAULT 'general'::character varying NOT NULL,
     description character varying(500) DEFAULT ''::character varying NOT NULL,
-    created_at timestamp with time zone NOT NULL
+    created_at timestamp with time zone NOT NULL,
+    role_scope character varying(24) DEFAULT 'audience'::character varying NOT NULL,
+    is_default_public boolean DEFAULT false NOT NULL,
+    is_system boolean DEFAULT false NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    template_public boolean DEFAULT false NOT NULL,
+    menu_permissions_json json DEFAULT '{}'::json NOT NULL,
+    limits_json json DEFAULT '{}'::json NOT NULL,
+    source_template_id uuid
 );
 
 ALTER TABLE ONLY public.tenant_roles FORCE ROW LEVEL SECURITY;
@@ -1608,6 +1948,14 @@ ALTER TABLE ONLY public.agent_tools
 
 
 --
+-- Name: agent_versions agent_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_versions
+    ADD CONSTRAINT agent_versions_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: agents agents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1688,6 +2036,14 @@ ALTER TABLE ONLY public.broadcast_campaigns
 
 
 --
+-- Name: broadcast_offers broadcast_offers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.broadcast_offers
+    ADD CONSTRAINT broadcast_offers_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: business_blueprints business_blueprints_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1696,11 +2052,35 @@ ALTER TABLE ONLY public.business_blueprints
 
 
 --
+-- Name: business_invoices business_invoices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_invoices
+    ADD CONSTRAINT business_invoices_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: business_rules business_rules_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_rules
+    ADD CONSTRAINT business_rules_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: capability_matrix capability_matrix_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.capability_matrix
     ADD CONSTRAINT capability_matrix_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: catalog_items catalog_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_items
+    ADD CONSTRAINT catalog_items_pkey PRIMARY KEY (id);
 
 
 --
@@ -1776,6 +2156,14 @@ ALTER TABLE ONLY public.documents
 
 
 --
+-- Name: email_delivery_logs email_delivery_logs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_delivery_logs
+    ADD CONSTRAINT email_delivery_logs_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: email_drafts email_drafts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1813,6 +2201,22 @@ ALTER TABLE ONLY public.flows
 
 ALTER TABLE ONLY public.generated_files
     ADD CONSTRAINT generated_files_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: growth_campaign_links growth_campaign_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.growth_campaign_links
+    ADD CONSTRAINT growth_campaign_links_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: growth_campaign_links growth_campaign_links_short_code_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.growth_campaign_links
+    ADD CONSTRAINT growth_campaign_links_short_code_key UNIQUE (short_code);
 
 
 --
@@ -1960,6 +2364,22 @@ ALTER TABLE ONLY public.platform_incidents
 
 
 --
+-- Name: quotation_line_items quotation_line_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.quotation_line_items
+    ADD CONSTRAINT quotation_line_items_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: quotations quotations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.quotations
+    ADD CONSTRAINT quotations_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: secret_vault_entries secret_vault_entries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1992,11 +2412,43 @@ ALTER TABLE ONLY public.setup_questions
 
 
 --
+-- Name: social_channel_configs social_channel_configs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.social_channel_configs
+    ADD CONSTRAINT social_channel_configs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: tenant_api_keys tenant_api_keys_key_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tenant_api_keys
+    ADD CONSTRAINT tenant_api_keys_key_hash_key UNIQUE (key_hash);
+
+
+--
+-- Name: tenant_api_keys tenant_api_keys_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tenant_api_keys
+    ADD CONSTRAINT tenant_api_keys_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: tenant_control_configs tenant_control_configs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.tenant_control_configs
     ADD CONSTRAINT tenant_control_configs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: tenant_email_configs tenant_email_configs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tenant_email_configs
+    ADD CONSTRAINT tenant_email_configs_pkey PRIMARY KEY (id);
 
 
 --
@@ -2088,6 +2540,30 @@ ALTER TABLE ONLY public.agent_tools
 
 
 --
+-- Name: agent_versions uq_agent_version_num; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_versions
+    ADD CONSTRAINT uq_agent_version_num UNIQUE (agent_id, version);
+
+
+--
+-- Name: business_invoices uq_business_invoice_tenant_num; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_invoices
+    ADD CONSTRAINT uq_business_invoice_tenant_num UNIQUE (tenant_id, invoice_number);
+
+
+--
+-- Name: catalog_items uq_catalog_tenant_sku; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_items
+    ADD CONSTRAINT uq_catalog_tenant_sku UNIQUE (tenant_id, sku_code);
+
+
+--
 -- Name: contacts uq_contact_tenant_ch_ext; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2109,6 +2585,14 @@ ALTER TABLE ONLY public.customer_profiles
 
 ALTER TABLE ONLY public.setup_actions
     ADD CONSTRAINT uq_plan_action_key UNIQUE (plan_id, key);
+
+
+--
+-- Name: quotations uq_quotation_tenant_num; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.quotations
+    ADD CONSTRAINT uq_quotation_tenant_num UNIQUE (tenant_id, quote_number);
 
 
 --
@@ -2434,6 +2918,27 @@ CREATE INDEX ix_agent_tools_tool_id ON public.agent_tools USING btree (tool_id);
 
 
 --
+-- Name: ix_agent_versions_agent_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_agent_versions_agent_id ON public.agent_versions USING btree (agent_id);
+
+
+--
+-- Name: ix_agent_versions_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_agent_versions_status ON public.agent_versions USING btree (status);
+
+
+--
+-- Name: ix_agent_versions_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_agent_versions_tenant_id ON public.agent_versions USING btree (tenant_id);
+
+
+--
 -- Name: ix_agents_public_slug; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2595,6 +3100,55 @@ CREATE INDEX ix_broadcast_campaigns_tenant_id ON public.broadcast_campaigns USIN
 
 
 --
+-- Name: ix_broadcast_offers_lead_record_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_broadcast_offers_lead_record_id ON public.broadcast_offers USING btree (lead_record_id);
+
+
+--
+-- Name: ix_broadcast_offers_lock_expires_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_broadcast_offers_lock_expires_at ON public.broadcast_offers USING btree (lock_expires_at);
+
+
+--
+-- Name: ix_broadcast_offers_payment_link_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_broadcast_offers_payment_link_id ON public.broadcast_offers USING btree (payment_link_id);
+
+
+--
+-- Name: ix_broadcast_offers_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_broadcast_offers_status ON public.broadcast_offers USING btree (status);
+
+
+--
+-- Name: ix_broadcast_offers_target_identifier; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_broadcast_offers_target_identifier ON public.broadcast_offers USING btree (target_identifier);
+
+
+--
+-- Name: ix_broadcast_offers_target_profile_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_broadcast_offers_target_profile_id ON public.broadcast_offers USING btree (target_profile_id);
+
+
+--
+-- Name: ix_broadcast_offers_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_broadcast_offers_tenant_id ON public.broadcast_offers USING btree (tenant_id);
+
+
+--
 -- Name: ix_business_blueprints_tenant_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2602,10 +3156,122 @@ CREATE INDEX ix_business_blueprints_tenant_id ON public.business_blueprints USIN
 
 
 --
+-- Name: ix_business_invoices_customer_profile_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_business_invoices_customer_profile_id ON public.business_invoices USING btree (customer_profile_id);
+
+
+--
+-- Name: ix_business_invoices_invoice_number; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_business_invoices_invoice_number ON public.business_invoices USING btree (invoice_number);
+
+
+--
+-- Name: ix_business_invoices_issued_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_business_invoices_issued_at ON public.business_invoices USING btree (issued_at);
+
+
+--
+-- Name: ix_business_invoices_lead_record_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_business_invoices_lead_record_id ON public.business_invoices USING btree (lead_record_id);
+
+
+--
+-- Name: ix_business_invoices_payment_transaction_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_business_invoices_payment_transaction_id ON public.business_invoices USING btree (payment_transaction_id);
+
+
+--
+-- Name: ix_business_invoices_quotation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_business_invoices_quotation_id ON public.business_invoices USING btree (quotation_id);
+
+
+--
+-- Name: ix_business_invoices_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_business_invoices_status ON public.business_invoices USING btree (status);
+
+
+--
+-- Name: ix_business_invoices_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_business_invoices_tenant_id ON public.business_invoices USING btree (tenant_id);
+
+
+--
+-- Name: ix_business_rules_is_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_business_rules_is_active ON public.business_rules USING btree (is_active);
+
+
+--
+-- Name: ix_business_rules_rule_type; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_business_rules_rule_type ON public.business_rules USING btree (rule_type);
+
+
+--
+-- Name: ix_business_rules_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_business_rules_tenant_id ON public.business_rules USING btree (tenant_id);
+
+
+--
 -- Name: ix_capability_matrix_tenant_id; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX ix_capability_matrix_tenant_id ON public.capability_matrix USING btree (tenant_id);
+
+
+--
+-- Name: ix_catalog_items_category; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_catalog_items_category ON public.catalog_items USING btree (category);
+
+
+--
+-- Name: ix_catalog_items_is_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_catalog_items_is_active ON public.catalog_items USING btree (is_active);
+
+
+--
+-- Name: ix_catalog_items_item_type; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_catalog_items_item_type ON public.catalog_items USING btree (item_type);
+
+
+--
+-- Name: ix_catalog_items_sku_code; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_catalog_items_sku_code ON public.catalog_items USING btree (sku_code);
+
+
+--
+-- Name: ix_catalog_items_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_catalog_items_tenant_id ON public.catalog_items USING btree (tenant_id);
 
 
 --
@@ -2798,6 +3464,41 @@ CREATE INDEX ix_documents_tenant_id ON public.documents USING btree (tenant_id);
 
 
 --
+-- Name: ix_email_delivery_logs_conversation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_email_delivery_logs_conversation_id ON public.email_delivery_logs USING btree (conversation_id);
+
+
+--
+-- Name: ix_email_delivery_logs_event_type; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_email_delivery_logs_event_type ON public.email_delivery_logs USING btree (event_type);
+
+
+--
+-- Name: ix_email_delivery_logs_idempotency_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_email_delivery_logs_idempotency_key ON public.email_delivery_logs USING btree (idempotency_key);
+
+
+--
+-- Name: ix_email_delivery_logs_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_email_delivery_logs_status ON public.email_delivery_logs USING btree (status);
+
+
+--
+-- Name: ix_email_delivery_logs_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_email_delivery_logs_tenant_id ON public.email_delivery_logs USING btree (tenant_id);
+
+
+--
 -- Name: ix_email_drafts_agent_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2886,6 +3587,34 @@ CREATE INDEX ix_flows_tenant_id ON public.flows USING btree (tenant_id);
 --
 
 CREATE INDEX ix_generated_files_tenant_id ON public.generated_files USING btree (tenant_id);
+
+
+--
+-- Name: ix_growth_campaign_links_agent_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_growth_campaign_links_agent_id ON public.growth_campaign_links USING btree (agent_id);
+
+
+--
+-- Name: ix_growth_campaign_links_catalog_item_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_growth_campaign_links_catalog_item_id ON public.growth_campaign_links USING btree (catalog_item_id);
+
+
+--
+-- Name: ix_growth_campaign_links_short_code; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX ix_growth_campaign_links_short_code ON public.growth_campaign_links USING btree (short_code);
+
+
+--
+-- Name: ix_growth_campaign_links_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_growth_campaign_links_tenant_id ON public.growth_campaign_links USING btree (tenant_id);
 
 
 --
@@ -2980,10 +3709,31 @@ CREATE INDEX ix_lead_records_customer_profile_id ON public.lead_records USING bt
 
 
 --
+-- Name: ix_lead_records_domain_adapter; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_lead_records_domain_adapter ON public.lead_records USING btree (domain_adapter);
+
+
+--
+-- Name: ix_lead_records_external_ref_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_lead_records_external_ref_id ON public.lead_records USING btree (external_ref_id);
+
+
+--
 -- Name: ix_lead_records_intent_type; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX ix_lead_records_intent_type ON public.lead_records USING btree (intent_type);
+
+
+--
+-- Name: ix_lead_records_reference_code; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_lead_records_reference_code ON public.lead_records USING btree (reference_code);
 
 
 --
@@ -2998,6 +3748,13 @@ CREATE INDEX ix_lead_records_status ON public.lead_records USING btree (status);
 --
 
 CREATE INDEX ix_lead_records_tenant_id ON public.lead_records USING btree (tenant_id);
+
+
+--
+-- Name: ix_lead_records_workflow_stage; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_lead_records_workflow_stage ON public.lead_records USING btree (workflow_stage);
 
 
 --
@@ -3211,6 +3968,62 @@ CREATE INDEX ix_ptx_order_id ON public.payment_transactions USING btree (provide
 
 
 --
+-- Name: ix_quotation_line_items_quotation_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_quotation_line_items_quotation_id ON public.quotation_line_items USING btree (quotation_id);
+
+
+--
+-- Name: ix_quotation_line_items_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_quotation_line_items_tenant_id ON public.quotation_line_items USING btree (tenant_id);
+
+
+--
+-- Name: ix_quotations_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_quotations_created_at ON public.quotations USING btree (created_at);
+
+
+--
+-- Name: ix_quotations_customer_profile_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_quotations_customer_profile_id ON public.quotations USING btree (customer_profile_id);
+
+
+--
+-- Name: ix_quotations_lead_record_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_quotations_lead_record_id ON public.quotations USING btree (lead_record_id);
+
+
+--
+-- Name: ix_quotations_quote_number; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_quotations_quote_number ON public.quotations USING btree (quote_number);
+
+
+--
+-- Name: ix_quotations_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_quotations_status ON public.quotations USING btree (status);
+
+
+--
+-- Name: ix_quotations_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_quotations_tenant_id ON public.quotations USING btree (tenant_id);
+
+
+--
 -- Name: ix_secret_vault_entries_tenant_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3288,10 +4101,73 @@ CREATE INDEX ix_setup_questions_tenant_id ON public.setup_questions USING btree 
 
 
 --
+-- Name: ix_social_channel_configs_platform; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_social_channel_configs_platform ON public.social_channel_configs USING btree (platform);
+
+
+--
+-- Name: ix_social_channel_configs_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_social_channel_configs_tenant_id ON public.social_channel_configs USING btree (tenant_id);
+
+
+--
+-- Name: ix_tenant_api_keys_is_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_tenant_api_keys_is_active ON public.tenant_api_keys USING btree (is_active);
+
+
+--
+-- Name: ix_tenant_api_keys_key_hash; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_tenant_api_keys_key_hash ON public.tenant_api_keys USING btree (key_hash);
+
+
+--
+-- Name: ix_tenant_api_keys_key_prefix; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_tenant_api_keys_key_prefix ON public.tenant_api_keys USING btree (key_prefix);
+
+
+--
+-- Name: ix_tenant_api_keys_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_tenant_api_keys_tenant_id ON public.tenant_api_keys USING btree (tenant_id);
+
+
+--
 -- Name: ix_tenant_control_configs_tenant_id; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE UNIQUE INDEX ix_tenant_control_configs_tenant_id ON public.tenant_control_configs USING btree (tenant_id);
+
+
+--
+-- Name: ix_tenant_email_configs_is_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_tenant_email_configs_is_active ON public.tenant_email_configs USING btree (is_active);
+
+
+--
+-- Name: ix_tenant_email_configs_is_default; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_tenant_email_configs_is_default ON public.tenant_email_configs USING btree (is_default);
+
+
+--
+-- Name: ix_tenant_email_configs_tenant_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_tenant_email_configs_tenant_id ON public.tenant_email_configs USING btree (tenant_id);
 
 
 --
@@ -3313,6 +4189,13 @@ CREATE INDEX ix_tenant_memberships_user_id ON public.tenant_memberships USING bt
 --
 
 CREATE INDEX ix_tenant_plugins_tenant_id ON public.tenant_plugins USING btree (tenant_id);
+
+
+--
+-- Name: ix_tenant_roles_role_scope; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_tenant_roles_role_scope ON public.tenant_roles USING btree (role_scope);
 
 
 --
@@ -3526,6 +4409,13 @@ CREATE INDEX ix_wledger_wallet_id ON public.wallet_ledger USING btree (wallet_id
 
 
 --
+-- Name: uq_global_role_template_key_ind; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_global_role_template_key_ind ON public.tenant_roles USING btree (role_key, industry) WHERE (tenant_id IS NULL);
+
+
+--
 -- Name: agent_delegation_rules agent_delegation_rules_source_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3686,6 +4576,30 @@ ALTER TABLE ONLY public.agent_tools
 
 
 --
+-- Name: agent_versions agent_versions_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_versions
+    ADD CONSTRAINT agent_versions_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES public.agents(id) ON DELETE CASCADE;
+
+
+--
+-- Name: agent_versions agent_versions_created_by_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_versions
+    ADD CONSTRAINT agent_versions_created_by_user_id_fkey FOREIGN KEY (created_by_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: agent_versions agent_versions_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_versions
+    ADD CONSTRAINT agent_versions_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
 -- Name: agents agents_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3822,6 +4736,38 @@ ALTER TABLE ONLY public.broadcast_campaigns
 
 
 --
+-- Name: broadcast_offers broadcast_offers_lead_record_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.broadcast_offers
+    ADD CONSTRAINT broadcast_offers_lead_record_id_fkey FOREIGN KEY (lead_record_id) REFERENCES public.lead_records(id) ON DELETE CASCADE;
+
+
+--
+-- Name: broadcast_offers broadcast_offers_payment_link_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.broadcast_offers
+    ADD CONSTRAINT broadcast_offers_payment_link_id_fkey FOREIGN KEY (payment_link_id) REFERENCES public.payment_links(id) ON DELETE SET NULL;
+
+
+--
+-- Name: broadcast_offers broadcast_offers_target_profile_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.broadcast_offers
+    ADD CONSTRAINT broadcast_offers_target_profile_id_fkey FOREIGN KEY (target_profile_id) REFERENCES public.customer_profiles(id) ON DELETE SET NULL;
+
+
+--
+-- Name: broadcast_offers broadcast_offers_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.broadcast_offers
+    ADD CONSTRAINT broadcast_offers_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
 -- Name: business_blueprints business_blueprints_created_by_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3838,6 +4784,62 @@ ALTER TABLE ONLY public.business_blueprints
 
 
 --
+-- Name: business_invoices business_invoices_customer_profile_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_invoices
+    ADD CONSTRAINT business_invoices_customer_profile_id_fkey FOREIGN KEY (customer_profile_id) REFERENCES public.customer_profiles(id) ON DELETE SET NULL;
+
+
+--
+-- Name: business_invoices business_invoices_lead_record_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_invoices
+    ADD CONSTRAINT business_invoices_lead_record_id_fkey FOREIGN KEY (lead_record_id) REFERENCES public.lead_records(id) ON DELETE SET NULL;
+
+
+--
+-- Name: business_invoices business_invoices_payment_transaction_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_invoices
+    ADD CONSTRAINT business_invoices_payment_transaction_id_fkey FOREIGN KEY (payment_transaction_id) REFERENCES public.payment_transactions(id) ON DELETE SET NULL;
+
+
+--
+-- Name: business_invoices business_invoices_pdf_file_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_invoices
+    ADD CONSTRAINT business_invoices_pdf_file_id_fkey FOREIGN KEY (pdf_file_id) REFERENCES public.generated_files(id) ON DELETE SET NULL;
+
+
+--
+-- Name: business_invoices business_invoices_quotation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_invoices
+    ADD CONSTRAINT business_invoices_quotation_id_fkey FOREIGN KEY (quotation_id) REFERENCES public.quotations(id) ON DELETE SET NULL;
+
+
+--
+-- Name: business_invoices business_invoices_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_invoices
+    ADD CONSTRAINT business_invoices_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
+-- Name: business_rules business_rules_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.business_rules
+    ADD CONSTRAINT business_rules_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
 -- Name: capability_matrix capability_matrix_blueprint_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3851,6 +4853,14 @@ ALTER TABLE ONLY public.capability_matrix
 
 ALTER TABLE ONLY public.capability_matrix
     ADD CONSTRAINT capability_matrix_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
+-- Name: catalog_items catalog_items_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_items
+    ADD CONSTRAINT catalog_items_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 
 --
@@ -3982,6 +4992,30 @@ ALTER TABLE ONLY public.documents
 
 
 --
+-- Name: email_delivery_logs email_delivery_logs_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_delivery_logs
+    ADD CONSTRAINT email_delivery_logs_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.conversations(id) ON DELETE SET NULL;
+
+
+--
+-- Name: email_delivery_logs email_delivery_logs_email_config_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_delivery_logs
+    ADD CONSTRAINT email_delivery_logs_email_config_id_fkey FOREIGN KEY (email_config_id) REFERENCES public.tenant_email_configs(id) ON DELETE SET NULL;
+
+
+--
+-- Name: email_delivery_logs email_delivery_logs_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.email_delivery_logs
+    ADD CONSTRAINT email_delivery_logs_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
 -- Name: email_drafts email_drafts_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4107,6 +5141,30 @@ ALTER TABLE ONLY public.flows
 
 ALTER TABLE ONLY public.generated_files
     ADD CONSTRAINT generated_files_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
+-- Name: growth_campaign_links growth_campaign_links_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.growth_campaign_links
+    ADD CONSTRAINT growth_campaign_links_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES public.agents(id) ON DELETE SET NULL;
+
+
+--
+-- Name: growth_campaign_links growth_campaign_links_catalog_item_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.growth_campaign_links
+    ADD CONSTRAINT growth_campaign_links_catalog_item_id_fkey FOREIGN KEY (catalog_item_id) REFERENCES public.catalog_items(id) ON DELETE SET NULL;
+
+
+--
+-- Name: growth_campaign_links growth_campaign_links_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.growth_campaign_links
+    ADD CONSTRAINT growth_campaign_links_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
 
 
 --
@@ -4318,6 +5376,70 @@ ALTER TABLE ONLY public.platform_incidents
 
 
 --
+-- Name: quotation_line_items quotation_line_items_catalog_item_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.quotation_line_items
+    ADD CONSTRAINT quotation_line_items_catalog_item_id_fkey FOREIGN KEY (catalog_item_id) REFERENCES public.catalog_items(id) ON DELETE SET NULL;
+
+
+--
+-- Name: quotation_line_items quotation_line_items_quotation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.quotation_line_items
+    ADD CONSTRAINT quotation_line_items_quotation_id_fkey FOREIGN KEY (quotation_id) REFERENCES public.quotations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: quotation_line_items quotation_line_items_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.quotation_line_items
+    ADD CONSTRAINT quotation_line_items_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
+-- Name: quotations quotations_customer_profile_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.quotations
+    ADD CONSTRAINT quotations_customer_profile_id_fkey FOREIGN KEY (customer_profile_id) REFERENCES public.customer_profiles(id) ON DELETE SET NULL;
+
+
+--
+-- Name: quotations quotations_lead_record_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.quotations
+    ADD CONSTRAINT quotations_lead_record_id_fkey FOREIGN KEY (lead_record_id) REFERENCES public.lead_records(id) ON DELETE SET NULL;
+
+
+--
+-- Name: quotations quotations_payment_link_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.quotations
+    ADD CONSTRAINT quotations_payment_link_id_fkey FOREIGN KEY (payment_link_id) REFERENCES public.payment_links(id) ON DELETE SET NULL;
+
+
+--
+-- Name: quotations quotations_pdf_file_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.quotations
+    ADD CONSTRAINT quotations_pdf_file_id_fkey FOREIGN KEY (pdf_file_id) REFERENCES public.generated_files(id) ON DELETE SET NULL;
+
+
+--
+-- Name: quotations quotations_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.quotations
+    ADD CONSTRAINT quotations_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
 -- Name: secret_vault_entries secret_vault_entries_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4390,11 +5512,59 @@ ALTER TABLE ONLY public.setup_questions
 
 
 --
+-- Name: social_channel_configs social_channel_configs_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.social_channel_configs
+    ADD CONSTRAINT social_channel_configs_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
+-- Name: social_channel_configs social_channel_configs_vault_secret_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.social_channel_configs
+    ADD CONSTRAINT social_channel_configs_vault_secret_id_fkey FOREIGN KEY (vault_secret_id) REFERENCES public.secret_vault_entries(id) ON DELETE SET NULL;
+
+
+--
+-- Name: tenant_api_keys tenant_api_keys_created_by_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tenant_api_keys
+    ADD CONSTRAINT tenant_api_keys_created_by_user_id_fkey FOREIGN KEY (created_by_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: tenant_api_keys tenant_api_keys_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tenant_api_keys
+    ADD CONSTRAINT tenant_api_keys_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
 -- Name: tenant_control_configs tenant_control_configs_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.tenant_control_configs
     ADD CONSTRAINT tenant_control_configs_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
+-- Name: tenant_email_configs tenant_email_configs_tenant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tenant_email_configs
+    ADD CONSTRAINT tenant_email_configs_tenant_id_fkey FOREIGN KEY (tenant_id) REFERENCES public.tenants(id) ON DELETE CASCADE;
+
+
+--
+-- Name: tenant_email_configs tenant_email_configs_vault_entry_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.tenant_email_configs
+    ADD CONSTRAINT tenant_email_configs_vault_entry_id_fkey FOREIGN KEY (vault_entry_id) REFERENCES public.secret_vault_entries(id) ON DELETE SET NULL;
 
 
 --
@@ -4750,6 +5920,19 @@ CREATE POLICY agent_tools_tenant_isolation ON public.agent_tools USING (((curren
 
 
 --
+-- Name: agent_versions; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_versions ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: agent_versions agent_versions_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY agent_versions_tenant_isolation ON public.agent_versions USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))));
+
+
+--
 -- Name: agents; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -4854,6 +6037,19 @@ CREATE POLICY broadcast_campaigns_tenant_isolation ON public.broadcast_campaigns
 
 
 --
+-- Name: broadcast_offers; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.broadcast_offers ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: broadcast_offers broadcast_offers_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY broadcast_offers_tenant_isolation ON public.broadcast_offers USING (((current_setting('app.current_tenant_id'::text, true) IS NULL) OR (current_setting('app.current_tenant_id'::text, true) = ''::text) OR (current_setting('app.current_tenant_id'::text, true) = 'superuser'::text) OR ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))));
+
+
+--
 -- Name: business_blueprints; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -4867,6 +6063,32 @@ CREATE POLICY business_blueprints_tenant_isolation ON public.business_blueprints
 
 
 --
+-- Name: business_invoices; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.business_invoices ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: business_invoices business_invoices_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY business_invoices_tenant_isolation ON public.business_invoices USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))));
+
+
+--
+-- Name: business_rules; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.business_rules ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: business_rules business_rules_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY business_rules_tenant_isolation ON public.business_rules USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))));
+
+
+--
 -- Name: capability_matrix; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -4877,6 +6099,19 @@ ALTER TABLE public.capability_matrix ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY capability_matrix_tenant_isolation ON public.capability_matrix USING (((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)));
+
+
+--
+-- Name: catalog_items; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.catalog_items ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: catalog_items catalog_items_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY catalog_items_tenant_isolation ON public.catalog_items USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))));
 
 
 --
@@ -4984,6 +6219,19 @@ CREATE POLICY documents_tenant_isolation ON public.documents USING (((current_se
 
 
 --
+-- Name: email_delivery_logs; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.email_delivery_logs ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: email_delivery_logs email_delivery_logs_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY email_delivery_logs_tenant_isolation ON public.email_delivery_logs USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))));
+
+
+--
 -- Name: email_drafts; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -5046,6 +6294,19 @@ ALTER TABLE public.generated_files ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY generated_files_tenant_isolation ON public.generated_files USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))));
+
+
+--
+-- Name: growth_campaign_links; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.growth_campaign_links ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: growth_campaign_links growth_campaign_links_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY growth_campaign_links_tenant_isolation ON public.growth_campaign_links USING (((current_setting('app.current_tenant_id'::text, true) IS NULL) OR (current_setting('app.current_tenant_id'::text, true) = ''::text) OR (current_setting('app.current_tenant_id'::text, true) = 'superuser'::text) OR ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))));
 
 
 --
@@ -5205,6 +6466,32 @@ CREATE POLICY platform_incidents_tenant_isolation ON public.platform_incidents U
 
 
 --
+-- Name: quotation_line_items; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.quotation_line_items ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: quotation_line_items quotation_line_items_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY quotation_line_items_tenant_isolation ON public.quotation_line_items USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))));
+
+
+--
+-- Name: quotations; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.quotations ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: quotations quotations_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY quotations_tenant_isolation ON public.quotations USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))));
+
+
+--
 -- Name: secret_vault_entries; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -5257,6 +6544,32 @@ CREATE POLICY setup_questions_tenant_isolation ON public.setup_questions USING (
 
 
 --
+-- Name: social_channel_configs; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.social_channel_configs ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: social_channel_configs social_channel_configs_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY social_channel_configs_tenant_isolation ON public.social_channel_configs USING (((current_setting('app.current_tenant_id'::text, true) IS NULL) OR (current_setting('app.current_tenant_id'::text, true) = ''::text) OR (current_setting('app.current_tenant_id'::text, true) = 'superuser'::text) OR ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))));
+
+
+--
+-- Name: tenant_api_keys; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.tenant_api_keys ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: tenant_api_keys tenant_api_keys_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY tenant_api_keys_tenant_isolation ON public.tenant_api_keys USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))));
+
+
+--
 -- Name: tenant_control_configs; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -5267,6 +6580,19 @@ ALTER TABLE public.tenant_control_configs ENABLE ROW LEVEL SECURITY;
 --
 
 CREATE POLICY tenant_control_configs_tenant_isolation ON public.tenant_control_configs USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))));
+
+
+--
+-- Name: tenant_email_configs; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.tenant_email_configs ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: tenant_email_configs tenant_email_configs_tenant_isolation; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY tenant_email_configs_tenant_isolation ON public.tenant_email_configs USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))));
 
 
 --
@@ -5305,7 +6631,7 @@ ALTER TABLE public.tenant_roles ENABLE ROW LEVEL SECURITY;
 -- Name: tenant_roles tenant_roles_tenant_isolation; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY tenant_roles_tenant_isolation ON public.tenant_roles USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))));
+CREATE POLICY tenant_roles_tenant_isolation ON public.tenant_roles USING (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((tenant_id IS NULL) AND (template_public = true) AND (is_active = true)) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true))))) WITH CHECK (((current_setting('app.is_superadmin'::text, true) = 'true'::text) OR ((NULLIF(current_setting('app.current_tenant_id'::text, true), ''::text) IS NOT NULL) AND ((tenant_id)::text = current_setting('app.current_tenant_id'::text, true)))));
 
 
 --
@@ -5442,5 +6768,5 @@ CREATE POLICY whatsapp_templates_tenant_isolation ON public.whatsapp_templates U
 -- PostgreSQL database dump complete
 --
 
-\unrestrict 17VxrdBebXC36rFeBNZit3s6WHkKrfcXn5nLha8JwbJUmioSvxDw5qk5FcnOR0y
+\unrestrict T3IHAfD7RnGemuUhHeUmAaiXYRWLXCClh96IvjXv7UcoZYTKvH3jbtzS78Z326h
 

@@ -886,17 +886,41 @@ async def ensure_5_industry_tenants(session: AsyncSession) -> None:
             )
         )
 
-        # 3. Seed Industry Roles
-        for r_key, r_name, r_desc in spec["roles"]:
+        # 3. Seed Industry Roles + Active Public Staff Roles + Default Public Role
+        from app.core.role_catalog import default_audience_limits, seed_roles_for_tenant
+        from app.database.models import TenantControlConfig
+
+        await seed_roles_for_tenant(session, tenant_id=tenant.id, industry=key, overwrite_default=False)
+        existing_r_keys = {
+            r.role_key
+            for r in (
+                await session.execute(select(TenantRole).where(TenantRole.tenant_id == tenant.id))
+            ).scalars().all()
+        }
+        first_role_key = spec["roles"][0][0] if spec["roles"] else "customer"
+        for idx, (r_key, r_name, r_desc) in enumerate(spec["roles"]):
+            if r_key in existing_r_keys:
+                continue
             session.add(
                 TenantRole(
                     tenant_id=tenant.id,
                     role_key=r_key,
                     display_name=r_name,
+                    role_scope="audience",
                     industry=key,
                     description=r_desc,
+                    is_default_public=(idx == 0),
+                    is_active=True,
+                    limits_json=default_audience_limits(r_key),
                 )
             )
+        ctrl_check = (
+            await session.execute(select(TenantControlConfig).where(TenantControlConfig.tenant_id == tenant.id))
+        ).scalar_one_or_none()
+        if ctrl_check is None:
+            session.add(TenantControlConfig(tenant_id=tenant.id, default_public_role=first_role_key))
+        elif not ctrl_check.default_public_role or ctrl_check.default_public_role == "customer":
+            ctrl_check.default_public_role = first_role_key
 
         # 4. Seed Role-Scoped RAG Knowledge Groups + Ingest Real Documents
         await _ensure_tenant_rag_groups(

@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from app.auth.deps import AuthContext, require_superadmin, require_tenant
+from app.auth.deps import AuthContext, require_permission, require_superadmin, require_tenant
 from app.database.models import (
     Agent,
     AgentRunLog,
@@ -206,7 +206,7 @@ async def execute_autonomous_agent_task(
 @router.post("", response_model=AgentOut, status_code=status.HTTP_201_CREATED)
 async def create_agent(
     body: CreateAgentRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("agents", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> AgentOut:
     """Create a new AI agent scoped to the active tenant."""
@@ -448,7 +448,7 @@ async def list_tenant_global_templates(
 @router.post("/global-templates/{template_id}/clone", response_model=AgentOut, status_code=status.HTTP_201_CREATED)
 async def clone_global_template_to_tenant(
     template_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("agents", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> AgentOut:
     """Copy a Superadmin Global Agent Template into the tenant's own account with {{business_name}} replaced."""
@@ -616,7 +616,7 @@ async def get_agent(
 async def update_agent(
     agent_id: UUID,
     body: UpdateAgentRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("agents", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> AgentOut:
     """Update agent configuration, persona, dual-model routing, and background schedule."""
@@ -688,7 +688,7 @@ async def update_agent(
 @router.delete("/{agent_id}")
 async def delete_tenant_agent(
     agent_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("agents", "delete")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     """Delete an agent owned by the current tenant (cannot delete Global Superadmin templates)."""

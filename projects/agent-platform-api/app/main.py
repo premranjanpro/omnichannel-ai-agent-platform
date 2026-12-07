@@ -9,12 +9,14 @@ from app.admin.router import router as admin_router
 from app.agents.router import router as agents_router
 from app.ai_coach.router import router as ai_coach_router
 from app.auth.router import router as auth_router
+from app.autopilot.readiness_router import router as readiness_router
 from app.autopilot.router import router as autopilot_router
 from app.billing_cost.router import router as cost_ledger_router
 from app.campaigns.router import router as campaigns_router
 from app.channels.public.router import router as public_router
 from app.channels.voice.router import router as voice_router
 from app.channels.whatsapp.router import router as whatsapp_router
+from app.commerce.router import router as commerce_router
 from app.contacts.router import router as contacts_router
 from app.conversations.router import router as conversations_router
 from app.core.config import get_settings, validate_production_settings
@@ -31,10 +33,12 @@ from app.delegation.router import router as delegation_router
 from app.email.router import router as email_config_router
 from app.feedback.router import router as feedback_router
 from app.files.router import router as files_router
+from app.growth.router import router as growth_router
 from app.heartbeats.router import router as heartbeats_router
 from app.incidents.router import router as incidents_router
 from app.integrations.router import router as integrations_router
 from app.mcp.router import router as mcp_hub_router
+from app.mcp.v2_router import router as mcp_v2_router
 from app.models_registry.router import router as models_router
 from app.ops.router import router as ops_router
 from app.orchestration.router import router as orchestration_router
@@ -151,6 +155,9 @@ async def lifespan(_app: FastAPI):
             await ensure_5_industry_tenants(session)
             await ensure_global_agent_templates(session)
             await ensure_global_kb_and_flow_templates(session)
+            from app.core.role_catalog import ensure_global_role_templates
+
+            await ensure_global_role_templates(session)
     except Exception:
         # Allow app import / health checks even if DB is started separately
         pass
@@ -387,8 +394,12 @@ def create_app() -> FastAPI:
     app.include_router(incidents_router)
     app.include_router(heartbeats_router)
     app.include_router(mcp_hub_router)
+    app.include_router(mcp_v2_router)
     app.include_router(orchestration_router)
     app.include_router(autopilot_router)
+    app.include_router(readiness_router)
+    app.include_router(commerce_router)
+    app.include_router(growth_router)
 
     return app
 

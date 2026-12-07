@@ -68,7 +68,11 @@ async def register_tenant(
     db.add_all([user, tenant])
     await db.flush()
 
-    from app.database.models import PlatformDefaultConfig, TenantControlConfig, TenantRole, TenantUsageQuota
+    from app.core.role_catalog import seed_roles_for_tenant
+    from app.database.models import PlatformDefaultConfig, TenantControlConfig, TenantUsageQuota
+
+    ind_clean = (body.industry or "general").strip().lower() or "general"
+    tenant.industry = ind_clean
 
     default_cfg = (
         await db.execute(select(PlatformDefaultConfig).where(PlatformDefaultConfig.key == "default"))
@@ -104,23 +108,11 @@ async def register_tenant(
         action="tenant.registered",
         target_type="tenant",
         target_id=str(tenant.id),
-        details_json={"tenant_slug": tenant.slug, "owner_email": email, "plan": default_plan},
+        details_json={"tenant_slug": tenant.slug, "owner_email": email, "plan": default_plan, "industry": ind_clean},
     )
-    default_role_customer = TenantRole(
-        tenant_id=tenant.id,
-        role_key="customer",
-        display_name="Customer (Default Public)",
-        industry="general",
-        description="Default user type for public registration & general inquiries",
-    )
-    default_role_partner = TenantRole(
-        tenant_id=tenant.id,
-        role_key="partner",
-        display_name="Partner / Vendor",
-        industry="general",
-        description="External business partner or vendor",
-    )
-    db.add_all([membership, quota_row, ctrl_row, default_role_customer, default_role_partner, audit])
+    db.add_all([membership, quota_row, ctrl_row, audit])
+    await db.flush()
+    await seed_roles_for_tenant(db, tenant_id=tenant.id, industry=ind_clean, overwrite_default=True)
     await db.commit()
 
     code = email_verify_otp_store.issue(f"verify:{email}")
@@ -295,8 +287,10 @@ async def get_me(auth: AuthContext = Depends(get_current_auth)) -> MeResponse:
         active_tenant_id=auth.tenant.id if auth.tenant else None,
         active_tenant_slug=auth.tenant.slug if auth.tenant else None,
         role=auth.role,
+        role_display_name=auth.role_display_name,
         allowed_menus=auth.allowed_menus,
         menu_permissions=auth.menu_permissions,
+        role_limits=auth.role_limits,
         impersonated_by=auth.impersonated_by,
     )
 

@@ -53,6 +53,11 @@ class VerifyOtpRequest(BaseModel):
     name: str = Field(default="", max_length=120)
 
 
+class PublicPasswordLoginRequest(BaseModel):
+    identifier: str = Field(min_length=3, max_length=160)
+    password: str = Field(min_length=4, max_length=128)
+
+
 async def _resolve_public_agent(db: AsyncSession, public_slug: str) -> tuple[Agent, Tenant]:
     res = await db.execute(
         select(Agent, Tenant)
@@ -102,6 +107,25 @@ def _build_ui_cards(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "title": f"Pay INR {res.get('amount_inr')}",
                     "status": res.get("status", "created"),
                     "link": res.get("short_url"),
+                }
+            )
+        elif isinstance(res, dict) and res.get("quote_number"):
+            cards.append(
+                {
+                    "type": "quotation",
+                    "title": f"Quote {res.get('quote_number')} (INR {int(res.get('total_minor', 0)) / 100.0:,.2f})",
+                    "status": str(res.get("status", "quoted")),
+                    "link": res.get("payment_url") or "",
+                    "pdf_url": res.get("pdf_url") or "",
+                }
+            )
+        elif isinstance(res, dict) and res.get("invoice_number"):
+            cards.append(
+                {
+                    "type": "invoice",
+                    "title": f"Invoice {res.get('invoice_number')}",
+                    "status": str(res.get("status", "paid")),
+                    "pdf_url": res.get("pdf_url") or "",
                 }
             )
     return cards
@@ -200,8 +224,24 @@ async def get_public_agent_info(
     public_slug: str,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Return safe public metadata and dynamic starter quick-replies for /chat/{public_slug}."""
+    """Return safe public metadata, tenant's industry default public role, and starter quick-replies."""
+    from app.database.models import TenantControlConfig, TenantRole
+
     agent, tenant = await _resolve_public_agent(db, public_slug)
+    ctrl = (
+        await db.execute(select(TenantControlConfig).where(TenantControlConfig.tenant_id == tenant.id))
+    ).scalar_one_or_none()
+    default_role = (ctrl.default_public_role if ctrl and ctrl.default_public_role else "customer").strip().lower()
+    role_row = (
+        await db.execute(
+            select(TenantRole).where(
+                TenantRole.tenant_id == tenant.id,
+                TenantRole.role_key == default_role,
+            )
+        )
+    ).scalar_one_or_none()
+    allowed_preview_roles = list({"all", default_role, "customer"})
+
     kb_names = list(
         (
             await db.execute(
@@ -209,7 +249,7 @@ async def get_public_agent_info(
                 .join(AgentKnowledgeBase, AgentKnowledgeBase.knowledge_base_id == KnowledgeBase.id)
                 .where(
                     AgentKnowledgeBase.agent_id == agent.id,
-                    KnowledgeBase.audience_role.in_(["all", "customer", "patient", "student"]),
+                    KnowledgeBase.audience_role.in_(allowed_preview_roles),
                 )
                 .limit(2)
             )
@@ -223,7 +263,7 @@ async def get_public_agent_info(
                 .where(
                     AgentTool.agent_id == agent.id,
                     ApiTool.status == "approved",
-                    ApiTool.audience_role.in_(["all", "customer", "patient", "student"]),
+                    ApiTool.audience_role.in_(allowed_preview_roles),
                 )
                 .limit(2)
             )
@@ -243,6 +283,8 @@ async def get_public_agent_info(
         "tenant_slug": tenant.slug,
         "brand_color": tenant.brand_color,
         "brand_logo_url": tenant.brand_logo_url,
+        "default_public_role": default_role,
+        "default_public_role_name": role_row.display_name if role_row else default_role.replace("_", " ").title(),
         "quick_replies": quick_replies[:4],
     }
 
@@ -292,33 +334,122 @@ async def verify_customer_otp(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired OTP",
         )
-    from app.database.models import TenantControlConfig
+    from app.database.models import TenantControlConfig, TenantRole
 
     ctrl = (
         await db.execute(select(TenantControlConfig).where(TenantControlConfig.tenant_id == tenant.id))
     ).scalar_one_or_none()
-    default_role = ctrl.default_public_role if ctrl else "customer"
+    default_role = (ctrl.default_public_role if ctrl and ctrl.default_public_role else "customer").strip().lower()
 
     profile = await get_or_create_customer_profile(
         db, tenant_id=tenant.id, external_user_id=ident, channel="web_public"
     )
-    if not profile.audience_role or profile.audience_role == "customer":
+    if not profile.audience_role:
         profile.audience_role = default_role
     if body.name.strip() and (not profile.display_name or profile.display_name == profile.external_user_id):
         profile.display_name = body.name.strip()
     if ident.lstrip("+").isdigit() and not profile.phone:
         profile.phone = ident
+
+    role_row = (
+        await db.execute(
+            select(TenantRole).where(
+                TenantRole.tenant_id == tenant.id,
+                TenantRole.role_key == profile.audience_role,
+            )
+        )
+    ).scalar_one_or_none()
+    if role_row is not None and not role_row.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Role '{role_row.display_name}' is currently deactivated",
+        )
     await db.commit()
 
     canonical_id = profile.external_user_id
     token = create_customer_token(
-        tenant_id=tenant.id, public_slug=agent.public_slug, customer_id=canonical_id
+        tenant_id=tenant.id,
+        public_slug=agent.public_slug,
+        customer_id=canonical_id,
+        role=profile.audience_role,
     )
     return {
         "customer_token": token,
         "verified_identifier": canonical_id,
         "customer_name": profile.display_name or canonical_id,
         "audience_role": profile.audience_role,
+        "role_display_name": role_row.display_name if role_row else profile.audience_role.replace("_", " ").title(),
+        "role_limits": dict(role_row.limits_json or {}) if role_row else {},
+        "token_type": "bearer",
+    }
+
+
+@router.post("/auth/{public_slug}/login")
+async def login_customer_password(
+    public_slug: str,
+    body: PublicPasswordLoginRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Authenticate an existing customer/driver/doctor/student by password & strictly follow their role."""
+    from app.core.security import verify_password
+    from app.customers.service import canonical_phone_digits
+    from app.database.models import CustomerProfile, TenantRole
+
+    agent, tenant = await _resolve_public_agent(db, public_slug)
+    ident = body.identifier.strip().lower()
+    target_digits = canonical_phone_digits(ident)
+
+    candidates = (
+        await db.execute(select(CustomerProfile).where(CustomerProfile.tenant_id == tenant.id))
+    ).scalars().all()
+    profile: CustomerProfile | None = None
+    for cand in candidates:
+        if (
+            cand.external_user_id.lower() == ident
+            or (cand.email and cand.email.lower() == ident)
+            or (cand.phone and cand.phone.lower() == ident)
+            or (target_digits and len(target_digits) >= 10 and (
+                canonical_phone_digits(cand.phone) == target_digits
+                or canonical_phone_digits(cand.external_user_id) == target_digits
+            ))
+        ):
+            profile = cand
+            break
+
+    if profile is None or not profile.password_hash or not verify_password(body.password, profile.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid mobile/email or password",
+        )
+
+    user_role = (profile.audience_role or "customer").strip().lower()
+    role_row = (
+        await db.execute(
+            select(TenantRole).where(
+                TenantRole.tenant_id == tenant.id,
+                TenantRole.role_key == user_role,
+            )
+        )
+    ).scalar_one_or_none()
+    if role_row is not None and not role_row.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Role '{role_row.display_name}' is currently deactivated",
+        )
+
+    token = create_customer_token(
+        tenant_id=tenant.id,
+        public_slug=agent.public_slug,
+        customer_id=profile.external_user_id,
+        role=user_role,
+    )
+    return {
+        "customer_token": token,
+        "verified_identifier": profile.external_user_id,
+        "customer_name": profile.display_name or profile.external_user_id,
+        "audience_role": user_role,
+        "role_display_name": role_row.display_name if role_row else user_role.replace("_", " ").title(),
+        "role_limits": dict(role_row.limits_json or {}) if role_row else {},
         "token_type": "bearer",
     }
 
@@ -445,6 +576,7 @@ async def public_chat(
         "ui_cards": _build_ui_cards(res.actions_performed),
         "ui_blocks": ui_blocks,
         "verified_customer": verified_customer,
+        "audience_role": resolved_role,
         "paused_for_human": res.paused_for_human,
         "feedback_prompt": feedback_prompt,
     }

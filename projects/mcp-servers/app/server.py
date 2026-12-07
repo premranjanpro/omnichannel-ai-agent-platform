@@ -236,11 +236,12 @@ async def log_tenant_tool_check(
 
         exec_log = ToolExecution(
             tenant_id=tenant.id,
-            api_tool_id=tool.id,
-            request_payload=arguments or {},
-            response_status=200,
-            response_payload={"verified_by": "mcp_server"},
+            tool_id=tool.id,
+            tool_name=tool.name,
+            arguments_json=arguments or {},
             status="verified",
+            response_summary="Verified by standalone MCP server",
+            selection_reason="mcp_server_tool_check",
         )
         db.add(exec_log)
         await db.commit()
@@ -335,9 +336,41 @@ def customer_support_prompt(industry: str = "general", language: str = "en") -> 
     )
 
 
+@mcp_server.tool()
+async def read_business_resource_v2(
+    api_key: str,
+    uri: str = "business://brain",
+) -> dict[str, Any]:
+    """Read a self-describing MCP v2 resource (business://brain, business://records/schema, business://analytics/today)."""
+    from app.mcp.universal_v2 import authenticate_tenant_api_key, read_mcp_resource
+
+    async with get_session() as db:
+        ctx = await authenticate_tenant_api_key(db, api_key)
+        data = await read_mcp_resource(db, ctx, uri)
+        await db.commit()
+        return data
+
+
+@mcp_server.tool()
+async def call_universal_tool_v2(
+    api_key: str,
+    tool_name: str,
+    arguments: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Execute any Universal MCP v2 tool via central commerce/registry engine using a scoped TenantApiKey."""
+    from app.mcp.universal_v2 import authenticate_tenant_api_key, call_mcp_tool
+
+    async with get_session() as db:
+        ctx = await authenticate_tenant_api_key(db, api_key)
+        res = await call_mcp_tool(db, ctx, tool_name, arguments or {})
+        await db.commit()
+        return res
+
+
 def build_authenticated_http_app():
     """Wrap MCP Streamable HTTP ASGI app with Bearer / X-MCP-Secret auth when MCP_SHARED_SECRET is set."""
     import hmac
+
     from starlette.middleware.base import BaseHTTPMiddleware
     from starlette.responses import JSONResponse
 

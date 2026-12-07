@@ -96,7 +96,7 @@ class SearchHitOut(BaseModel):
 @router.post("/knowledge-bases", response_model=KBOut, status_code=status.HTTP_201_CREATED)
 async def create_knowledge_base(
     body: CreateKBRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> KBOut:
     assert auth.tenant is not None
@@ -175,7 +175,7 @@ async def list_global_kb_templates(
 @router.post("/knowledge-bases/global-templates/{kb_id}/clone", response_model=KBOut, status_code=status.HTTP_201_CREATED)
 async def clone_global_kb_template(
     kb_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> KBOut:
     """Copy a Superadmin Global Knowledge Base (with documents & chunks) into the tenant's account."""
@@ -304,7 +304,7 @@ async def update_admin_global_kb_template(
 
 @router.get("/knowledge-bases", response_model=list[KBOut])
 async def list_knowledge_bases(
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[KBOut]:
     assert auth.tenant is not None
@@ -372,7 +372,7 @@ async def list_knowledge_bases(
 async def upload_document(
     kb_id: UUID,
     file: UploadFile = File(...),
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> DocumentUploadResponse:
     assert auth.tenant is not None
@@ -613,7 +613,7 @@ async def ingest_website_url(
 async def attach_kb_to_agent(
     agent_id: UUID,
     kb_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     assert auth.tenant is not None
@@ -653,7 +653,7 @@ async def attach_kb_to_agent(
 @router.get("/agents/{agent_id}/knowledge-bases")
 async def list_agent_knowledge_bases(
     agent_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, str]]:
     """List knowledge bases attached to an agent."""
@@ -678,7 +678,7 @@ async def list_agent_knowledge_bases(
 async def detach_kb_from_agent(
     agent_id: UUID,
     kb_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "delete")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     """Detach a knowledge base from an agent."""
@@ -702,7 +702,7 @@ async def detach_kb_from_agent(
 async def search_knowledge_base(
     kb_id: UUID,
     body: SearchRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[SearchHitOut]:
     assert auth.tenant is not None
@@ -741,7 +741,7 @@ async def search_knowledge_base(
 async def update_knowledge_base(
     kb_id: UUID,
     body: UpdateKBRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> KBOut:
     assert auth.tenant is not None
@@ -785,7 +785,7 @@ async def update_knowledge_base(
 @router.delete("/knowledge-bases/{kb_id}")
 async def delete_knowledge_base(
     kb_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "delete")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     assert auth.tenant is not None
@@ -817,7 +817,7 @@ async def delete_knowledge_base(
 async def paste_text_to_kb(
     kb_id: UUID,
     body: PasteTextRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "add")),
     db: AsyncSession = Depends(get_db),
 ) -> DocumentUploadResponse:
     """Ingest pasted FAQ / policy / product text directly into a RAG Knowledge Group."""
@@ -893,7 +893,7 @@ async def paste_text_to_kb(
 async def get_document_chunks(
     kb_id: UUID,
     doc_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, object]]:
     assert auth.tenant is not None
@@ -923,7 +923,7 @@ async def get_document_chunks(
 async def delete_document_from_kb(
     kb_id: UUID,
     doc_id: UUID,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "delete")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     assert auth.tenant is not None
@@ -1017,7 +1017,7 @@ async def _reindex_single_kb(
 async def reindex_knowledge_base(
     kb_id: UUID,
     body: ReindexRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     """Upgrade a Knowledge Group's chunks to live embeddings (or re-index with selected provider)."""
@@ -1041,7 +1041,7 @@ async def reindex_knowledge_base(
 @router.post("/knowledge-bases/reindex-all")
 async def reindex_all_knowledge_bases(
     body: ReindexRequest,
-    auth: AuthContext = Depends(require_tenant),
+    auth: AuthContext = Depends(require_permission("rag", "edit")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
     """1-click upgrade all tenant Knowledge Groups from mock to live embeddings when API key is configured."""

@@ -3,6 +3,8 @@ import hmac
 from typing import Any
 from uuid import uuid4
 
+import httpx
+
 SUPPORTED_PROVIDERS = ("razorpay", "stripe", "cashfree", "phonepe", "payu", "paypal")
 
 GATEWAY_ENDPOINTS: dict[str, dict[str, str]] = {
@@ -23,9 +25,81 @@ def create_gateway_order(
     currency: str,
     short_code: str,
     credentials: dict[str, Any],
+    description: str = "",
+    payer_name: str = "",
+    payer_email: str = "",
+    payer_phone: str = "",
 ) -> dict[str, str]:
-    """Create a provider order/session using Test or Live endpoint configuration."""
+    """Create a real Razorpay/Stripe Payment Link when live keys are configured, else local hosted checkout."""
     api_base = GATEWAY_ENDPOINTS[provider][mode]
+    api_key = str(credentials.get("api_key") or "").strip()
+    api_secret = str(credentials.get("api_secret") or "").strip()
+    is_real_key = bool(api_key) and not api_key.startswith(("mock", "test_dummy", "demo_"))
+
+    # Live Razorpay Payment Link API
+    if provider == "razorpay" and is_real_key and api_secret and api_key.startswith("rzp_"):
+        try:
+            resp = httpx.post(
+                f"{api_base}/payment_links",
+                auth=(api_key, api_secret),
+                json={
+                    "amount": int(amount_minor),
+                    "currency": currency.upper(),
+                    "description": description or f"Payment {short_code}",
+                    "reference_id": short_code,
+                    "customer": {
+                        "name": payer_name or "Customer",
+                        "email": payer_email or None,
+                        "contact": payer_phone or None,
+                    },
+                    "notify": {"sms": bool(payer_phone), "email": bool(payer_email)},
+                },
+                timeout=12.0,
+            )
+            if resp.status_code in {200, 201}:
+                data = resp.json()
+                return {
+                    "provider": provider,
+                    "mode": mode,
+                    "api_base": api_base,
+                    "provider_order_id": str(data.get("id") or f"plink_{short_code}"),
+                    "checkout_url": str(data.get("short_url") or f"/pay/{short_code}"),
+                    "has_key": "True",
+                }
+        except Exception:
+            pass
+
+    # Live Stripe Payment Link / Checkout Session API
+    if provider == "stripe" and is_real_key and api_key.startswith("sk_"):
+        try:
+            resp = httpx.post(
+                f"{api_base}/checkout/sessions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                data={
+                    "mode": "payment",
+                    "success_url": f"https://localhost:5174/pay/{short_code}?status=paid",
+                    "cancel_url": f"https://localhost:5174/pay/{short_code}?status=cancelled",
+                    "line_items[0][price_data][currency]": currency.lower(),
+                    "line_items[0][price_data][unit_amount]": str(int(amount_minor)),
+                    "line_items[0][price_data][product_data][name]": description or f"Payment {short_code}",
+                    "line_items[0][quantity]": "1",
+                    "client_reference_id": short_code,
+                },
+                timeout=12.0,
+            )
+            if resp.status_code in {200, 201}:
+                data = resp.json()
+                return {
+                    "provider": provider,
+                    "mode": mode,
+                    "api_base": api_base,
+                    "provider_order_id": str(data.get("id") or f"cs_{short_code}"),
+                    "checkout_url": str(data.get("url") or f"/pay/{short_code}"),
+                    "has_key": "True",
+                }
+        except Exception:
+            pass
+
     order_id = f"ord_{provider}_{mode}_{uuid4().hex[:10]}"
     return {
         "provider": provider,
@@ -33,7 +107,7 @@ def create_gateway_order(
         "api_base": api_base,
         "provider_order_id": order_id,
         "checkout_url": f"/pay/{short_code}?provider={provider}&order={order_id}",
-        "has_key": str(bool(credentials.get("api_key"))),
+        "has_key": str(bool(api_key)),
     }
 
 

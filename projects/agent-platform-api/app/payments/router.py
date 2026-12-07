@@ -358,6 +358,10 @@ async def initiate_checkout_payment(
         currency=link.currency,
         short_code=link.short_code,
         credentials=creds,
+        description=link.description,
+        payer_name=link.payer_name,
+        payer_email=link.payer_email,
+        payer_phone=link.payer_phone,
     )
     tx = PaymentTransaction(
         payment_link_id=link.id,
@@ -412,6 +416,17 @@ async def receive_payment_webhook(
     payload = await request.json()
     provider_order_id = str(payload.get("provider_order_id") or "")
     provider_payment_id = str(payload.get("provider_payment_id") or "")
+    # Support native Razorpay & Stripe webhook payload structures seamlessly
+    if not provider_order_id or not provider_payment_id:
+        rzp_pay = (payload.get("payload") or {}).get("payment", {}).get("entity") or {}
+        rzp_plink = (payload.get("payload") or {}).get("payment_link", {}).get("entity") or {}
+        stripe_obj = (payload.get("data") or {}).get("object") or {}
+        provider_order_id = provider_order_id or str(
+            rzp_plink.get("id") or rzp_pay.get("order_id") or stripe_obj.get("id") or ""
+        )
+        provider_payment_id = provider_payment_id or str(
+            rzp_pay.get("id") or stripe_obj.get("payment_intent") or stripe_obj.get("id") or ""
+        )
     if not provider_order_id or not provider_payment_id:
         raise HTTPException(status_code=400, detail="Missing provider_order_id or provider_payment_id")
 
@@ -473,6 +488,14 @@ async def receive_payment_webhook(
             else:
                 quota.plan = plan
                 quota.monthly_token_limit = 1_000_000 if plan == "enterprise" else 500_000
+        elif link.purpose == "broadcast_offer_claim":
+            from app.growth.service import settle_broadcast_offer_payment
+
+            await settle_broadcast_offer_payment(db, link=link, tx=tx)
+        else:
+            from app.commerce.quotation_service import settle_commerce_payment_for_link
+
+            await settle_commerce_payment_for_link(db, link=link, tx=tx)
 
         db.add(
             AuditLog(

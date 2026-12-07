@@ -1,11 +1,12 @@
 from dataclasses import dataclass, field
+from typing import Any
 from uuid import UUID
 
 import jwt
 from app.core.governance import build_menu_permissions, enforce_tenant_governance, extract_client_ip
 from app.core.rate_limit import tenant_api_limiter
 from app.core.security import decode_access_token
-from app.database.models import Tenant, TenantMembership, TenantUsageQuota, User
+from app.database.models import Tenant, TenantMembership, TenantRole, TenantUsageQuota, User
 from app.database.session import get_db, set_tenant_rls_context
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -23,8 +24,10 @@ class AuthContext:
     impersonated_by: UUID | None = None
     allowed_menus: list[str] = field(default_factory=lambda: ["*"])
     menu_permissions: dict[str, list[str]] = field(
-        default_factory=lambda: {"*": ["read", "add", "edit"]}
+        default_factory=lambda: {"*": ["read", "add", "edit", "delete"]}
     )
+    role_limits: dict[str, Any] = field(default_factory=dict)
+    role_display_name: str = ""
 
 
 async def get_current_auth(
@@ -69,7 +72,9 @@ async def get_current_auth(
     impersonated_by = UUID(impersonated_by_raw) if impersonated_by_raw else None
 
     allowed_menus: list[str] = ["*"]
-    menu_permissions: dict[str, list[str]] = {"*": ["read", "add", "edit"]}
+    menu_permissions: dict[str, list[str]] = {"*": ["read", "add", "edit", "delete"]}
+    role_limits: dict[str, Any] = {}
+    role_display_name: str = ""
     client_ip = extract_client_ip(request)
     if tenant_id_raw:
         tenant = await db.get(Tenant, UUID(tenant_id_raw))
@@ -105,12 +110,52 @@ async def get_current_auth(
                     detail="User is not a member of this tenant",
                 )
             role = membership.role
-            allowed_menus = ["*"] if role == "owner" else list(membership.allowed_menus_json or ["*"])
+            t_role = (
+                await db.execute(
+                    select(TenantRole).where(
+                        TenantRole.tenant_id == tenant.id,
+                        TenantRole.role_key == role,
+                    )
+                )
+            ).scalar_one_or_none()
+            if t_role is not None:
+                if not t_role.is_active:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail=f"Role '{role}' is deactivated by tenant administrator",
+                    )
+                role_limits = dict(t_role.limits_json or {})
+                role_display_name = t_role.display_name or role
+
+            raw_role_perms = (dict(t_role.menu_permissions_json or {}) if t_role else {})
+            explicit_member_perms = dict(membership.menu_permissions_json or {}) or None
+            if explicit_member_perms is None and raw_role_perms:
+                explicit_member_perms = raw_role_perms
+
+            if role == "owner":
+                allowed_menus = ["*"]
+            elif membership.allowed_menus_json and membership.allowed_menus_json != ["*"]:
+                allowed_menus = list(membership.allowed_menus_json)
+            elif explicit_member_perms and "*" not in explicit_member_perms:
+                allowed_menus = list(explicit_member_perms.keys())
+            else:
+                allowed_menus = list(membership.allowed_menus_json or ["*"])
+
             menu_permissions = build_menu_permissions(
                 role=role,
                 allowed_menus=allowed_menus,
-                explicit_perms=membership.menu_permissions_json or None,
+                explicit_perms=explicit_member_perms,
             )
+
+            # Enforce role ceiling: if TenantRole defines explicit limits, strip exceeding actions
+            if role != "owner" and t_role is not None:
+                if role_limits.get("can_delete_records") is False:
+                    menu_permissions = {
+                        k: [a for a in acts if a != "delete"]
+                        for k, acts in menu_permissions.items()
+                    }
+                if role_limits.get("can_modify_rag") is False and "rag" in menu_permissions:
+                    menu_permissions["rag"] = [a for a in menu_permissions["rag"] if a == "read"]
 
     request.state.audit_tenant_id = tenant.id if tenant else None
     request.state.audit_user_id = user.id
@@ -123,6 +168,8 @@ async def get_current_auth(
         impersonated_by=impersonated_by,
         allowed_menus=allowed_menus,
         menu_permissions=menu_permissions,
+        role_limits=role_limits,
+        role_display_name=role_display_name,
     )
 
 
@@ -168,11 +215,28 @@ async def require_superadmin(
 
 
 def require_permission(menu_key: str, action: str = "read"):
-    """Enforce per-menu granular action permission (`read`, `add`, or `edit`)."""
+    """Enforce per-menu granular action permission (`read`, `add`, `edit`, or `delete`) + role limits."""
 
     async def _dependency(auth: AuthContext = Depends(require_tenant)) -> AuthContext:
         if auth.user.is_superadmin or auth.role == "owner":
             return auth
+        limits = auth.role_limits or {}
+        if action == "delete" and limits.get("can_delete_records") is False:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Role limit: record deletion is disabled for this role",
+            )
+        if menu_key == "rag" and action in {"add", "edit", "delete"} and limits.get("can_modify_rag") is False:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Role limit: RAG knowledge modification is disabled for this role",
+            )
+        if menu_key == "roles" and action in {"add", "edit", "delete"} and limits.get("can_manage_roles") is False:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Role limit: role management is disabled for this role",
+            )
+
         perms = auth.menu_permissions or {}
         if "*" in perms:
             actions = perms["*"]
@@ -182,7 +246,9 @@ def require_permission(menu_key: str, action: str = "read"):
             return auth
         # Backward compatibility if only allowed_menus was populated
         if not perms and ("*" in (auth.allowed_menus or []) or menu_key in (auth.allowed_menus or [])):
-            if auth.role != "viewer" or action == "read":
+            if auth.role == "viewer" and action == "read":
+                return auth
+            if auth.role != "viewer" and action in {"read", "add", "edit"}:
                 return auth
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

@@ -16,6 +16,7 @@ export default function AuthScreen({ authMode, setAuthMode, onAuthenticated }: A
   const [signupTenantName, setSignupTenantName] = useState('');
   const [signupTenantSlug, setSignupTenantSlug] = useState('');
   const [signupFullName, setSignupFullName] = useState('');
+  const [signupIndustry, setSignupIndustry] = useState('general');
   const [authError, setAuthError] = useState('');
   const [authInfoMsg, setAuthInfoMsg] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
@@ -50,6 +51,7 @@ export default function AuthScreen({ authMode, setAuthMode, onAuthenticated }: A
           full_name: signupFullName,
           email: email.trim(),
           password,
+          industry: signupIndustry,
         }),
       });
       onAuthenticated(res.access_token);
@@ -162,6 +164,19 @@ export default function AuthScreen({ authMode, setAuthMode, onAuthenticated }: A
           <form onSubmit={handleSignup} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <input value={signupTenantName} onChange={(e) => setSignupTenantName(e.target.value)} placeholder="Business / Workspace Name" required />
             <input value={signupTenantSlug} onChange={(e) => setSignupTenantSlug(e.target.value)} placeholder="Workspace Slug (e.g. acme-dental)" required />
+            <select value={signupIndustry} onChange={(e) => setSignupIndustry(e.target.value)} aria-label="Business Industry">
+              <option value="general">General Business (Default chat role: Customer)</option>
+              <option value="cab">Cab &amp; Mobility (Default chat role: Passenger / Rider)</option>
+              <option value="hospital">Hospital &amp; Clinic (Default chat role: Patient)</option>
+              <option value="school">School &amp; EdTech (Default chat role: Parent / Guardian)</option>
+              <option value="hotel">Hotel &amp; Hospitality (Default chat role: Hotel Guest)</option>
+              <option value="ecommerce">E-Commerce &amp; Retail (Default chat role: Shopper / Customer)</option>
+              <option value="salon">Salon &amp; Spa (Default chat role: Salon Client)</option>
+              <option value="realestate">Real Estate (Default chat role: Property Buyer / Tenant)</option>
+              <option value="finance">Finance &amp; Loans (Default chat role: Applicant)</option>
+              <option value="travel">Travel &amp; Tours (Default chat role: Traveler / Tourist)</option>
+              <option value="auto">Auto &amp; EV Service (Default chat role: Vehicle Owner)</option>
+            </select>
             <input value={signupFullName} onChange={(e) => setSignupFullName(e.target.value)} placeholder="Your Full Name" required />
             <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Work Email" required />
             <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" required />

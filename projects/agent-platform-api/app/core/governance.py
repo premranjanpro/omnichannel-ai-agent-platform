@@ -147,19 +147,24 @@ def build_menu_permissions(
     allowed_menus: list[str] | None = None,
     explicit_perms: dict[str, list[str]] | None = None,
 ) -> dict[str, list[str]]:
-    """Resolve normalized {menu_key: [read, add, edit]} permissions map."""
+    """Resolve normalized {menu_key: [read, add, edit, delete]} permissions map."""
     if explicit_perms:
         normalized: dict[str, list[str]] = {}
         for k, actions in explicit_perms.items():
-            clean = [a for a in actions if a in {"read", "add", "edit"}]
+            clean = [a for a in actions if a in {"read", "add", "edit", "delete"}]
             if clean:
                 normalized[str(k)] = sorted(set(clean))
         if normalized:
             return normalized
 
     if role == "owner":
-        return {"*": ["read", "add", "edit"]}
+        return {"*": ["read", "add", "edit", "delete"]}
 
     menus = allowed_menus or ["*"]
-    default_actions = ["read"] if role == "viewer" else ["read", "add", "edit"]
+    if role == "viewer":
+        default_actions = ["read"]
+    elif role == "admin":
+        default_actions = ["read", "add", "edit", "delete"]
+    else:
+        default_actions = ["read", "add", "edit"]
     return {m: list(default_actions) for m in menus}

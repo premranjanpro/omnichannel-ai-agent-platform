@@ -339,7 +339,7 @@ async def update_flow(
 @router.delete("/flows/{flow_id}")
 async def delete_flow(
     flow_id: UUID,
-    auth: AuthContext = Depends(require_permission("flows", "edit")),
+    auth: AuthContext = Depends(require_permission("flows", "delete")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None

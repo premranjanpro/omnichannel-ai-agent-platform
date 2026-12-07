@@ -62,6 +62,56 @@ async def trigger_human_handoff(
     return payload
 
 
+async def resolve_human_handoff(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    conversation: Conversation,
+    actor_user_id: UUID | None,
+    resolution_note: str,
+    resume_ai: bool = True,
+    approved_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Record a human operator's resolution checkpoint and safely resume AI or close the handoff."""
+    from app.database.models import Message
+
+    next_status = "ai_active" if resume_ai else "resolved"
+    conversation.status = next_status
+    overrides = dict(approved_overrides or {})
+    checkpoint_text = (
+        f"[Human Resolution Checkpoint] Operator Note: {resolution_note.strip()}"
+        + (f" | Approved Overrides: {overrides}" if overrides else "")
+    )
+    checkpoint_msg = Message(
+        tenant_id=tenant_id,
+        conversation_id=conversation.id,
+        role="system",
+        content=checkpoint_text,
+        provider="human_resolution",
+        model="checkpoint",
+        metadata_json={"resolution_note": resolution_note.strip(), "approved_overrides": overrides, "resume_ai": resume_ai},
+    )
+    db.add(checkpoint_msg)
+    db.add(
+        AuditLog(
+            tenant_id=tenant_id,
+            actor_user_id=actor_user_id,
+            action="orchestration.handoff_resolved",
+            target_type="conversation",
+            target_id=str(conversation.id),
+            details_json={"next_status": next_status, "resolution_note": resolution_note[:400], "approved_overrides": overrides},
+        )
+    )
+    await db.flush()
+    return {
+        "conversation_id": str(conversation.id),
+        "status": next_status,
+        "checkpoint_message_id": str(checkpoint_msg.id),
+        "resume_ai": resume_ai,
+        "approved_overrides": overrides,
+    }
+
+
 async def find_alternative_capability(
     db: AsyncSession,
     *,

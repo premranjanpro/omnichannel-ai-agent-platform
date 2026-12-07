@@ -2,7 +2,7 @@ import re
 from datetime import UTC, datetime
 from uuid import UUID
 
-from app.database.models import CustomerProfile
+from app.database.models import CustomerProfile, TenantControlConfig
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -52,11 +52,18 @@ async def get_or_create_customer_profile(
                 profile = cand
                 break
     if profile is None:
+        ctrl = (
+            await db.execute(
+                select(TenantControlConfig).where(TenantControlConfig.tenant_id == tenant_id)
+            )
+        ).scalar_one_or_none()
+        default_role = (ctrl.default_public_role if ctrl and ctrl.default_public_role else "customer").strip().lower()
         profile = CustomerProfile(
             tenant_id=tenant_id,
             external_user_id=external_user_id,
             channel=channel,
             display_name=external_user_id,
+            audience_role=default_role,
         )
         db.add(profile)
         await db.flush()

@@ -1,5 +1,6 @@
 import { FormEvent, useMemo, useState } from 'react';
 import { apiRequest } from './api';
+import ReadinessAndOpsPanel from './ReadinessAndOpsPanel';
 
 interface ShadowItem {
   user_query?: string;
@@ -106,6 +107,13 @@ export default function EvalsPanel({
           </div>
         )}
       </div>
+
+      {/* Phase 6: Readiness Gate, 15-Scenario Test Lab & Operations Timeline */}
+      <ReadinessAndOpsPanel
+        token={token}
+        agentId={selectedAgentId || agents[0]?.id || ''}
+        onNotice={onNotice}
+      />
 
       {/* How It Works */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>

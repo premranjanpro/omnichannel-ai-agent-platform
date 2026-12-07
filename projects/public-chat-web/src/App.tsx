@@ -27,11 +27,12 @@ interface Citation {
 }
 
 interface UICard {
-  type: 'calendar_event' | 'payment_link';
+  type: 'calendar_event' | 'payment_link' | 'quotation' | 'invoice';
   title: string;
   status: string;
   event_id?: string;
   link?: string;
+  pdf_url?: string;
 }
 
 interface ChatItem {
@@ -45,11 +46,31 @@ interface ChatItem {
   ui_blocks?: UiBlock[];
 }
 
+interface CampaignBanner {
+  short_code: string;
+  title: string;
+  campaign_type: string;
+  promo_headline: string;
+  promo_cta_label: string;
+  play_store_url?: string;
+  app_store_url?: string;
+  catalog_item?: {
+    id: string;
+    sku_code: string;
+    title: string;
+    base_price_minor: number;
+    currency: string;
+    summary: string;
+  } | null;
+}
+
 interface AgentMeta {
   public_slug: string;
   name: string;
   industry: string;
   tenant_name: string;
+  default_public_role?: string;
+  default_public_role_name?: string;
   quick_replies?: string[];
   brand_color?: string;
   brand_logo_url?: string;
@@ -83,6 +104,7 @@ export default function App() {
   }, [publicSlug]);
 
   const [agent, setAgent] = useState<AgentMeta | null>(null);
+  const [campaignBanner, setCampaignBanner] = useState<CampaignBanner | null>(null);
   const [error, setError] = useState<string>('');
   const [messages, setMessages] = useState<ChatItem[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -96,9 +118,25 @@ export default function App() {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const skipNextAutoScrollRef = useRef(false);
 
-  // First-time Mobile + OTP Login state
+  useEffect(() => {
+    const campCode = new URLSearchParams(window.location.search).get('campaign');
+    if (!campCode) return;
+    fetch(`${API_BASE}/api/v1/public/campaigns/${encodeURIComponent(campCode)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data && data.short_code) setCampaignBanner(data as CampaignBanner);
+      })
+      .catch(() => {});
+  }, []);
+
+  // First-time Mobile + OTP OR Password Login state
+  const [authMethod, setAuthMethod] = useState<'otp' | 'password'>('otp');
+  const [customerPassword, setCustomerPassword] = useState('');
   const [customerName, setCustomerName] = useState<string>(
     () => localStorage.getItem(`cust_name_${publicSlug}`) || ''
+  );
+  const [customerRoleName, setCustomerRoleName] = useState<string>(
+    () => localStorage.getItem(`cust_role_${publicSlug}`) || ''
   );
   const [identifier, setIdentifier] = useState('');
   const [otpCode, setOtpCode] = useState('1234');
@@ -489,15 +527,45 @@ export default function App() {
     const data = await res.json();
     if (res.ok) {
       const resolvedName = data.customer_name || customerName || data.verified_identifier;
+      const resolvedRoleLabel = data.role_display_name || data.audience_role || '';
       localStorage.setItem(`cust_tok_${publicSlug}`, data.customer_token);
       localStorage.setItem(`cust_id_${publicSlug}`, data.verified_identifier);
       localStorage.setItem(`cust_name_${publicSlug}`, resolvedName);
+      if (resolvedRoleLabel) localStorage.setItem(`cust_role_${publicSlug}`, resolvedRoleLabel);
       setCustomerToken(data.customer_token);
       setVerifiedId(data.verified_identifier);
       setCustomerName(resolvedName);
+      setCustomerRoleName(resolvedRoleLabel);
       setOtpNote('');
     } else {
       setOtpNote(data.detail || 'Invalid OTP');
+    }
+  }
+
+  async function handlePasswordLogin(e: FormEvent) {
+    e.preventDefault();
+    setOtpNote('');
+    const res = await fetch(`${API_BASE}/api/v1/public/auth/${encodeURIComponent(publicSlug)}/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier, password: customerPassword }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      const resolvedName = data.customer_name || data.verified_identifier;
+      const resolvedRoleLabel = data.role_display_name || data.audience_role || '';
+      localStorage.setItem(`cust_tok_${publicSlug}`, data.customer_token);
+      localStorage.setItem(`cust_id_${publicSlug}`, data.verified_identifier);
+      localStorage.setItem(`cust_name_${publicSlug}`, resolvedName);
+      if (resolvedRoleLabel) localStorage.setItem(`cust_role_${publicSlug}`, resolvedRoleLabel);
+      setCustomerToken(data.customer_token);
+      setVerifiedId(data.verified_identifier);
+      setCustomerName(resolvedName);
+      setCustomerRoleName(resolvedRoleLabel);
+      setCustomerPassword('');
+      setOtpNote('');
+    } else {
+      setOtpNote(data.detail || 'Invalid credentials');
     }
   }
 
@@ -505,8 +573,10 @@ export default function App() {
     localStorage.removeItem(`cust_tok_${publicSlug}`);
     localStorage.removeItem(`cust_id_${publicSlug}`);
     localStorage.removeItem(`cust_name_${publicSlug}`);
+    localStorage.removeItem(`cust_role_${publicSlug}`);
     setCustomerToken(null);
     setVerifiedId(null);
+    setCustomerRoleName('');
     setOtpSent(false);
     setMessages([]);
     setConversationId(null);
@@ -553,7 +623,49 @@ export default function App() {
             </div>
           )}
 
-          {!otpSent ? (
+          <div style={{ display: 'flex', gap: 6, marginBottom: 12 }}>
+            <button
+              type="button"
+              onClick={() => { setAuthMethod('otp'); setOtpNote(''); }}
+              style={{ flex: 1, padding: 8, borderRadius: 8, border: '1px solid #cbd5e1', background: authMethod === 'otp' ? brandColor : '#fff', color: authMethod === 'otp' ? '#fff' : '#334155', fontWeight: 600, fontSize: 12, cursor: 'pointer' }}
+            >
+              Mobile / OTP ({agent?.default_public_role_name || 'Customer'})
+            </button>
+            <button
+              type="button"
+              onClick={() => { setAuthMethod('password'); setOtpNote(''); }}
+              style={{ flex: 1, padding: 8, borderRadius: 8, border: '1px solid #cbd5e1', background: authMethod === 'password' ? brandColor : '#fff', color: authMethod === 'password' ? '#fff' : '#334155', fontWeight: 600, fontSize: 12, cursor: 'pointer' }}
+            >
+              Account Password Login
+            </button>
+          </div>
+
+          {authMethod === 'password' ? (
+            <form onSubmit={handlePasswordLogin} style={{ display: 'grid', gap: 10 }}>
+              <input
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="Mobile Number or Email"
+                required
+                style={{ padding: '11px 13px', borderRadius: 10, border: '1px solid #cbd5e1', fontSize: 14 }}
+              />
+              <input
+                type="password"
+                value={customerPassword}
+                onChange={(e) => setCustomerPassword(e.target.value)}
+                placeholder="Password"
+                required
+                style={{ padding: '11px 13px', borderRadius: 10, border: '1px solid #cbd5e1', fontSize: 14 }}
+              />
+              <button
+                type="submit"
+                disabled={Boolean(error)}
+                style={{ padding: 12, borderRadius: 10, border: 'none', background: brandColor, color: '#fff', fontWeight: 700, cursor: 'pointer', fontSize: 14 }}
+              >
+                Sign In with Role
+              </button>
+            </form>
+          ) : !otpSent ? (
             <form onSubmit={handleSendOtp} style={{ display: 'grid', gap: 10 }}>
               <input
                 value={customerName}
@@ -684,7 +796,14 @@ export default function App() {
               {userInitial}
             </div>
             <div style={{ lineHeight: 1.2 }}>
-              <div style={{ fontSize: 12, fontWeight: 700 }}>{userDisplay}</div>
+              <div style={{ fontSize: 12, fontWeight: 700 }}>
+                {userDisplay}
+                {customerRoleName && (
+                  <span style={{ marginLeft: 6, fontSize: 10, padding: '1px 6px', borderRadius: 999, background: '#e0e7ff', color: '#3730a3' }}>
+                    {customerRoleName}
+                  </span>
+                )}
+              </div>
               {verifiedId && verifiedId !== userDisplay && (
                 <div style={{ fontSize: 10, color: '#64748b' }}>{verifiedId}</div>
               )}
@@ -699,6 +818,66 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {campaignBanner && (
+        <div
+          style={{
+            padding: '10px 18px',
+            background: 'linear-gradient(90deg, #eef2ff 0%, #f0fdf4 100%)',
+            borderBottom: '1px solid #c7d2fe',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div>
+            <div style={{ fontSize: 13, fontWeight: 700, color: '#1e1b4b' }}>
+              {campaignBanner.promo_headline || campaignBanner.title}
+            </div>
+            {campaignBanner.catalog_item && (
+              <div style={{ fontSize: 12, color: '#334155' }}>
+                {campaignBanner.catalog_item.title} · {campaignBanner.catalog_item.currency}{' '}
+                {(campaignBanner.catalog_item.base_price_minor / 100).toLocaleString('en-IN')}
+              </div>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {campaignBanner.play_store_url && (
+              <a
+                href={campaignBanner.play_store_url}
+                target="_blank"
+                rel="noreferrer"
+                style={{ fontSize: 12, padding: '6px 11px', borderRadius: 8, background: '#0f172a', color: '#fff', textDecoration: 'none', fontWeight: 600 }}
+              >
+                Google Play
+              </a>
+            )}
+            {campaignBanner.app_store_url && (
+              <a
+                href={campaignBanner.app_store_url}
+                target="_blank"
+                rel="noreferrer"
+                style={{ fontSize: 12, padding: '6px 11px', borderRadius: 8, background: '#1e293b', color: '#fff', textDecoration: 'none', fontWeight: 600 }}
+              >
+                App Store
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                setInput(
+                  `I came from campaign ${campaignBanner.short_code} for ${campaignBanner.catalog_item?.title || campaignBanner.title}. Please share price, quotation & payment link.`
+                )
+              }
+              style={{ fontSize: 12, padding: '6px 12px', borderRadius: 8, border: 'none', background: brandColor, color: '#fff', fontWeight: 700, cursor: 'pointer' }}
+            >
+              {campaignBanner.promo_cta_label || 'Buy / Get Quote Now'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {showHistoryDrawer && (
         <div style={{ padding: '12px 18px', background: '#f8fafc', borderBottom: '1px solid #e2e8f0', maxHeight: 220, overflowY: 'auto' }}>
@@ -834,11 +1013,28 @@ export default function App() {
                 </div>
               )}
               {m.ui_cards && m.ui_cards.map((card, cIdx) => (
-                <div key={cIdx} style={{ marginTop: 10, padding: 10, borderRadius: 8, background: '#f0fdf4', border: '1px solid #bbf7d0', fontSize: 13 }}>
-                  <strong>{card.type === 'calendar_event' ? 'Calendar Confirmed' : 'Payment Link'}</strong>: {card.title} ({card.status})
-                  {card.link && (
-                    <div><a href={card.link} target="_blank" rel="noreferrer" style={{ color: brandColor }}>Open Link</a></div>
-                  )}
+                <div key={cIdx} style={{ marginTop: 10, padding: 10, borderRadius: 8, background: card.type === 'quotation' ? '#eff6ff' : '#f0fdf4', border: `1px solid ${card.type === 'quotation' ? '#bfdbfe' : '#bbf7d0'}`, fontSize: 13 }}>
+                  <strong>
+                    {card.type === 'calendar_event'
+                      ? 'Calendar Confirmed'
+                      : card.type === 'quotation'
+                        ? 'Official Quotation'
+                        : card.type === 'invoice'
+                          ? 'Tax Invoice / Receipt'
+                          : 'Payment Link'}
+                  </strong>: {card.title} ({card.status})
+                  <div style={{ display: 'flex', gap: 10, marginTop: 6, flexWrap: 'wrap' }}>
+                    {card.link && (
+                      <a href={card.link} target="_blank" rel="noreferrer" style={{ color: '#fff', background: brandColor, padding: '4px 10px', borderRadius: 6, textDecoration: 'none', fontWeight: 600, fontSize: 12 }}>
+                        {card.type === 'quotation' ? 'Accept & Pay Now' : 'Open Link'}
+                      </a>
+                    )}
+                    {card.pdf_url && (
+                      <a href={`${API_BASE}${card.pdf_url}`} target="_blank" rel="noreferrer" style={{ color: brandColor, border: `1px solid ${brandColor}`, padding: '4px 10px', borderRadius: 6, textDecoration: 'none', fontWeight: 600, fontSize: 12 }}>
+                        Download PDF
+                      </a>
+                    )}
+                  </div>
                 </div>
               ))}
               {m.role === 'assistant' && m.ui_blocks && m.ui_blocks.length > 0 && (
