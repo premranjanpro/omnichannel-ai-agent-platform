@@ -1,6 +1,5 @@
-from fastapi.testclient import TestClient
-
 from app.main import app
+from fastapi.testclient import TestClient
 
 client = TestClient(app)
 
@@ -25,4 +24,12 @@ def test_school_cab_hospital_endpoints() -> None:
 
     doc_res = client.get("/api/hospital/doctors")
     assert doc_res.status_code == 200
-    assert len(doc_res.json()["doctors"]) == 2
+    assert len(doc_res.json()["doctors"]) >= 6
+
+    cab_admin = client.get("/api/cab/admin/overview")
+    assert cab_admin.status_code == 200
+    assert cab_admin.json()["total_bookings"] >= 4
+
+    hosp_admin = client.get("/api/hospital/admin/overview")
+    assert hosp_admin.status_code == 200
+    assert hosp_admin.json()["total_beds"] >= 50
