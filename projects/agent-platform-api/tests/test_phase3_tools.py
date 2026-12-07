@@ -4,20 +4,18 @@ from uuid import UUID
 
 import httpx
 import pytest
-from sqlalchemy import select
-
 from app.database.models import ApiConnection, ApiTool, ToolExecution
 from app.tools.executor import execute_api_tool
+from sqlalchemy import select
 
 BUSINESS_API_ROOT = Path(__file__).resolve().parents[3] / "projects" / "business-api"
 if str(BUSINESS_API_ROOT) not in sys.path:
     sys.path.insert(0, str(BUSINESS_API_ROOT))
 
-from fastapi.testclient import TestClient  # noqa: E402
-from app.main import app as platform_app  # noqa: E402
-
 # Load independent business-api OpenAPI spec
 import importlib.util  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
     "business_api_main", BUSINESS_API_ROOT / "app" / "main.py"

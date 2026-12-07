@@ -1,5 +1,4 @@
 import pytest
-
 from app.channels.public.customer_auth import customer_otp_store
 
 

@@ -2,11 +2,10 @@ import time
 from typing import Any
 
 import httpx
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
 from app.database.models import ApiConnection, SecretVaultEntry
 from app.tools.ssrf import validate_outbound_url
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def get_valid_oauth2_token(

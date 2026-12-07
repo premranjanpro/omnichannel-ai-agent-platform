@@ -3,9 +3,8 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
-
 from app.database.models import AuditLog, SecretVaultEntry
+from sqlalchemy import select
 
 MCP_SERVER_PATH = (
     Path(__file__).resolve().parents[3] / "projects" / "mcp-servers" / "app" / "server.py"

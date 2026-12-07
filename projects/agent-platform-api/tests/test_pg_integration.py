@@ -4,11 +4,10 @@ import sys
 from uuid import uuid4
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from app.database.models import Document, IngestionJob, KnowledgeBase, Tenant
 from app.rag.ingestion import run_ingestion_job
 from app.rag.retriever import hybrid_search
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 if sys.platform == "win32":  # psycopg async cannot run on the default Proactor loop
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())

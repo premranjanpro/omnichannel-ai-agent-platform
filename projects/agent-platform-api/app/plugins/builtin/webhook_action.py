@@ -1,7 +1,6 @@
 from typing import Any
 
 import httpx
-
 from app.plugins.base import BasePlugin, PluginManifest, PluginToolDef
 from app.tools.ssrf import validate_outbound_url
 

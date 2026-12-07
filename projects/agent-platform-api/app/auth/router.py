@@ -1,8 +1,3 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, bearer_scheme, get_current_auth
 from app.auth.schemas import (
     BootstrapSuperadminRequest,
@@ -30,6 +25,10 @@ from app.core.rate_limit import login_limiter
 from app.core.security import create_access_token, hash_password, verify_password
 from app.database.models import AuditLog, LoginLog, Tenant, TenantMembership, User
 from app.database.session import get_db
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 email_verify_otp_store = CustomerOtpStore(ttl_seconds=900, max_attempts=5)

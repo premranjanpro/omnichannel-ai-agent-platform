@@ -1,9 +1,6 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.config import get_settings
 from app.database.models import (
     Agent,
@@ -17,6 +14,8 @@ from app.database.models import (
     TenantRole,
     WhatsAppChannel,
 )
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def run_workspace_diagnostics(db: AsyncSession, *, tenant_id: UUID) -> dict[str, Any]:

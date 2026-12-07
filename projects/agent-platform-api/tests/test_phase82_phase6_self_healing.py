@@ -1,10 +1,9 @@
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
-
 from app.database.models import Agent, AIModelConfig, AuditLog, PlatformIncident
 from app.incidents.service import report_incident
+from sqlalchemy import select
 
 
 @pytest.mark.asyncio

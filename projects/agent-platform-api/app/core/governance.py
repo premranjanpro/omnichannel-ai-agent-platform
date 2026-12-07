@@ -2,9 +2,8 @@ import ipaddress
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import HTTPException, Request, status
-
 from app.database.models import Tenant
+from fastapi import HTTPException, Request, status
 
 SENSITIVE_KEYS = {
     "password",

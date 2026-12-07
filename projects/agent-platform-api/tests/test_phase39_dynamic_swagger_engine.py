@@ -4,8 +4,6 @@ from uuid import uuid4
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from app.core.vault import encrypt_secret_dict
 from app.database.models import ApiConnection, ApiTool, Base, SecretVaultEntry, Tenant
 from app.llm.base import ToolSpec
@@ -14,6 +12,7 @@ from app.tools.executor import execute_api_tool
 from app.tools.openapi_importer import diff_openapi_tools, parse_openapi_bundle
 from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
 from app.tools.unified_registry import RegisteredToolBinding
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 
 @pytest_asyncio.fixture

@@ -2,19 +2,16 @@ import time
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
-
 from app.billing_cost.ledger import enforce_tenant_budget_quota, record_cost_entry
 from app.core.config import Settings
 from app.core.correlation import reset_correlation_id, set_correlation_id
 from app.core.rbac import has_resource_action, record_audit_event
 from app.database.models import (
     Agent,
-    CostLedgerEntry,
+    ApiTool,
     McpConnection,
     Tenant,
     TenantUsageQuota,
-    ApiTool,
     VoiceCall,
     VoiceChannel,
 )
@@ -27,8 +24,9 @@ from app.orchestration.planner import (
     validate_execution_plan,
 )
 from app.rag.pipeline import rewrite_conversational_query, sanitize_retrieved_content
-from app.tools.openapi_importer import _resolve_ref
 from app.tools.discovery import discover_relevant_tools
+from app.tools.openapi_importer import _resolve_ref
+from fastapi import HTTPException
 
 
 @pytest.mark.asyncio

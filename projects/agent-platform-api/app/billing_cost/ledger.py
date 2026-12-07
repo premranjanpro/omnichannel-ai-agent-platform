@@ -1,12 +1,11 @@
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from app.core.redis_client import get_sync_redis
+from app.database.models import AIModelConfig, CostLedgerEntry, TenantUsageQuota
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.core.redis_client import get_sync_redis
-from app.database.models import AIModelConfig, CostLedgerEntry, TenantUsageQuota
 
 USD_TO_INR = 84.0
 DEFAULT_FAST_IN_USD = 0.00015

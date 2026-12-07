@@ -16,15 +16,22 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _add_column_if_missing(table: str, column: sa.Column) -> None:
+    """Idempotent add_column: tables created by 0022 from current models already have these columns."""
+    existing = {c["name"] for c in sa.inspect(op.get_bind()).get_columns(table)}
+    if column.name not in existing:
+        op.add_column(table, column)
+
+
 def upgrade() -> None:
-    op.add_column("tenants", sa.Column("automation_level", sa.String(24), nullable=False, server_default="copilot"))
-    op.add_column("tenants", sa.Column("ui_mode", sa.String(24), nullable=False, server_default="simple"))
-    op.add_column("tenants", sa.Column("autopilot_budget_inr", sa.Float(), nullable=False, server_default="50.0"))
+    _add_column_if_missing("tenants", sa.Column("automation_level", sa.String(24), nullable=False, server_default="copilot"))
+    _add_column_if_missing("tenants", sa.Column("ui_mode", sa.String(24), nullable=False, server_default="simple"))
+    _add_column_if_missing("tenants", sa.Column("autopilot_budget_inr", sa.Float(), nullable=False, server_default="50.0"))
 
-    op.add_column("api_tools", sa.Column("capability_key", sa.String(120), nullable=False, server_default=""))
-    op.add_column("api_tools", sa.Column("effect_class", sa.String(32), nullable=False, server_default="unknown"))
+    _add_column_if_missing("api_tools", sa.Column("capability_key", sa.String(120), nullable=False, server_default=""))
+    _add_column_if_missing("api_tools", sa.Column("effect_class", sa.String(32), nullable=False, server_default="unknown"))
 
-    op.add_column(
+    _add_column_if_missing(
         "agent_schedule_configs",
         sa.Column("fallback_model_ids_json", sa.JSON(), nullable=False, server_default="[]"),
     )

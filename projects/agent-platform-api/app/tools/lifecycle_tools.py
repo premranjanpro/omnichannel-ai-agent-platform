@@ -3,11 +3,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.database.models import AuditLog, LeadRecord
 from app.llm.base import ToolSpec
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 LIFECYCLE_TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(

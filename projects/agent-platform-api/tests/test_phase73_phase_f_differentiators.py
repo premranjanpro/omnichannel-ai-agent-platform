@@ -1,9 +1,8 @@
 from uuid import UUID, uuid4
 
 import pytest
-from httpx import AsyncClient
-
 from app.database.models import AgentExecutionRun, EvalSuite
+from httpx import AsyncClient
 
 
 @pytest.mark.asyncio

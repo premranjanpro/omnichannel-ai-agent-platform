@@ -1,10 +1,9 @@
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
-
 from app.core.config import get_settings
 from app.database.models import SecretVaultEntry
+from sqlalchemy import select
 
 
 @pytest.mark.asyncio

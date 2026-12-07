@@ -2,7 +2,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from app.core.mailer import sent_outbox
 
 STARTER_ROOT = Path(__file__).resolve().parents[3]
@@ -145,8 +144,9 @@ async def test_multitenant_mcp_server_and_agent_workers(client, test_session_fac
             "body_text": "Fee due soon.",
         },
     )
-    from app.database.models import BroadcastCampaign
     from uuid import UUID
+
+    from app.database.models import BroadcastCampaign
 
     async with test_session_factory() as db:
         camp = BroadcastCampaign(

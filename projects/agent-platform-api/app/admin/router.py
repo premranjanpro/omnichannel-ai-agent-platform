@@ -1,12 +1,7 @@
-from datetime import UTC, datetime
 import time
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
-
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, select, text
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, require_superadmin
 from app.auth.schemas import TokenResponse
@@ -26,6 +21,10 @@ from app.database.models import (
     User,
 )
 from app.database.session import get_db
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/admin", tags=["superadmin"])
 

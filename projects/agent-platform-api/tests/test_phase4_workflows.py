@@ -1,7 +1,6 @@
 from uuid import UUID
 
 import pytest
-
 from app.database.models import Conversation
 from app.orchestration.runtime import CanonicalMessage, run_agent_turn
 

@@ -2,11 +2,6 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_permission, require_superadmin, require_tenant
 from app.database.models import Agent, ApprovalRequest, AuditLog, EmailDraft, Flow, FlowRun
 from app.database.session import get_db
@@ -18,6 +13,10 @@ from app.workflows.flow_engine import (
     resume_flow_run,
     validate_flow_graph,
 )
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1", tags=["flows-email-approvals"])
 

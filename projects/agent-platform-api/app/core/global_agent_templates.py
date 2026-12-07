@@ -1,9 +1,8 @@
 from typing import Any
 
+from app.database.models import Agent, Document, DocumentChunk, Flow, KnowledgeBase
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.database.models import Agent, Document, DocumentChunk, Flow, KnowledgeBase
 
 GLOBAL_AGENT_TEMPLATE_SPECS: list[dict[str, Any]] = [
     # 1. Cab & Mobility

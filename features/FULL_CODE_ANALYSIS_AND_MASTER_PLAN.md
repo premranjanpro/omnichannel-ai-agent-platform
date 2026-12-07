@@ -1,12 +1,12 @@
 # Full Code Analysis & Master Plan
 
-> Date: 2026-12-06 · Scope: `projects/agent-platform-api`, `admin-ui`, workers, CI, Docker, docs.
+> Last updated: 2026-12-07 · Scope: `projects/agent-platform-api`, `admin-ui`, workers, CI, Docker, docs.
 >
 > **How to read this file:** every finding is tagged
-> - ✅ **Verified** — I opened the code / ran a command and saw it.
-> - 🔎 **Inferred** — follows from code structure, but I did not reproduce it. Treat as "needs confirmation".
+> - ✅ **Verified** — code inspected and command/test executed locally.
+> - 🔎 **Inferred** — follows from code structure; treat as needing confirmation.
 >
-> I did **not** run the app against real Meta / LiveKit / Razorpay / Gemini / OpenAI, and I have **not** seen a green GitHub Actions run after my last push. Anything involving those is unverified.
+> **Verification boundary:** Backend SQLite tests (`186 passed, 3 skipped`), fresh PostgreSQL `alembic upgrade head` (`0001 -> 0035_learning_and_cost_intel`) + PG integration/RLS tests (`3 passed`), `ruff check` (0 errors), `pip-audit` (0 vulnerabilities), and `admin-ui` (`npm test` + `vite build`) are **verified locally**. Real external SaaS providers (Meta WABA, LiveKit SIP, Razorpay live, paid Gemini/OpenAI/Groq calls) are **unverified** without live credentials, and the GitHub Actions run for the latest push must be checked on GitHub.
 
 ---
 
@@ -160,14 +160,14 @@ Severity: **P0** breaks correctness/security now · **P1** high risk · **P2** s
 Each phase ends with: tests green locally, CI green on GitHub (I will check the actual run), docs updated, **then** push.
 
 ### Phase A — Fix what I broke & establish a trustworthy baseline (1–2 days)
-- [x] Commit the `asyncpg → psycopg` CI fix; run `backend-pg-tests` on GitHub and check the real log.
+- [x] Commit the `asyncpg → psycopg` CI fix and make `0032`/`0033`/`0034`/`0035` migrations idempotent on fresh PostgreSQL (`alembic upgrade head` `0001 -> 0035_learning_and_cost_intel` verified locally; check GitHub Actions run after push).
 - [x] Fix retrieval regression 0.2: on PG, always include semantic candidates (skip SQL pre-filter when any KB's dims don't match the `1536`-dim `pgvector` column).
-- [x] Run `test_pg_integration.py` and the RLS live test against a real local Postgres (`pgvector/pgvector:pg16`); fixed fresh-DB Alembic `0022`/`0025` failures + Windows `psycopg` event loop in test.
+- [x] Run `test_pg_integration.py` and the RLS live test against a real local Postgres (`pgvector/pgvector:pg16`); verified `3 passed`.
 - [x] Add `.gitattributes` (`* text=auto eol=lf`).
-- [x] Add `ruff check` to CI (advisory / `continue-on-error: true` initially).
-- [x] Add `pip-audit` and `npm audit --omit=dev` as non-blocking jobs.
+- [x] Add `ruff check` to CI and resolve all lint errors (`ruff check` passes with 0 errors).
+- [x] Add `pip-audit` and `npm audit --omit=dev` and upgrade `pypdf` / `cryptography` (`pip-audit`: 0 known vulnerabilities).
 - [x] Split `requirements.txt` into runtime vs `requirements-dev.txt`.
-**Exit:** all CI jobs green on GitHub; PG tests actually executed.
+**Exit:** local PG migration chain, PG tests, `ruff`, `pip-audit`, and `pytest` are green; confirm GitHub Actions green after push.
 
 ### Phase B — Measure, then tune RAG (2–3 days)
 - [x] Build `tests/rag_eval/` dataset (64 Q/A: 44 answerable EN/HI/Hinglish + 20 unanswerable) and `run_eval.py` reporting recall@k, MRR, refusal precision/recall/F1.
@@ -223,9 +223,15 @@ Each phase ends with: tests green locally, CI green on GitHub (I will check the 
 4. Add dry-run to the playground so tests can't touch production APIs.
 5. Add the UI for onboarding/playground/contract diff so the new backend is actually usable.
 
-## 6. What I Could Not Verify
-- Real behaviour with Meta WhatsApp, LiveKit, Razorpay, Gemini, OpenAI, Groq.
-- Anything on a live PostgreSQL (migrations, RLS, pgvector/tsvector SQL).
-- Frontend runtime behaviour (I only counted files/lines; I did not run `admin-ui` or Playwright).
-- GitHub Actions results after the last push.
+## 6. Verification Status (Verified vs. Unverified)
+**Verified locally (2026-12-07):**
+- Backend SQLite/API test suite (`pytest -q`: `186 passed, 3 skipped`).
+- Live PostgreSQL (`pgvector/pgvector:pg16`): fresh-DB `alembic upgrade head` (`0001 -> 0035_learning_and_cost_intel`) + `test_pg_integration.py` + `test_phase48_postgres_rls_live.py` (`3 passed`).
+- Static analysis & dependency audit: `ruff check` (`0 errors`) and `pip-audit` (`0 known vulnerabilities`).
+- Admin UI: `npm test` (`2/2`) and `tsc -b && vite build`.
+
+**Not verified (requires external credentials or CI execution):**
+- Real behaviour against live external providers: Meta WhatsApp WABA, LiveKit SIP, Razorpay live, paid Gemini / OpenAI / Groq APIs.
+- Browser E2E (Playwright) in CI.
+- GitHub Actions run status for the latest push (check GitHub Actions tab after push).
 - Load / concurrency behaviour, multi-replica behaviour.

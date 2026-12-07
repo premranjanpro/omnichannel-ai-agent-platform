@@ -1,14 +1,14 @@
 import hashlib
 import json
 import smtplib
+from collections.abc import Callable
 from datetime import UTC, datetime
 from email.message import EmailMessage
-from typing import Any, Callable
+from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.database.models import ApprovalRequest, AuditLog, EmailDraft
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 def compute_payload_hash(payload: dict[str, Any]) -> str:

@@ -1,11 +1,10 @@
-from datetime import UTC, datetime
 import hashlib
+from datetime import UTC, datetime
 from uuid import UUID
 
+from app.database.models import PlatformIncident
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.database.models import PlatformIncident
 
 
 def make_fingerprint(tenant_id: UUID | None, source: str, key: str) -> str:

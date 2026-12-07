@@ -1,5 +1,4 @@
 import httpx
-
 from app.embeddings.base import EmbeddingProvider
 
 

@@ -1,7 +1,6 @@
 from uuid import uuid4
 
 import pytest
-
 from app.realtime.router import MAX_WS_MSG_BYTES, MAX_WS_PER_TENANT, WS_IDLE_TIMEOUT_SEC
 from app.realtime.ws_manager import realtime_hub
 from app.tools.policy import evaluate_tool_policy
@@ -40,8 +39,8 @@ def test_ssrf_ipv6_numeric_and_scheme_bypass_blocked() -> None:
 
 @pytest.mark.asyncio
 async def test_voice_oversized_webhook_rejected_413() -> None:
-    from fastapi import HTTPException
     from app.channels.voice.router import _verify_voice_webhook_auth
+    from fastapi import HTTPException
 
     huge_payload = b"a" * (260 * 1024)
     with pytest.raises(HTTPException) as exc_info:

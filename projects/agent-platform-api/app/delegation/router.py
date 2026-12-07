@@ -1,14 +1,13 @@
 from typing import Any
 from uuid import UUID
 
+from app.auth.deps import AuthContext, require_tenant
+from app.database.models import Agent, AgentDelegationRule
+from app.database.session import get_db
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.auth.deps import AuthContext, require_tenant
-from app.database.models import Agent, AgentDelegationRule
-from app.database.session import get_db
 
 router = APIRouter(prefix="/api/v1/delegation", tags=["agent-delegation"])
 

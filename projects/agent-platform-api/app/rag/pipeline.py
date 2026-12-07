@@ -1,11 +1,10 @@
-from dataclasses import dataclass, field
 import re
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.rag.retriever import RetrievedChunk, hybrid_search
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass

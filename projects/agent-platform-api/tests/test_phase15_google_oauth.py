@@ -3,11 +3,10 @@ from urllib.parse import parse_qs, urlparse
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
-
 from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
 from app.database.models import SecretVaultEntry
 from app.integrations.google_oauth import get_valid_google_credentials
+from sqlalchemy import select
 
 
 @pytest.mark.asyncio

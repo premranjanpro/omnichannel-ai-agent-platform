@@ -2,7 +2,6 @@ from uuid import uuid4
 
 import httpx
 import pytest
-
 from app.core.vault import encrypt_secret_dict
 from app.database.models import (
     Agent,
@@ -26,7 +25,6 @@ from app.tools.unified_registry import (
     mcp_fq_tool_name,
 )
 from app.workflows.flow_engine import (
-    _run_from_node,
     execute_flow_graph,
     resume_flow_run,
     validate_flow_graph,
@@ -375,8 +373,8 @@ async def test_workflow_graph_validation_ask_input_max_steps_retry_compensation_
 
 @pytest.mark.asyncio
 async def test_agent_lifecycle_actions_write_actor_attributed_audit_logs(client, test_session_factory):
-    from sqlalchemy import select
     from app.database.models import AuditLog
+    from sqlalchemy import select
 
     reg = await client.post(
         "/api/v1/auth/register-tenant",

@@ -1,15 +1,14 @@
-from dataclasses import dataclass, field
 import re
+from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 from uuid import UUID
-
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.models import ApiTool, KnowledgeBase
 from app.mcp.hub import get_federated_mcp_catalog
 from app.tools.effects import EffectClass, ToolStatus, classify_tool_effect
 from app.tools.lifecycle_tools import LIFECYCLE_TOOL_SPECS
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 

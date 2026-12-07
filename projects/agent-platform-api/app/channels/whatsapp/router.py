@@ -2,13 +2,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, Field
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 import httpx
-
 from app.auth.deps import AuthContext, require_tenant
 from app.channels.whatsapp.client import (
     META_GRAPH_BASE,
@@ -36,6 +30,10 @@ from app.database.models import (
 )
 from app.database.session import get_db, set_tenant_rls_context
 from app.orchestration.runtime import CanonicalMessage, run_agent_turn
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(tags=["whatsapp-channel"])
 
@@ -550,7 +548,6 @@ async def send_tenant_whatsapp_template(
         )
 
     from app.core.rate_limit import SlidingWindowRateLimiter
-    from app.database.models import ChannelOutbox
 
     wa_send_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60)
     if not wa_send_limiter.allow(f"wa_tpl:{auth.tenant.id}"):

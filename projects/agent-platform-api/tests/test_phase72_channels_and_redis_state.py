@@ -1,16 +1,11 @@
-import hashlib
-import hmac
-import json
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from httpx import AsyncClient
-
-from app.core.config import get_settings
 from app.core.redis_client import set_redis_clients_for_test
 from app.database.models import WhatsAppSession
 from app.tools.executor import is_http_circuit_open, record_http_circuit_outcome
+from httpx import AsyncClient
 
 
 @pytest.mark.asyncio

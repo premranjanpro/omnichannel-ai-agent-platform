@@ -3,11 +3,10 @@ from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from app.database.models import ApiConnection, ApiTool, Tenant
 from app.database.session import set_tenant_rls_context
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 POSTGRES_URL = os.getenv("POSTGRES_TEST_URL", "")
 
@@ -43,8 +42,8 @@ async def test_live_postgresql_rls_default_deny_and_with_check() -> None:
     rls_eng = create_async_engine(rls_url)
     RlsSession = async_sessionmaker(rls_eng, class_=AsyncSession, expire_on_commit=False)
 
-    t1_obj = Tenant(name="RLS T1", slug=f"rls1-{uuid4().hex[:6]}")
-    t2_obj = Tenant(name="RLS T2", slug=f"rls2-{uuid4().hex[:6]}")
+    t1_obj = Tenant(name="Security Test Tenant 1", slug=f"rls1-{uuid4().hex[:6]}")
+    t2_obj = Tenant(name="Security Test Tenant 2", slug=f"rls2-{uuid4().hex[:6]}")
     async with AdminSession() as s:
         await set_tenant_rls_context(s, tenant_id=None, is_superadmin=True)
         s.add_all([t1_obj, t2_obj])

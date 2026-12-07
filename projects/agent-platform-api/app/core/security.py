@@ -3,9 +3,8 @@ from typing import Any
 from uuid import UUID
 
 import jwt
-from pwdlib import PasswordHash
-
 from app.core.config import get_settings
+from pwdlib import PasswordHash
 
 password_hasher = PasswordHash.recommended()
 
@@ -63,6 +62,7 @@ _REVOKED_TOKENS_MEM: set[str] = set()
 def revoke_access_token(token: str, *, ttl_seconds: int = 86400) -> str:
     """Revoke a JWT access token in Redis (with in-memory fallback) until expiry."""
     import hashlib
+
     from app.core.redis_client import get_sync_redis
 
     digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
@@ -79,6 +79,7 @@ def revoke_access_token(token: str, *, ttl_seconds: int = 86400) -> str:
 def is_access_token_revoked(token: str) -> bool:
     """Check whether a JWT access token has been revoked."""
     import hashlib
+
     from app.core.redis_client import get_sync_redis
 
     digest = hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]

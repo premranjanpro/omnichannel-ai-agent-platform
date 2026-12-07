@@ -4,7 +4,6 @@ import json
 from uuid import UUID
 
 import pytest
-
 from app.core.config import get_settings
 from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
 

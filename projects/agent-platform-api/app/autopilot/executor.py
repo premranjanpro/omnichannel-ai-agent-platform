@@ -2,12 +2,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.autopilot.actions import execute_action, register_builtin_actions, undo_registered_action
 from app.autopilot.schemas import ActionContext, Reversibility
 from app.database.models import SetupAction, SetupPlan, TenantSetupLock
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class PlanLockConflictError(RuntimeError):

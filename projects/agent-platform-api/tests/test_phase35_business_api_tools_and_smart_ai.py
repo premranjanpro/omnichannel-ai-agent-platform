@@ -1,9 +1,8 @@
 import pytest
-from httpx import ASGITransport, AsyncClient
-
 from app.core.industry_seed import ensure_5_industry_tenants
 from app.llm.base import ChatMessage
 from app.llm.mock_adapter import MockLLMProvider
+from httpx import AsyncClient
 
 
 @pytest.mark.asyncio

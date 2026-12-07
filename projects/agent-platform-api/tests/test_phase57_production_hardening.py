@@ -5,7 +5,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-
 from app.core.config import Settings, validate_production_settings
 from app.core.correlation import log_structured_error
 from app.core.vault import encrypt_secret_dict, reencrypt_secret_dict
@@ -114,6 +113,7 @@ def test_orchestration_plan_enforces_token_cost_and_wall_clock_caps() -> None:
 
 def test_realtime_hub_ack_and_bounded_history() -> None:
     from uuid import uuid4
+
     from app.realtime.ws_manager import RealtimeHub
 
     hub = RealtimeHub()

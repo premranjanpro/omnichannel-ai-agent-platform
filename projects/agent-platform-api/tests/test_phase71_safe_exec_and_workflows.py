@@ -3,7 +3,6 @@ from uuid import uuid4
 
 import httpx
 import pytest
-
 from app.database.models import (
     Agent,
     AgentExecutionRun,
@@ -263,7 +262,6 @@ async def test_llm_entity_extraction_with_regex_fallback(monkeypatch, test_sessi
 @pytest.mark.asyncio
 async def test_mid_dag_real_http_tool_failure_without_custom_executor(monkeypatch, test_session_factory):
     """Execute a real OpenAPI HTTP DAG (no custom_executor) where step 2 fails with HTTP 500."""
-    monkeypatch.setattr("app.tools.executor.validate_outbound_url", lambda url, **_k: url)
     monkeypatch.setattr(
         "app.tools.executor.resolve_and_pin_url",
         lambda url, **_k: (url, "93.184.216.34", "api.example.com"),

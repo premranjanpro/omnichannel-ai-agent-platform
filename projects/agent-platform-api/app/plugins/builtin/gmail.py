@@ -4,7 +4,6 @@ from typing import Any
 from uuid import uuid4
 
 import httpx
-
 from app.plugins.base import BasePlugin, PluginManifest, PluginToolDef
 
 GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"

@@ -1,14 +1,9 @@
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_tenant
-from app.core.rbac import require_action
 from app.core.config import get_settings
+from app.core.rbac import require_action
 from app.core.vault import encrypt_secret_dict
 from app.database.models import McpConnection, McpExecutionLog, SecretVaultEntry
 from app.database.session import get_db
@@ -18,6 +13,10 @@ from app.mcp.hub import (
     refresh_mcp_connection,
 )
 from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/mcp", tags=["mcp-hub"])
 
@@ -212,6 +211,7 @@ async def ingest_mcp_resource_to_rag(
 ) -> dict[str, Any]:
     """Read an authorized MCP Resource and ingest its text into a tenant RAG Knowledge Base."""
     import re
+
     from app.database.models import Document, IngestionJob, KnowledgeBase
     from app.rag.ingestion import run_ingestion_job
 

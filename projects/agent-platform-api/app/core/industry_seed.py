@@ -1,6 +1,3 @@
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.security import hash_password
 from app.database.models import (
     Agent,
@@ -24,6 +21,8 @@ from app.database.models import (
 )
 from app.rag.ingestion import run_ingestion_job
 from app.tenants.router import DEFAULT_ROLE_MENUS
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 INDUSTRY_TENANT_SPECS = [
     {

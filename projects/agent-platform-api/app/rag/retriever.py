@@ -3,11 +3,10 @@ import re
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.database.models import Document, DocumentChunk, KnowledgeBase
 from app.embeddings.factory import get_embedding_provider
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 _WORD_RE = re.compile(r"[a-zA-Z0-9\u0900-\u097F]+", re.UNICODE)
 
@@ -19,7 +18,7 @@ _STOPWORDS = frozenset(
         "this", "to", "was", "what", "when", "where", "which", "who", "will", "with", "you", "your",
         # Hinglish
         "hai", "hain", "ho", "hota", "hoti", "ka", "ke", "ki", "ko", "kya", "kitna", "kitne",
-        "kitni", "kab", "kaise", "liye", "me", "mein", "par", "pe", "se", "tak", "ya",
+        "kitni", "kab", "kaise", "liye", "mein", "par", "pe", "se", "tak", "ya",
         # Hindi (Devanagari)
         "का", "की", "के", "को", "क्या", "कितना", "कितने", "कितनी", "कब", "कैसे", "कौन", "किस",
         "में", "पर", "से", "तक", "या", "और", "है", "हैं", "हो", "होता", "था", "थी", "थे", "लिए",

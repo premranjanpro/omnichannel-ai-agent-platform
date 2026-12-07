@@ -2,9 +2,6 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.vault import decrypt_secret_dict
 from app.database.models import (
     AgentTool,
@@ -24,6 +21,8 @@ from app.plugins.registry import get_plugin
 from app.tools.event_hooks import dispatch_api_event_hooks
 from app.tools.executor import execute_api_tool
 from app.tools.lifecycle_tools import LIFECYCLE_TOOL_SPECS, execute_lifecycle_tool
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 @dataclass
@@ -500,7 +499,6 @@ async def authorize_and_execute_capability(
         )
 
     if binding.kind == "mcp" and binding.mcp_conn:
-        from app.database.models import AgentScheduleConfig
 
         if binding.mcp_conn.tenant_id is not None and binding.mcp_conn.tenant_id != tenant_id:
             return {"is_error": True, "error": "Cross-tenant MCP invocation denied."}

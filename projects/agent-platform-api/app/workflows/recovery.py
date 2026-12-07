@@ -3,11 +3,10 @@ from typing import Any
 from uuid import UUID
 
 import httpx
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.database.models import Flow, FlowRun
 from app.workflows.flow_engine import resume_flow_run
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 _RETRYABLE_TRACE_STATUSES = {"error", "timeout", "http_error"}
 

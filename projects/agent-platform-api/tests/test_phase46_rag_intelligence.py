@@ -1,9 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import patch
-from uuid import uuid4
 
 import pytest
-
 from app.embeddings.factory import get_embedding_provider
 from app.rag.extractor import extract_pages, validate_uploaded_file
 from app.rag.retriever import _tokenize
@@ -38,6 +36,6 @@ def test_phase5_file_malware_and_magic_byte_validation():
     with pytest.raises(ValueError, match="Invalid PDF"):
         validate_uploaded_file("fake.pdf", b"not-a-pdf-header")
 
-    pages = extract_pages("faq_hi.txt", "किराया ₹15 per km है।".encode("utf-8"))
+    pages = extract_pages("faq_hi.txt", "किराया ₹15 per km है।".encode())
     assert len(pages) == 1
     assert "किराया" in pages[0].text

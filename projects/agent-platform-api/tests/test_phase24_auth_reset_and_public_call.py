@@ -1,7 +1,6 @@
 import re
 
 import pytest
-
 from app.core.mailer import sent_outbox
 
 

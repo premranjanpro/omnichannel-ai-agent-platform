@@ -1,7 +1,6 @@
 from uuid import uuid4
 
 import pytest
-
 from app.database.models import (
     Agent,
     AgentExecutionRun,
@@ -21,7 +20,7 @@ from app.orchestration.planner import (
     validate_plan_schema,
 )
 from app.rag.ingestion import delete_document_vectors, run_ingestion_with_retry
-from app.rag.pipeline import RagPipelineConfig, run_rag_pipeline
+from app.rag.pipeline import run_rag_pipeline
 from app.rag.retriever import RetrievedChunk, hybrid_search, rerank_chunks
 
 
@@ -236,9 +235,9 @@ async def test_rag_isolation_deletion_dlq_citations_and_reranking(test_session_f
 
 @pytest.mark.asyncio
 async def test_rag_ingestion_retry_is_idempotent_no_duplicate_chunks(test_session_factory):
-    from sqlalchemy import func, select
     from app.database.models import Document, DocumentChunk, IngestionJob, KnowledgeBase, Tenant
     from app.rag.ingestion import run_ingestion_job
+    from sqlalchemy import func, select
 
     async with test_session_factory() as db_session:
         t = Tenant(name="IdemTenant", slug=f"idem-{uuid4().hex[:6]}", industry="cab", status="active")

@@ -1,5 +1,4 @@
 import pytest
-
 from tests.rag_eval.run_eval import evaluate_rag_dataset
 
 

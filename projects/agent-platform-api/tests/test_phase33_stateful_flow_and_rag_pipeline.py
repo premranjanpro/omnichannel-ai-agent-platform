@@ -1,11 +1,10 @@
 import pytest
-from httpx import AsyncClient
-from sqlalchemy import select
-
 from app.core.industry_seed import ensure_5_industry_tenants
 from app.database.models import FlowRun
 from app.rag.pipeline import RagPipelineConfig, rewrite_conversational_query, run_rag_pipeline
 from app.workflows.conversational_flow import FlowNodeOutcome, register_flow_node
+from httpx import AsyncClient
+from sqlalchemy import select
 
 
 @pytest.mark.asyncio

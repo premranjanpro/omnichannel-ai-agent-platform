@@ -1,12 +1,6 @@
 from datetime import UTC, datetime
-import time
 from typing import Any
 from uuid import UUID
-
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import AuthContext, require_superadmin, require_tenant
 from app.database.models import (
@@ -14,12 +8,13 @@ from app.database.models import (
     AgentRunLog,
     AgentScheduleConfig,
     AIModelConfig,
-    ApprovalRequest,
     AuditLog,
-    Conversation,
-    LeadRecord,
 )
 from app.database.session import get_db
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
 
@@ -458,6 +453,7 @@ async def clone_global_template_to_tenant(
 ) -> AgentOut:
     """Copy a Superadmin Global Agent Template into the tenant's own account with {{business_name}} replaced."""
     from uuid import uuid4
+
     from app.core.global_agent_templates import render_template_text
 
     assert auth.tenant is not None

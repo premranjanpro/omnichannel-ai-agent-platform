@@ -3,9 +3,8 @@ import hashlib
 import json
 from typing import Any
 
-from cryptography.fernet import Fernet, InvalidToken
-
 from app.core.config import get_settings
+from cryptography.fernet import Fernet, InvalidToken
 
 
 def _fernet_for_secret(secret: str) -> Fernet:

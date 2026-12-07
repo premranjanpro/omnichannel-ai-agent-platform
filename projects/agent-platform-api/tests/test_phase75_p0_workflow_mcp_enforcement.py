@@ -1,10 +1,14 @@
 from uuid import uuid4
 
 import pytest
-
 from app.database.models import Agent, AgentScheduleConfig, Flow, FlowRun, McpConnection, Tenant
 from app.llm.base import ToolSpec
-from app.tools.unified_registry import RegisteredToolBinding, collect_agent_tools, execute_unified_tool, mcp_fq_tool_name
+from app.tools.unified_registry import (
+    RegisteredToolBinding,
+    collect_agent_tools,
+    execute_unified_tool,
+    mcp_fq_tool_name,
+)
 
 
 @pytest.mark.asyncio

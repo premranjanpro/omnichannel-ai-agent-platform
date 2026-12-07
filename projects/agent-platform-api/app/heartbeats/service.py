@@ -1,17 +1,16 @@
-from datetime import UTC, datetime
 import hashlib
 import hmac
 import json
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.autonomous.executor import run_autonomous_with_tools
 from app.database.models import Agent, AgentRunLog, AgentScheduleConfig
 from app.incidents.service import report_incident, resolve_incident_by_key
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def wake_agent(

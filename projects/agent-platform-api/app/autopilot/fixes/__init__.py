@@ -4,10 +4,9 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.autopilot.schemas import Reversibility
 from app.database.models import AuditLog, PlatformIncident
+from sqlalchemy.ext.asyncio import AsyncSession
 
 FixHandler = Callable[[AsyncSession, UUID, PlatformIncident], Awaitable[dict[str, Any]]]
 VerifyHandler = Callable[[AsyncSession, UUID, PlatformIncident, dict[str, Any]], Awaitable[tuple[bool, str]]]

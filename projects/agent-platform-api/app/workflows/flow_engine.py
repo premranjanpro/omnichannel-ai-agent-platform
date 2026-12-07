@@ -3,10 +3,6 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import httpx
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import flag_modified
-
 from app.database.models import (
     AgentScheduleConfig,
     AgentTool,
@@ -24,6 +20,9 @@ from app.tools.policy import (
     evaluate_tool_policy,
     requires_tool_confirmation,
 )
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 _TEMPLATE_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}")
 SUPPORTED_NODE_TYPES = {

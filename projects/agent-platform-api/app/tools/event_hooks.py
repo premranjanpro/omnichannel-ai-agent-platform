@@ -2,10 +2,9 @@ import re
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.mailer import send_email
 from app.database.models import ApiTool, AuditLog
+from sqlalchemy.ext.asyncio import AsyncSession
 
 _VAR_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}")
 

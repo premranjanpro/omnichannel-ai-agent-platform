@@ -3,11 +3,10 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
+from app.database.models import Flow, FlowRun
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
-
-from app.database.models import Flow, FlowRun
 
 
 @dataclass

@@ -1,9 +1,8 @@
 from uuid import uuid4
 
 import pytest
-from httpx import AsyncClient
-
 from app.core.config import get_settings
+from httpx import AsyncClient
 
 
 async def _login_superadmin(client: AsyncClient) -> dict[str, str]:

@@ -6,12 +6,11 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import StaticPool
-
 from app.database.models import Base, Document, IngestionJob, KnowledgeBase, Tenant
 from app.rag.ingestion import run_ingestion_job
 from app.rag.pipeline import RagPipelineConfig, run_rag_pipeline
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
 
 DATASET_PATH = Path(__file__).parent / "dataset.json"
 

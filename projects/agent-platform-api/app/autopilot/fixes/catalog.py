@@ -1,14 +1,13 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.autopilot.fixes import register_fix
 from app.autopilot.schemas import Reversibility
 from app.database.models import Agent, AgentScheduleConfig, KnowledgeBase, PlatformIncident
 from app.embeddings.factory import resolve_default_embedding_config
 from app.models_registry.router import get_default_public_global_model
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def _verify_agents_bound_to_active_model(

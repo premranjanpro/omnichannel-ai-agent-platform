@@ -1,11 +1,10 @@
 from uuid import uuid4
 
 import pytest
-from httpx import AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
 from app.database.models import Agent, AgentScheduleConfig, Tenant
 from app.tools.unified_registry import collect_agent_tools
+from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
 async def _register_and_login(client: AsyncClient) -> tuple[str, str]:

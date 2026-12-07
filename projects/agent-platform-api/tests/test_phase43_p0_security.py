@@ -1,19 +1,17 @@
 import importlib.util
 from pathlib import Path
-from uuid import uuid4
 
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from app.core.redaction import REDACTED_MASK, redact_summary, redact_value
 from app.database.models import ApiConnection, ApiTool, Base, Tenant, ToolExecution
 from app.mcp.client import validate_stdio_command
 from app.tools.executor import execute_api_tool
 from app.tools.openapi_importer import parse_openapi_bundle
 from app.tools.policy import requires_tool_confirmation
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 
 @pytest_asyncio.fixture

@@ -1,10 +1,17 @@
+import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
-import uuid
-import pytest
 
+import pytest
 from app.core.config import get_settings
-from app.database.models import AIModelConfig, Agent, AgentExecutionRun, AgentExecutionStep, AgentTool, ApiConnection, ApiTool
+from app.database.models import (
+    Agent,
+    AgentExecutionRun,
+    AgentExecutionStep,
+    AgentTool,
+    ApiConnection,
+    ApiTool,
+)
 from app.embeddings.factory import resolve_default_embedding_config
 from app.orchestration.runtime import CanonicalMessage, _is_compound_multi_step_request, run_agent_turn
 

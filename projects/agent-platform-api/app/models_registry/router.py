@@ -2,17 +2,16 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_permission, require_superadmin, require_tenant
 from app.core.vault import encrypt_secret_dict
 from app.database.models import Agent, AIModelConfig, AuditLog, SecretVaultEntry
 from app.database.session import get_db
 from app.llm.base import ChatMessage
 from app.llm.factory import resolve_llm_from_config
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1", tags=["ai-models-registry"])
 

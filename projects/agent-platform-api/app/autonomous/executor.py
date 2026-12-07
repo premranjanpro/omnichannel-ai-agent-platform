@@ -1,24 +1,22 @@
-from datetime import UTC, datetime
 import time
-
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from datetime import UTC, datetime
 
 from app.billing_cost.ledger import get_today_cost_inr, record_cost_entry
+from app.core.mailer import send_email
 from app.database.models import (
     Agent,
     AgentRunLog,
     AgentScheduleConfig,
-    ApiTool,
     ApprovalRequest,
     AuditLog,
     Conversation,
     LeadRecord,
     TenantControlConfig,
 )
-from app.core.mailer import send_email
 from app.incidents.service import report_incident, resolve_incident_by_key
 from app.tools.unified_registry import collect_agent_tools
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def run_autonomous_with_tools(

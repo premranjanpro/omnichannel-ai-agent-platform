@@ -3,7 +3,6 @@ from typing import Any
 from uuid import uuid4
 
 import httpx
-
 from app.plugins.base import BasePlugin, PluginManifest, PluginToolDef
 
 GCAL_BASE = "https://www.googleapis.com/calendar/v3"

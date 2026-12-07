@@ -1,16 +1,15 @@
 from typing import Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_permission
 from app.core.mailer import send_email
 from app.core.security import hash_password
 from app.database.models import AuditLog, CustomerProfile, LeadRecord, WalletAccount, WalletLedger
 from app.database.session import get_db
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/customers", tags=["customer-profiles-memory"])
 

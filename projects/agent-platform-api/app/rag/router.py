@@ -2,11 +2,6 @@ from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_permission, require_superadmin, require_tenant
 from app.core.config import get_settings
 from app.core.storage import storage_backend
@@ -23,6 +18,10 @@ from app.database.session import get_db
 from app.embeddings.factory import get_embedding_provider
 from app.rag.ingestion import run_ingestion_job
 from app.rag.retriever import hybrid_search
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1", tags=["rag-knowledge"])
 
@@ -401,6 +400,7 @@ async def upload_document(
     )
 
     import hashlib
+
     from sqlalchemy import func, update
 
     checksum = hashlib.sha256(raw_bytes).hexdigest()
@@ -507,6 +507,7 @@ async def ingest_website_url(
 ) -> DocumentUploadResponse:
     """Fetch a public website URL (SSRF-validated), strip HTML, and ingest into the Knowledge Base."""
     import re
+
     import httpx
     from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
 

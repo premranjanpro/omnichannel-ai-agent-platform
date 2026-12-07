@@ -3,11 +3,10 @@ from typing import Any
 from uuid import UUID
 
 import jwt
-from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
-
 from app.auth.deps import AuthContext, require_tenant
 from app.core.security import decode_access_token
 from app.realtime.ws_manager import realtime_hub
+from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
 
 router = APIRouter(tags=["realtime-ws"])
 MAX_WS_PER_TENANT = 50

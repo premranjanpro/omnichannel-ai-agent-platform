@@ -1,7 +1,6 @@
 from uuid import UUID
 
 import pytest
-
 from app.database.models import AgentTool, ApiConnection, ApiTool
 from app.tools.unified_registry import collect_agent_tools
 

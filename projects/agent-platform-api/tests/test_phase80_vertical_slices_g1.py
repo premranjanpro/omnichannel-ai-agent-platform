@@ -3,15 +3,14 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from sqlalchemy import select
-
 from app.autopilot.actions import execute_action, register_builtin_actions
-from app.autopilot.executor import PlanLockConflictError, acquire_setup_lock, apply_plan, release_setup_lock
+from app.autopilot.executor import PlanLockConflictError, acquire_setup_lock, release_setup_lock
 from app.autopilot.schemas import ActionContext
-from app.database.models import ApiConnection, ApiTool, ApprovalRequest, Flow, SetupPlan
+from app.database.models import ApiConnection, ApiTool, ApprovalRequest, Flow
 from app.llm.base import ChatMessage, LLMProvider, LLMResponse, LLMToolResponse, StreamChunk, ToolSpec
 from app.tools.effects import ToolStatus
 from app.workflows.flow_engine import execute_flow_graph, resume_flow_run
+from sqlalchemy import select
 
 
 class _SliceMockLLM(LLMProvider):

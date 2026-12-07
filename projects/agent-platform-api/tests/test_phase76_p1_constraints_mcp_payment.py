@@ -1,7 +1,6 @@
 from uuid import uuid4
 
 import pytest
-
 from app.core.vault import encrypt_secret_dict
 from app.database.models import Agent, McpConnection, PaymentGatewayConfig, SecretVaultEntry, Tenant
 from app.llm.base import ToolSpec

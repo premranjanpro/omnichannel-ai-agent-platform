@@ -1,12 +1,11 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.autopilot.capability_resolver import check_honesty_violation
 from app.database.models import Agent, CapabilityMatrixEntry, EvalSuite
 from app.orchestration.runtime import CanonicalMessage, run_agent_turn
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def run_agent_simulation(

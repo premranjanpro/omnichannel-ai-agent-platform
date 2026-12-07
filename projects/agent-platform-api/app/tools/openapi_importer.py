@@ -748,9 +748,9 @@ async def rollback_tool_version(
     target_version: int,
 ) -> Any:
     """Activate a previous immutable ApiTool version and deprecate other versions."""
-    from sqlalchemy import select
     from app.database.models import ApiTool
     from app.tools.effects import ToolStatus
+    from sqlalchemy import select
 
     base_name = tool_name.split("__v")[0]
     rows = (

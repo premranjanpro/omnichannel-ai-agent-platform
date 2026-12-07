@@ -1,11 +1,6 @@
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_tenant
 from app.channels.whatsapp.client import send_whatsapp_template
 from app.core.vault import decrypt_secret_dict
@@ -16,6 +11,10 @@ from app.database.models import (
     WhatsAppTemplate,
 )
 from app.database.session import get_db
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/campaigns", tags=["broadcast-campaigns"])
 

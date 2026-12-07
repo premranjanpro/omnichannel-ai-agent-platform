@@ -5,9 +5,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import WebSocket
-
 from app.core.redis_client import get_async_redis
+from fastapi import WebSocket
 
 REALTIME_CHANNEL = "agentos:realtime"
 logger = logging.getLogger(__name__)

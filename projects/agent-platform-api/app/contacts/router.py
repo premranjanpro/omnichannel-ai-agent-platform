@@ -1,12 +1,11 @@
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import desc, func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_tenant
 from app.database.models import Contact, VoiceChannel, WhatsAppChannel
 from app.database.session import get_db
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import desc, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1", tags=["contacts-and-channel-status"])
 

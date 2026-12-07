@@ -1,8 +1,6 @@
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
-
 from app.autopilot.actions import execute_action, register_builtin_actions
 from app.autopilot.knowledge_gaps import record_knowledge_gap
 from app.autopilot.schemas import ActionContext

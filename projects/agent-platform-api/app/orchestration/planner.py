@@ -3,14 +3,10 @@ import json
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable
+from typing import Any
 from uuid import UUID
-
-from pydantic import BaseModel, Field
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.redaction import redact_summary
 from app.database.models import Agent, AgentExecutionRun, AgentExecutionStep
@@ -19,6 +15,10 @@ from app.llm.base import ChatMessage
 from app.llm.factory import resolve_llm_from_config
 from app.tools.discovery import discover_relevant_tools
 from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm.attributes import flag_modified
 
 _JSONPATH_RE = re.compile(r"^\$\.([a-zA-Z0-9_.]+)$")
 logger = logging.getLogger(__name__)
@@ -146,7 +146,10 @@ async def extract_entities_with_llm_fallback(
             model=model_id,
             temperature=0.0,
         )
-        parsed = json.loads(res.content.strip())
+        raw_json = (res.content or "").strip()
+        if raw_json.startswith("```"):
+            raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json, flags=re.DOTALL).strip()
+        parsed = json.loads(raw_json)
         if isinstance(parsed, dict):
             for k, v in parsed.items():
                 if k in all_fields and v not in (None, ""):
@@ -934,7 +937,7 @@ async def resume_orchestration_run(
         await db.flush()
 
         # Isolated AsyncSession per parallel task (never share one AsyncSession across concurrent coroutines)
-        async def _exec_one(st: AgentExecutionStep) -> tuple[AgentExecutionStep, dict[str, Any], int]:
+        async def _exec_one(st: AgentExecutionStep, _batch_len: int = len(batch)) -> tuple[AgentExecutionStep, dict[str, Any], int]:
             t0 = time.perf_counter()
             try:
                 resolved_args = resolve_step_inputs(st.input_json or {}, ctx, strict=True)
@@ -943,7 +946,7 @@ async def resume_orchestration_run(
             out: dict[str, Any] = {"error": "Step failed"}
             for attempt in range(2):  # bounded 1 retry on transient error/timeout
                 try:
-                    if len(batch) > 1 and custom_executor is None:
+                    if _batch_len > 1 and custom_executor is None:
                         sf = session_factory or AsyncSessionLocal
                         async with sf() as task_db:
                             task_bindings = (

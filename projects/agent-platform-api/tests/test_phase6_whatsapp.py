@@ -4,7 +4,6 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-
 from app.channels.whatsapp.client import is_within_24h_window
 
 

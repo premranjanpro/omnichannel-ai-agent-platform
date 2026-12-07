@@ -1,21 +1,15 @@
 import asyncio
-from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 import json
 import time
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from uuid import UUID
-
-from fastapi import Depends, FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.admin.router import router as admin_router
 from app.agents.router import router as agents_router
 from app.ai_coach.router import router as ai_coach_router
-from app.autopilot.router import router as autopilot_router
 from app.auth.router import router as auth_router
+from app.autopilot.router import router as autopilot_router
 from app.billing_cost.router import router as cost_ledger_router
 from app.campaigns.router import router as campaigns_router
 from app.channels.public.router import router as public_router
@@ -23,26 +17,26 @@ from app.channels.voice.router import router as voice_router
 from app.channels.whatsapp.router import router as whatsapp_router
 from app.contacts.router import router as contacts_router
 from app.conversations.router import router as conversations_router
-from app.customers.router import router as customers_router
-from app.delegation.router import router as delegation_router
 from app.core.config import get_settings, validate_production_settings
+from app.core.global_agent_templates import ensure_global_agent_templates, ensure_global_kb_and_flow_templates
 from app.core.governance import extract_client_ip, mask_sensitive_payload
 from app.core.industry_seed import ensure_5_industry_tenants
 from app.core.redis_client import get_async_redis
 from app.core.security import decode_access_token
-from app.core.global_agent_templates import ensure_global_agent_templates, ensure_global_kb_and_flow_templates
 from app.core.seed import ensure_demo_agent, ensure_superadmin
+from app.customers.router import router as customers_router
 from app.database.models import ApiRequestLog, Base
 from app.database.session import AsyncSessionLocal, engine, get_db
+from app.delegation.router import router as delegation_router
 from app.files.router import router as files_router
 from app.heartbeats.router import router as heartbeats_router
 from app.incidents.router import router as incidents_router
 from app.integrations.router import router as integrations_router
+from app.mcp.router import router as mcp_hub_router
 from app.models_registry.router import router as models_router
 from app.ops.router import router as ops_router
-from app.payments.router import router as payments_router
-from app.mcp.router import router as mcp_hub_router
 from app.orchestration.router import router as orchestration_router
+from app.payments.router import router as payments_router
 from app.plugins.router import router as plugins_router
 from app.rag.router import router as rag_router
 from app.realtime.router import router as realtime_router
@@ -50,13 +44,18 @@ from app.roles.router import router as roles_router
 from app.tenants.router import router as tenants_router
 from app.tools.router import router as tools_router
 from app.workflows.router import router as workflows_router
+from fastapi import Depends, FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, Response
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def _agent_scheduler_loop() -> None:
     """Background scheduler checking time-windowed BG agents, timer heartbeats & recurring routines."""
-    from sqlalchemy import select
     from app.database.models import Agent, AgentRoutine, AgentScheduleConfig
     from app.heartbeats.service import wake_agent
+    from sqlalchemy import select
 
     while True:
         try:

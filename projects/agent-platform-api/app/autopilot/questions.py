@@ -1,9 +1,8 @@
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.autopilot.schemas import BusinessBlueprint, SetupQuestion
 from app.database.models import SetupAction, SetupQuestionRecord
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def generate_setup_questions(

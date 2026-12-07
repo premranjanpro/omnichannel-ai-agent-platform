@@ -223,7 +223,12 @@ cd projects/agent-platform-api
 python -m pytest -q
 ```
 
-Latest verified test suite result: **`159 passed, 3 skipped`** (unit/API integration suite across 80-case multi-industry EN/HI/Hinglish RAG eval, real `FlowRun` workflow tool execution, MCP agent/role/tenant governance + `tool_error`/`infra_error` circuit breaker + HTTP Bearer Auth, `dry_run` & `WAITING_INPUT` DAG workflows, real HTTP mid-DAG compensation, OpenAPI 3.0/3.1 & Swagger 2.0 constraint preservation & contract sync, explicit payment validation & deduplication, Universal Capability Engine, Onboarding Pipeline & Status, Pre-Publish Playground & `EvalSuite` publish gate, Orchestration Metrics, `agent-workers` RLS/evals/campaigns, WhatsApp Meta Submit/Webhook/24h Fallback/Outbox/DLQ, Voice Cost/Transfer Recovery, WebSocket Auth/Replay, Incidents, Heartbeats, P0/P1 security gates, RBAC, Quotas, Billing, SSRF IP Pinning, Auth Revocation/MFA, and 3-Industry E2E flows), plus **`admin-ui` (`npm test` 2/2 + `tsc -b && vite build`) passing**. CI also runs `backend-pg-tests` against `pgvector/pgvector:pg16` with `alembic upgrade head` (`tests/test_pg_integration.py` + `tests/test_phase48_postgres_rls_live.py`).
+Latest locally verified suite results (2026-12-07):
+- **Backend unit & API integration (`pytest -q`)**: **`186 passed, 3 skipped`** (3 skipped tests are the live PostgreSQL tests below; covers Business Automation Engine Phases 0–7, Gate G1 vertical slices, 80-case multi-industry EN/HI/Hinglish RAG eval, `FlowRun` workflow tool execution, MCP agent/role/tenant governance + circuit breaker + Bearer Auth, `dry_run` & `WAITING_INPUT` confirmation guard & LLM fallback DAG workflows, real HTTP mid-DAG compensation, OpenAPI 3.0/3.1 & Swagger 2.0 constraint preservation, payment validation & deduplication, Self-Healing Incident Fixes, Learning Loop & Cost Intelligence, Pre-Publish Playground & `EvalSuite` publish gate, RBAC, Quotas, Billing, SSRF IP Pinning, and Auth Revocation/MFA).
+- **Live PostgreSQL (`pgvector/pgvector:pg16`)**: Fresh DB `alembic upgrade head` (`0001 -> 0035_learning_and_cost_intel`) + `tests/test_pg_integration.py` + `tests/test_phase48_postgres_rls_live.py` (**`3 passed`**).
+- **Lint & Dependency Audit**: `ruff check` (**0 errors**) and `pip-audit -r projects/agent-platform-api/requirements.txt` (**0 known vulnerabilities**).
+- **Admin UI**: `npm test` (**2/2 passing**) and `tsc -b && vite build` passing.
+- **Not verified without live external credentials**: Real end-to-end calls against Meta WhatsApp WABA, LiveKit SIP trunks, Razorpay live accounts, and paid external LLM APIs require production/sandbox provider keys.
 
 ---
 

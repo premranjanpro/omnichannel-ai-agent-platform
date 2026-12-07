@@ -1,15 +1,14 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.autopilot.actions import compute_action_idempotency_key
 from app.autopilot.capability_resolver import build_capability_manifest
 from app.autopilot.schemas import BusinessBlueprint, Reversibility, SetupActionSpec
 from app.autopilot.state import snapshot_tenant_state
 from app.database.models import BusinessBlueprintRecord, SetupAction, SetupPlan
 from app.tools.effects import EffectClass
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 # Static code-enforced risk & reversibility table (LLM never sets risk lower than this)
 _ACTION_POLICY: dict[str, tuple[str, EffectClass, Reversibility]] = {

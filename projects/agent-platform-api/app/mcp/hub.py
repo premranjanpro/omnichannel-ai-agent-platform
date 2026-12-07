@@ -1,11 +1,7 @@
-import json
 import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
-
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.redaction import redact_summary
@@ -19,6 +15,8 @@ from app.mcp.client import (
     render_mcp_prompt,
 )
 from app.tools.ssrf import validate_outbound_url
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 _mcp_tenant_limiter = SlidingWindowRateLimiter(max_requests=120, window_seconds=60)
 
@@ -94,8 +92,8 @@ def diff_mcp_tools(
         if name not in old_map:
             continue
         ot = old_map[name]
-        old_req = set(((ot.get("input_schema") or {}).get("required") or []))
-        new_req = set(((nt.get("input_schema") or {}).get("required") or []))
+        old_req = set((ot.get("input_schema") or {}).get("required") or [])
+        new_req = set((nt.get("input_schema") or {}).get("required") or [])
         if old_req != new_req or (ot.get("input_schema") or {}) != (nt.get("input_schema") or {}):
             changed.append(
                 {

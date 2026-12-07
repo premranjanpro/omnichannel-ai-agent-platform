@@ -5,11 +5,10 @@ from uuid import UUID
 
 import httpx
 import jwt
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.config import get_settings
 from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
 from app.database.models import SecretVaultEntry
+from sqlalchemy.ext.asyncio import AsyncSession
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"

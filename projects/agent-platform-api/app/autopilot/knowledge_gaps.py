@@ -2,11 +2,10 @@ import re
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.database.models import AuditLog, Document, DocumentChunk, KnowledgeBase, KnowledgeGap
 from app.embeddings.factory import get_embedding_provider
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 _SENSITIVE_TOPIC_RE = re.compile(
     r"\b(price|pricing|fee|cost|refund|charge|medical|diagnosis|legal|tax|contract|dosage|liability)\b",

@@ -2,9 +2,6 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from pydantic import BaseModel, Field
-from sqlalchemy import select
-
 from app.autopilot.actions import (
     ACTION_REGISTRY,
     execute_action,
@@ -14,7 +11,6 @@ from app.autopilot.actions import (
 from app.autopilot.schemas import ActionContext
 from app.database.models import (
     Agent,
-    AgentScheduleConfig,
     ApiConnection,
     ApiTool,
     AuditLog,
@@ -29,6 +25,8 @@ from app.main import app
 from app.orchestration.runtime import CanonicalMessage, run_agent_turn
 from app.tools.effects import EffectClass, ToolStatus, classify_tool_effect, raise_effect_class
 from app.tools.executor import execute_api_tool
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 
 class _ScriptedProvider(LLMProvider):

@@ -2,16 +2,15 @@ from dataclasses import dataclass, field
 from uuid import UUID
 
 import jwt
-from fastapi import Depends, HTTPException, Request, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.governance import build_menu_permissions, enforce_tenant_governance, extract_client_ip
 from app.core.rate_limit import tenant_api_limiter
 from app.core.security import decode_access_token
 from app.database.models import Tenant, TenantMembership, TenantUsageQuota, User
 from app.database.session import get_db, set_tenant_rls_context
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 bearer_scheme = HTTPBearer(auto_error=False)
 

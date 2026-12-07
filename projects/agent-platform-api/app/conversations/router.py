@@ -4,12 +4,6 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_tenant
 from app.database.models import (
     Agent,
@@ -26,6 +20,11 @@ from app.llm.factory import get_llm_provider
 from app.rag.retriever import hybrid_search
 from app.realtime.ws_manager import realtime_hub
 from app.tools.executor import execute_api_tool
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1", tags=["chat-and-logs"])
 

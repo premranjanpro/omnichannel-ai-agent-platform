@@ -5,9 +5,6 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.contacts.service import upsert_contact
 from app.core.cache import faq_cache
 from app.core.guardrails import check_prompt_injection
@@ -20,7 +17,6 @@ from app.database.models import (
     Agent,
     AgentKnowledgeBase,
     Conversation,
-    Flow,
     KnowledgeBase,
     Message,
     TenantUsageQuota,
@@ -29,6 +25,8 @@ from app.llm.base import ChatMessage
 from app.llm.factory import resolve_llm_with_failover
 from app.orchestration.planner import classify_intent_route
 from app.rag.pipeline import run_rag_pipeline
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 from app.realtime.ws_manager import realtime_hub
@@ -123,14 +121,14 @@ async def _handle_dag_turn(
     if msg.channel == "eval":
         return False, ""
     try:
-        from sqlalchemy.orm.attributes import flag_modified
         from app.database.models import AgentExecutionRun, AgentExecutionStep
         from app.orchestration.planner import (
             _populate_step_arguments,
             create_and_run_orchestration,
-            extract_entities_from_text,
+            extract_entities_with_llm_fallback,
             resume_orchestration_run,
         )
+        from sqlalchemy.orm.attributes import flag_modified
 
         paused_run = (
             await db.execute(
@@ -160,21 +158,25 @@ async def _handle_dag_turn(
 
         if paused_run is not None:
             low_text = (msg.text or "").strip().lower()
-            is_confirm = low_text in {"yes", "y", "confirm", "confirmed", "approve", "ok", "okay", "proceed", "haan", "ha"}
+            is_confirm = low_text in {"yes", "y", "confirm", "confirmed", "approve", "ok", "okay", "proceed", "haan", "ha", "ji", "theek hai"}
             is_reject = low_text in {"no", "n", "cancel", "reject", "stop", "nahi", "na"}
             p_ctx = dict(paused_run.context_json or {})
             if is_reject:
                 dag_run = await resume_orchestration_run(db, run=paused_run, reject_waiting=True)
+            elif paused_run.status == "WAITING_APPROVAL" and not p_ctx.get("needs_clarification") and is_confirm:
+                dag_run = await resume_orchestration_run(db, run=paused_run, approve_waiting=True)
             elif paused_run.status == "WAITING_INPUT" or p_ctx.get("needs_clarification"):
-                new_entities = extract_entities_from_text(msg.text, {})
                 missing_map: dict[str, list[str]] = p_ctx.get("missing_arguments") or {}
-                flat_missing = {f.lower() for fields in missing_map.values() for f in fields}
-                looks_relevant = bool(new_entities) or (len(flat_missing) == 1 and len(low_text.split()) <= 5 and "?" not in low_text)
-                if looks_relevant:
-                    if not new_entities and len(flat_missing) == 1:
-                        only_field = next(iter(flat_missing))
-                        new_entities[only_field] = (msg.text or "").strip()
-                    p_ctx.update(new_entities)
+                flat_missing = [f for fields in missing_map.values() for f in fields]
+                flat_missing_lower = {f.lower() for f in flat_missing}
+                if is_confirm:
+                    needed_label = ", ".join(dict.fromkeys(flat_missing)) if flat_missing else "the missing details"
+                    paused_run.final_response = (
+                        f"I still need {needed_label} before I can continue. Please share those details."
+                    )
+                    await db.commit()
+                    dag_run = paused_run
+                else:
                     p_steps = (
                         await db.execute(
                             select(AgentExecutionStep)
@@ -182,33 +184,55 @@ async def _handle_dag_turn(
                             .order_by(AgentExecutionStep.step_order)
                         )
                     ).scalars().all()
-                    still_missing: list[str] = []
+                    resume_tool_schemas: dict[str, dict[str, Any]] = {}
                     for st in p_steps:
                         b = tool_bindings.get(st.tool_name or "")
-                        schema = b.spec.parameters_schema if (b and getattr(b, "spec", None) and isinstance(b.spec.parameters_schema, dict)) else {}
-                        pop_args, miss = _populate_step_arguments(schema, p_ctx)
-                        merged_in = dict(st.input_json or {})
-                        for k, v in pop_args.items():
-                            if k not in merged_in or merged_in[k] in (None, ""):
-                                merged_in[k] = v
-                        st.input_json = merged_in
-                        flag_modified(st, "input_json")
-                        for mf in miss:
-                            if mf not in merged_in and mf not in still_missing:
-                                still_missing.append(mf)
-                    if still_missing:
-                        paused_run.context_json = p_ctx
-                        flag_modified(paused_run, "context_json")
-                        paused_run.final_response = f"Thanks! I still need: {', '.join(still_missing)}."
-                        await db.commit()
-                        dag_run = paused_run
-                    else:
-                        p_ctx["needs_clarification"] = False
-                        p_ctx.pop("missing_arguments", None)
-                        paused_run.context_json = p_ctx
-                        flag_modified(paused_run, "context_json")
-                        await db.commit()
-                        dag_run = await resume_orchestration_run(db, run=paused_run, approve_waiting=True)
+                        if b and getattr(b, "spec", None) and isinstance(b.spec.parameters_schema, dict):
+                            resume_tool_schemas[st.tool_name or ""] = b.spec.parameters_schema
+                    new_entities = await extract_entities_with_llm_fallback(
+                        db,
+                        agent=agent,
+                        user_request=msg.text,
+                        tool_schemas=resume_tool_schemas,
+                        initial_context={},
+                    )
+                    looks_relevant = bool(new_entities) or (
+                        len(flat_missing_lower) == 1
+                        and bool(low_text)
+                        and len(low_text.split()) <= 5
+                        and "?" not in low_text
+                    )
+                    if looks_relevant:
+                        if not new_entities and len(flat_missing_lower) == 1:
+                            only_field = next(iter(flat_missing_lower))
+                            new_entities[only_field] = (msg.text or "").strip()
+                        p_ctx.update(new_entities)
+                        still_missing: list[str] = []
+                        for st in p_steps:
+                            schema = resume_tool_schemas.get(st.tool_name or "", {})
+                            pop_args, miss = _populate_step_arguments(schema, p_ctx)
+                            merged_in = dict(st.input_json or {})
+                            for k, v in pop_args.items():
+                                if k not in merged_in or merged_in[k] in (None, ""):
+                                    merged_in[k] = v
+                            st.input_json = merged_in
+                            flag_modified(st, "input_json")
+                            for mf in miss:
+                                if mf not in merged_in and mf not in still_missing:
+                                    still_missing.append(mf)
+                        if still_missing:
+                            paused_run.context_json = p_ctx
+                            flag_modified(paused_run, "context_json")
+                            paused_run.final_response = f"Thanks! I still need: {', '.join(still_missing)}."
+                            await db.commit()
+                            dag_run = paused_run
+                        else:
+                            p_ctx["needs_clarification"] = False
+                            p_ctx.pop("missing_arguments", None)
+                            paused_run.context_json = p_ctx
+                            flag_modified(paused_run, "context_json")
+                            await db.commit()
+                            dag_run = await resume_orchestration_run(db, run=paused_run, approve_waiting=True)
             elif is_confirm:
                 dag_run = await resume_orchestration_run(db, run=paused_run, approve_waiting=True)
 

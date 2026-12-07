@@ -40,8 +40,9 @@ def get_embedding_provider(
 async def resolve_default_embedding_config(db, tenant_id) -> tuple[str, str, int]:
     """Pick a live embedding provider (Gemini/OpenAI) if configured for tenant or public global, else mock."""
     import uuid
-    from sqlalchemy import desc, or_, select
+
     from app.database.models import AIModelConfig
+    from sqlalchemy import desc, or_, select
 
     tid = uuid.UUID(str(tenant_id)) if tenant_id and not isinstance(tenant_id, uuid.UUID) else tenant_id
     res = await db.execute(

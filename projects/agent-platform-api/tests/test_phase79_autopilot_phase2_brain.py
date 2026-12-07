@@ -1,23 +1,21 @@
 import json
-from pathlib import Path
 import re
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
-
 from app.autopilot.blueprint import analyze_business
 from app.autopilot.planner import build_setup_plan
 from app.autopilot.questions import generate_setup_questions
 from app.database.models import (
     Agent,
-    BusinessBlueprintRecord,
     CapabilityMatrixEntry,
     KnowledgeBase,
     Tenant,
 )
 from app.llm.base import ChatMessage, LLMProvider, LLMResponse, LLMToolResponse, StreamChunk, ToolSpec
 from app.orchestration.runtime import CanonicalMessage, run_agent_turn
+from sqlalchemy import select
 
 _FORBIDDEN_INDUSTRY_WORDS = ("cab", "hospital", "gym", "hotel", "school", "salon", "pharmacy")
 

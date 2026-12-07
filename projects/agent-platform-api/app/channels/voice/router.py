@@ -6,10 +6,6 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_tenant
 from app.channels.voice.livekit_client import (
     dispatch_livekit_outbound_call,
@@ -28,8 +24,10 @@ from app.database.models import (
 )
 from app.database.session import get_db, set_tenant_rls_context
 from app.orchestration.runtime import CanonicalMessage, run_agent_turn
-
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(tags=["voice-and-livekit"])
 _SEEN_VOICE_EVENTS: dict[str, float] = {}

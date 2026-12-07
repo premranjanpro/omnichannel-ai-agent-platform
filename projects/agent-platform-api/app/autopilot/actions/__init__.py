@@ -5,11 +5,10 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel
-
 from app.autopilot.schemas import ActionContext, ActionLayer, ActionResult, Reversibility
 from app.database.models import AuditLog
 from app.tools.effects import EffectClass
+from pydantic import BaseModel
 
 ActionHandler = Callable[[ActionContext, Any], Awaitable[ActionResult]]
 UndoHandler = Callable[[ActionContext, dict[str, Any]], Awaitable[dict[str, Any]]]

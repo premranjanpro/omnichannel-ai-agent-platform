@@ -125,7 +125,7 @@ def search_tools_catalog(
 ) -> list[dict[str, Any]]:
     """Search the tenant's full tool registry by intent/keyword."""
     query_tokens = _tokenize(query)
-    scored: list[tuple[float, str, "RegisteredToolBinding"]] = []
+    scored: list[tuple[float, str, RegisteredToolBinding]] = []
     for name, b in bindings.items():
         sc = score_tool_binding(query_tokens, name, b)
         if sc > 0:

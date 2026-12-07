@@ -3,7 +3,6 @@
 from unittest.mock import patch
 
 import pytest
-
 from app.core.config import Settings
 from app.mcp.client import validate_stdio_command
 from app.mcp.hub import diff_mcp_tools
@@ -84,8 +83,8 @@ def test_mcp_schema_diff_contract() -> None:
 
 @pytest.mark.asyncio
 async def test_workflow_dependency_failure_skips_downstream(test_session_factory) -> None:
-    from sqlalchemy import select
     from app.database.models import Agent, AgentExecutionStep, Tenant
+    from sqlalchemy import select
 
     async with test_session_factory() as db_session:
         tenant = Tenant(name="Dep Fail", slug="dep-fail-58")
@@ -161,6 +160,7 @@ def test_planner_verify_arguments_allowlist_and_unresolved_var() -> None:
 @pytest.mark.asyncio
 async def test_confirmed_arg_bypass_blocked_and_missing_creds_fail_closed(test_session_factory) -> None:
     from uuid import uuid4
+
     import httpx
     from app.database.models import ApiConnection, ApiTool, Tenant
     from app.llm.base import ToolSpec

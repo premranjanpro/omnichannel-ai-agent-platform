@@ -16,9 +16,16 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _add_column_if_missing(table: str, column: sa.Column) -> None:
+    """Idempotent add_column: tables created by 0022 from current models already have these columns."""
+    existing = {c["name"] for c in sa.inspect(op.get_bind()).get_columns(table)}
+    if column.name not in existing:
+        op.add_column(table, column)
+
+
 def upgrade() -> None:
-    op.add_column("cost_ledger_entries", sa.Column("category", sa.String(24), nullable=False, server_default="llm"))
-    op.add_column("cost_ledger_entries", sa.Column("plan_id", sa.Uuid(), nullable=True))
+    _add_column_if_missing("cost_ledger_entries", sa.Column("category", sa.String(24), nullable=False, server_default="llm"))
+    _add_column_if_missing("cost_ledger_entries", sa.Column("plan_id", sa.Uuid(), nullable=True))
     op.create_index("ix_cost_ledger_entries_category", "cost_ledger_entries", ["category"], if_not_exists=True)
 
     op.create_table(

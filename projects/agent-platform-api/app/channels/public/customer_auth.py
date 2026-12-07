@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import jwt
-
 from app.core.config import get_settings
 from app.core.redis_client import get_sync_redis
 

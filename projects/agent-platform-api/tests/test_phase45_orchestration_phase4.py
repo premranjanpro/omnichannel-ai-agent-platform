@@ -2,8 +2,6 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from app.database.models import Agent, Base, Tenant
 from app.orchestration.planner import (
     PlannedStep,
@@ -12,6 +10,7 @@ from app.orchestration.planner import (
     resume_orchestration_run,
     validate_execution_plan,
 )
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 
 @pytest_asyncio.fixture

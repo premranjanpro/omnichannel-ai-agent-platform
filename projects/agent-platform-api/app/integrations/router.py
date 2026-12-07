@@ -2,10 +2,6 @@ from datetime import UTC, datetime
 from typing import Any
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_tenant
 from app.core.vault import encrypt_secret_dict
 from app.database.models import AuditLog, SecretVaultEntry, TenantPlugin
@@ -15,6 +11,9 @@ from app.integrations.google_oauth import (
     exchange_google_code,
     verify_google_oauth_state,
 )
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/integrations/google", tags=["google-oauth"])
 

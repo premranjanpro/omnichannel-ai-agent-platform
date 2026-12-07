@@ -1,11 +1,10 @@
 from collections.abc import AsyncGenerator
 from uuid import UUID
 
+from app.core.config import get_settings
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session
-
-from app.core.config import get_settings
 
 
 def _build_engine():

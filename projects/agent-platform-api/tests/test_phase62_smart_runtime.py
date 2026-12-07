@@ -3,13 +3,12 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
 from app.database.models import Agent, AgentTool, ApiConnection, ApiTool, Tenant
 from app.llm.base import LLMToolResponse, ToolCallProposal, ToolSpec
 from app.orchestration.runtime import CanonicalMessage, run_agent_turn
 from app.tools.discovery import _tokenize, score_tool_binding
 from app.tools.unified_registry import RegisteredToolBinding
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
 def test_capability_group_boosts_non_keyword_tool():

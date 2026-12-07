@@ -1,10 +1,9 @@
 from uuid import UUID
 
 import pytest
-from httpx import AsyncClient
-
 from app.core.industry_seed import ensure_5_industry_tenants
 from app.tools.lifecycle_tools import execute_lifecycle_tool
+from httpx import AsyncClient
 
 
 @pytest.mark.asyncio

@@ -2,9 +2,6 @@ import json
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.autopilot.capability_resolver import resolve_blueprint_capabilities
 from app.autopilot.discovery import DiscoveredCapability, discover_tenant_capabilities
 from app.autopilot.schemas import BusinessBlueprint
@@ -14,6 +11,8 @@ from app.llm.structured import generate_structured
 from app.tools.capability_engine import build_capability_graph, classify_capability_group
 from app.tools.effects import classify_tool_effect
 from app.tools.openapi_importer import parse_openapi_bundle
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 _BLUEPRINT_SYSTEM_PROMPT = (
     "You are an enterprise Business Architecture Analyst.\n"

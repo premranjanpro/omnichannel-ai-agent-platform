@@ -3,11 +3,6 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import jwt
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.channels.public.customer_auth import (
     create_customer_token,
     customer_otp_store,
@@ -17,10 +12,26 @@ from app.channels.voice.livekit_client import _livekit_admin_jwt
 from app.core.config import get_settings
 from app.core.rate_limit import public_chat_limiter
 from app.core.vault import decrypt_secret_dict
-from app.database.models import Agent, AgentKnowledgeBase, AgentTool, ApiTool, Conversation, KnowledgeBase, Message, SecretVaultEntry, Tenant, VoiceCall, VoiceChannel
+from app.database.models import (
+    Agent,
+    AgentKnowledgeBase,
+    AgentTool,
+    ApiTool,
+    Conversation,
+    KnowledgeBase,
+    Message,
+    SecretVaultEntry,
+    Tenant,
+    VoiceCall,
+    VoiceChannel,
+)
 from app.database.session import get_db, set_tenant_rls_context
 from app.orchestration.runtime import CanonicalMessage, QuotaExceededError, run_agent_turn
 from app.realtime.ws_manager import realtime_hub
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/public", tags=["public-chat"])
 

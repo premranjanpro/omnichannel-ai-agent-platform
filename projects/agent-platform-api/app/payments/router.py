@@ -2,11 +2,6 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, get_current_auth
 from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
 from app.database.models import (
@@ -30,6 +25,10 @@ from app.payments.service import (
     credit_wallet,
     set_single_default_gateway,
 )
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(tags=["payments-and-wallets"])
 

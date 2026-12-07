@@ -11,10 +11,6 @@ from uuid import UUID
 
 import httpx
 import jsonschema
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.redaction import redact_summary, redact_text, redact_value
 from app.core.vault import decrypt_secret_dict
 from app.database.models import (
@@ -26,7 +22,10 @@ from app.database.models import (
 )
 from app.tools.oauth import get_valid_oauth2_token
 from app.tools.policy import requires_tool_confirmation
-from app.tools.ssrf import SSRFBlockedError, resolve_and_pin_url, validate_outbound_url
+from app.tools.ssrf import SSRFBlockedError, resolve_and_pin_url
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 MAX_RESPONSE_BYTES = 64 * 1024
 _RETRYABLE_STATUSES = {429, 502, 503, 504}
@@ -176,7 +175,7 @@ async def _resolve_connection_auth(
     elif auth_type == "basic":
         user = secrets.get("username") or ""
         pw = secrets.get("password") or ""
-        encoded = base64.b64encode(f"{user}:{pw}".encode("utf-8")).decode("ascii")
+        encoded = base64.b64encode(f"{user}:{pw}".encode()).decode("ascii")
         headers["Authorization"] = f"Basic {encoded}"
     return headers, query_auth
 
@@ -548,8 +547,6 @@ async def execute_api_tool(
     latency_ms = int((time.perf_counter() - started) * 1000)
 
     if resp is None:
-        from app.core.redaction import redact_text
-
         err_msg = f"Outbound request failed: {redact_text(str(last_exc))}"
         if idem_record is not None:
             idem_record.status = "UNKNOWN"

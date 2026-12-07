@@ -2,15 +2,14 @@ import secrets
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.database.models import (
     PaymentGatewayConfig,
     PaymentLink,
     WalletAccount,
     WalletLedger,
 )
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def get_default_gateway(

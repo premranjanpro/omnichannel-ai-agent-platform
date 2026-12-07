@@ -1,6 +1,3 @@
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.config import get_settings
 from app.core.industry_seed import (
     _ensure_tenant_chat_history,
@@ -9,6 +6,8 @@ from app.core.industry_seed import (
 )
 from app.core.security import hash_password
 from app.database.models import Agent, Tenant, TenantMembership, User
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def ensure_superadmin(session: AsyncSession) -> User | None:

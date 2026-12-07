@@ -1,10 +1,9 @@
 from dataclasses import dataclass, field
 from uuid import UUID
 
+from app.database.models import Agent, ApiConnection, ApiTool, Flow, KnowledgeBase, TenantRole
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.database.models import Agent, ApiConnection, ApiTool, Flow, KnowledgeBase, TenantRole
 
 
 @dataclass

@@ -1,3 +1,8 @@
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
 from app.database.models import ApiTool
 
 
@@ -16,8 +21,6 @@ def requires_tool_confirmation(tool: ApiTool) -> bool:
         return True
     return False
 
-
-from dataclasses import dataclass
 
 _PAYMENT_KEYWORDS = ("pay", "charge", "refund", "invoice", "payout", "transfer", "billing")
 _DELETE_KEYWORDS = ("delete", "remove", "cancel", "terminate", "purge")
@@ -82,11 +85,6 @@ def evaluate_tool_policy(
         requires_confirmation=needs_confirm,
         category=category,
     )
-
-
-import hashlib
-import json
-from datetime import UTC, datetime
 
 
 def compute_approval_payload_hash(tool_name: str, arguments: dict) -> str:

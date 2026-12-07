@@ -3,12 +3,11 @@ import time
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
 from app.database.models import ApiConnection, ApiTool, Base, SecretVaultEntry, Tenant
 from app.tools.executor import execute_api_tool
 from app.tools.openapi_importer import parse_openapi_bundle
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 
 @pytest_asyncio.fixture

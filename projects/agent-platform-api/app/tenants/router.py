@@ -2,11 +2,6 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_menu, require_permission, require_tenant
 from app.auth.schemas import InviteMemberRequest, MemberResponse
 from app.core.governance import build_menu_permissions
@@ -19,7 +14,6 @@ from app.database.models import (
     CustomerProfile,
     Flow,
     KnowledgeBase,
-    LeadRecord,
     LoginLog,
     Message,
     TenantMembership,
@@ -29,6 +23,10 @@ from app.database.models import (
     WalletLedger,
 )
 from app.database.session import get_db
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/tenants", tags=["tenants"])
 
@@ -629,8 +627,8 @@ async def delete_tenant_customer_data(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """GDPR/compliance wipe of customer conversations, messages, profiles, and tool logs for this tenant."""
-    from sqlalchemy import delete
     from app.database.models import ChannelOutbox, McpExecutionLog, ToolExecution, VoiceCall
+    from sqlalchemy import delete
 
     assert auth.tenant is not None
     if auth.role not in {"owner", "platform_super_admin"} and not auth.user.is_superadmin:
@@ -903,14 +901,14 @@ async def apply_industry_template(
     auth.tenant.onboarding_completed = True
 
     # 1. Roles
-    for role_key, display_name, desc in tpl["roles"]:
+    for role_key, display_name, role_desc in tpl["roles"]:
         existing_role = (
             await db.execute(
                 select(TenantRole).where(TenantRole.tenant_id == tid, TenantRole.role_key == role_key)
             )
         ).scalar_one_or_none()
         if existing_role is None:
-            db.add(TenantRole(tenant_id=tid, role_key=role_key, display_name=display_name, description=desc))
+            db.add(TenantRole(tenant_id=tid, role_key=role_key, display_name=display_name, description=role_desc))
 
     # 2. Starter Agent (optionally switch active public agent to the new industry)
     from app.models_registry.router import get_default_public_global_model

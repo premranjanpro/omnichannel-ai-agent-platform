@@ -1,13 +1,12 @@
 from uuid import UUID
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.config import get_settings
 from app.core.vault import decrypt_secret_dict
 from app.database.models import AIModelConfig, SecretVaultEntry
 from app.llm.base import LLMProvider
 from app.llm.mock_adapter import MockLLMProvider
 from app.llm.openai_compatible_adapter import OpenAICompatibleProvider
+from sqlalchemy.ext.asyncio import AsyncSession
 
 DEFAULT_BASE_URLS = {
     "openai": "https://api.openai.com/v1",

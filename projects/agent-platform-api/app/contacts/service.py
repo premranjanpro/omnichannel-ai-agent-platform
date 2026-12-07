@@ -1,10 +1,9 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
+from app.database.models import Contact
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.database.models import Contact
 
 
 async def upsert_contact(

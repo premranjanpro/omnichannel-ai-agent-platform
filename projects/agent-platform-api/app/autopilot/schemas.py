@@ -3,10 +3,9 @@ from enum import Enum
 from typing import Any, Literal
 from uuid import UUID
 
+from app.tools.effects import EffectClass
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from app.tools.effects import EffectClass
 
 
 class Reversibility(str, Enum):

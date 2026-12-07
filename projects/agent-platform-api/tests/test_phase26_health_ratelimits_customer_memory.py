@@ -1,5 +1,4 @@
 import pytest
-
 from app.core.config import get_settings
 from app.core.rate_limit import login_limiter, tenant_api_limiter
 
@@ -37,7 +36,6 @@ async def test_superadmin_health_login_and_tenant_ratelimits_and_customer_memory
         },
     )
     assert reg_a.status_code == 201
-    tenant_a_id = reg_a.json()["tenant_id"]
     headers_a = {"Authorization": f"Bearer {reg_a.json()['access_token']}"}
 
     # Normal tenant cannot view superadmin health

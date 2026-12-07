@@ -2,9 +2,6 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from app.database.models import Agent, Base, McpConnection, PlatformIncident, Tenant
 from app.mcp.hub import (
     diff_mcp_tools,
@@ -18,6 +15,8 @@ from app.orchestration.planner import (
     create_dynamic_plan_from_tools,
     resume_orchestration_run,
 )
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 
 @pytest_asyncio.fixture

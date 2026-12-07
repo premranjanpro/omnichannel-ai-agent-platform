@@ -1,13 +1,12 @@
 from typing import Any
 
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.ai_coach.diagnostics import run_workspace_diagnostics
 from app.ai_coach.persona_analyzer import analyze_agent_persona
 from app.auth.deps import AuthContext, require_tenant
 from app.database.session import get_db
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/coach", tags=["ai-setup-coach"])
 

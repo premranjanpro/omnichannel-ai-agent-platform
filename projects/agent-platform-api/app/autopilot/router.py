@@ -2,11 +2,6 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_tenant
 from app.autopilot.blueprint import analyze_business
 from app.autopilot.executor import (
@@ -36,6 +31,10 @@ from app.database.models import (
 )
 from app.database.session import get_db
 from app.llm.structured import BudgetExceededError, StructuredGenerationError
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1/autopilot", tags=["autopilot"])
 

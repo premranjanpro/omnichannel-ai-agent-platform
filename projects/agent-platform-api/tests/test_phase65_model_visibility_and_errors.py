@@ -2,12 +2,11 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
+from app.core.seed import ensure_superadmin
+from app.database.models import Agent, Tenant
+from app.orchestration.runtime import GLOBAL_LLM_FALLBACK_ERROR_MESSAGE, CanonicalMessage, run_agent_turn
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-from app.core.seed import ensure_superadmin
-from app.database.models import Agent, AIModelConfig, Tenant
-from app.orchestration.runtime import CanonicalMessage, GLOBAL_LLM_FALLBACK_ERROR_MESSAGE, run_agent_turn
 
 
 async def _login_superadmin(client: AsyncClient) -> dict[str, str]:

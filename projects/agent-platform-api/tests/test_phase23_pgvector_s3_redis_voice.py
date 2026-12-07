@@ -2,7 +2,6 @@ import json
 from uuid import uuid4
 
 import pytest
-
 from app.channels.public.customer_auth import CustomerOtpStore
 from app.core.cache import TenantFaqCache
 from app.core.rate_limit import SlidingWindowRateLimiter

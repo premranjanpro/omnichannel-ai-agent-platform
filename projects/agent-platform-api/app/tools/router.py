@@ -1,14 +1,9 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_tenant
 from app.core.vault import encrypt_secret_dict
 from app.database.models import (
@@ -26,11 +21,13 @@ from app.tools.effects import ToolStatus, classify_tool_effect
 from app.tools.executor import execute_api_tool
 from app.tools.openapi_importer import (
     diff_openapi_tools,
-    load_openapi_spec,
     parse_openapi_bundle,
-    parse_openapi_spec,
 )
 from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1", tags=["tools-and-openapi"])
 

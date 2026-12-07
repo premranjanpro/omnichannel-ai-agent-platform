@@ -6,14 +6,13 @@ from uuid import uuid4
 import httpx
 import pytest
 import pytest_asyncio
-from fastapi import HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
 from app.channels.voice.router import _verify_voice_webhook_auth
 from app.core.config import Settings, validate_production_settings
 from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
 from app.database.models import Agent, ApiConnection, ApiTool, Base, SecretVaultEntry, Tenant, VoiceChannel
 from app.tools.executor import execute_api_tool
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 
 @pytest_asyncio.fixture
@@ -187,9 +186,10 @@ async def test_tracker_2_5_durable_postgres_style_idempotency_and_conflict(db_se
     assert calls["n"] == 1
 
     # Stale RUNNING record (>120s) transitions to UNKNOWN and returns 409 without blind re-execution
-    from datetime import datetime, timedelta, UTC
     import hashlib
     import json
+    from datetime import UTC, datetime, timedelta
+
     from app.database.models import ToolIdempotencyRecord
 
     stale_args = {"pickup": "Mall"}

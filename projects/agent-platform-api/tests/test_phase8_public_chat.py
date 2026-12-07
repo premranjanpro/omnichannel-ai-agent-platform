@@ -1,5 +1,4 @@
 import pytest
-
 from app.core.rate_limit import public_chat_limiter
 
 

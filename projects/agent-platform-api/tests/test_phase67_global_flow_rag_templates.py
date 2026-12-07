@@ -1,9 +1,8 @@
 from uuid import uuid4
 
 import pytest
-from httpx import AsyncClient
-
 from app.core.global_agent_templates import ensure_global_agent_templates, ensure_global_kb_and_flow_templates
+from httpx import AsyncClient
 
 
 @pytest.mark.asyncio

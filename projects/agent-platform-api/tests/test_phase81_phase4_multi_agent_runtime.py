@@ -3,8 +3,6 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from sqlalchemy import select
-
 from app.autopilot.actions import execute_action, register_builtin_actions, undo_registered_action
 from app.autopilot.schemas import ActionContext
 from app.database.models import (
@@ -22,6 +20,7 @@ from app.orchestration.handoff import HandoffReason, find_alternative_capability
 from app.tools.effects import ToolStatus
 from app.workflows.flow_engine import execute_flow_graph
 from app.workflows.recovery import recover_stuck_workflow_runs
+from sqlalchemy import select
 
 
 def test_layered_context_builder_isolates_layers_and_enforces_budgets():

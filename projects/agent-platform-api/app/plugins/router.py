@@ -1,11 +1,6 @@
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.auth.deps import AuthContext, require_tenant
 from app.core.vault import decrypt_secret_dict, encrypt_secret_dict, redact_secrets
 from app.database.models import AuditLog, McpConnection, SecretVaultEntry, TenantPlugin
@@ -13,6 +8,10 @@ from app.database.session import get_db
 from app.mcp.client import call_mcp_tool_http, discover_mcp_tools_http
 from app.plugins.registry import discover_plugins, get_plugin
 from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/api/v1", tags=["plugins-vault-mcp"])
 
