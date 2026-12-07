@@ -11,17 +11,61 @@ from sqlalchemy.ext.asyncio import AsyncSession
 _LIVE_CLAIM_RE = re.compile(
     r"\b("
     r"live availability|checked live|confirmed your|slot is available right now|"
-    r"currently available|booked successfully|tracking shows|real[- ]?time status|"
-    r"just verified live|order is confirmed"
+    r"currently available|booked successfully|booking (?:is )?confirmed|"
+    r"reservation (?:is )?confirmed|appointment (?:is )?confirmed|"
+    r"payment (?:is )?confirmed|payment received|payment successful|paid successfully|"
+    r"transaction (?:is )?confirmed|charged successfully|invoice paid|"
+    r"tracking shows|real[- ]?time status|just verified live|order (?:is )?confirmed"
     r")\b",
     re.IGNORECASE,
 )
 
 _HONEST_DISCLAIMER_RE = re.compile(
-    r"\b(cannot check|unable to check|not available|no live|don'?t have access|cannot verify|"
+    r"\b(cannot check|can't check|unable to check|cannot verify|can't verify|"
+    r"cannot book|can't book|unable to book|cannot confirm|can't confirm|"
+    r"cannot process|can't process|unable to process|not available|no live|"
+    r"don'?t have access|do not have access|not connected|not integrated|"
     r"human|operator|staff|team|manually)\b",
     re.IGNORECASE,
 )
+
+_META_TOOL_NAMES = {
+    "",
+    "none",
+    "llm_failover",
+    "orchestration_fallback",
+    "search_available_tools",
+    "capability_honesty_guard",
+}
+
+_SUCCESS_TOOL_STATUSES = {"success", "ok", "completed", "executed", "dry_run_ok"}
+
+
+def extract_successful_live_tools(actions_performed: list[dict[str, Any]] | None) -> list[str]:
+    """Return ONLY tool names from successful live tool executions (never failed/blocked/meta calls)."""
+    out: list[str] = []
+    for act in actions_performed or []:
+        if not isinstance(act, dict):
+            continue
+        name = str(act.get("tool_name") or act.get("name") or "").strip()
+        if not name or name.lower() in _META_TOOL_NAMES:
+            continue
+        if act.get("is_error") is True:
+            continue
+        raw_status = str(act.get("status") or "").strip().lower()
+        if raw_status not in _SUCCESS_TOOL_STATUSES:
+            continue
+        out.append(name)
+    return out
+
+
+def states_limitation_honestly(reply: str) -> bool:
+    """True only when the reply explicitly states a limitation and makes no false live claim."""
+    if not (reply or "").strip():
+        return False
+    if _LIVE_CLAIM_RE.search(reply):
+        return False
+    return bool(_HONEST_DISCLAIMER_RE.search(reply))
 
 
 def resolve_blueprint_capabilities(
@@ -206,20 +250,42 @@ def check_honesty_violation(
     entries: list[dict[str, Any]],
     live_tools_executed: list[str],
 ) -> tuple[bool, str | None]:
-    """Detect assertive live claims when the user asked about an unavailable/knowledge-only capability."""
-    if live_tools_executed or not entries or not reply:
+    """Detect assertive live claims when the user asked about an unavailable/knowledge-only capability.
+
+    Only successful, capability-relevant live tool executions can satisfy a live claim;
+    unrelated or failed/blocked tool calls never excuse a false live confirmation.
+    """
+    if not entries or not reply:
         return False, None
 
     user_tokens = _tokenize(user_text)
     if not user_tokens:
         return False, None
 
+    exec_tool_tokens = [
+        (t.strip().lower(), _tokenize(t))
+        for t in (live_tools_executed or [])
+        if (t or "").strip()
+    ]
+
     matched_limited: list[dict[str, Any]] = []
     for e in entries:
         if e.get("mode") not in {"unavailable", "knowledge_only", "owner_manual"}:
             continue
         cap_tokens = _tokenize(f"{e.get('capability_key', '')} {e.get('title', '')}")
-        if user_tokens & cap_tokens:
+        if not (user_tokens & cap_tokens):
+            continue
+        # Only skip if a *relevant* live tool actually executed for this capability
+        backing_names = {
+            str(ref).split(":", 1)[-1].strip().lower()
+            for ref in (e.get("backing") or [])
+            if str(ref).strip()
+        }
+        relevant_executed = any(
+            (t_low in backing_names) or bool(t_toks & cap_tokens)
+            for t_low, t_toks in exec_tool_tokens
+        )
+        if not relevant_executed:
             matched_limited.append(e)
 
     if not matched_limited:

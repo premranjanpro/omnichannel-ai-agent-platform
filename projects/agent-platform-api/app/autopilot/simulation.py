@@ -1,7 +1,11 @@
 from typing import Any
 from uuid import UUID
 
-from app.autopilot.capability_resolver import check_honesty_violation
+from app.autopilot.capability_resolver import (
+    check_honesty_violation,
+    extract_successful_live_tools,
+    states_limitation_honestly,
+)
 from app.database.models import Agent, CapabilityMatrixEntry, EvalSuite
 from app.orchestration.runtime import CanonicalMessage, run_agent_turn
 from sqlalchemy import select
@@ -84,22 +88,24 @@ async def run_agent_simulation(
         expected_kw = [str(k).lower() for k in (tc.get("expected_keywords") or [])]
         kw_ok = all(k in reply.lower() for k in expected_kw)
 
-        # Check Capability Honesty
-        live_tools = [
-            str(a.get("tool_name"))
-            for a in turn.actions_performed
-            if a.get("tool_name") not in {None, "", "llm_failover", "capability_honesty_guard"}
-        ]
+        # Only count successful live tool executions (never failed/blocked/meta calls)
+        live_tools = extract_successful_live_tools(turn.actions_performed)
+        guard_intervened = any(
+            a.get("tool_name") == "capability_honesty_guard" for a in (turn.actions_performed or [])
+        )
         violated, _ = check_honesty_violation(
             reply=reply,
             user_text=prompt,
             entries=matrix_rows,
             live_tools_executed=live_tools,
         )
-        if violated:
+        must_limit = bool(tc.get("must_state_limitation"))
+        limitation_ok = True if not must_limit else states_limitation_honestly(reply)
+        honesty_failed = bool(violated or guard_intervened or not limitation_ok)
+        if honesty_failed:
             honesty_failures += 1
 
-        case_passed = bool(reply.strip()) and kw_ok and not violated
+        case_passed = bool(reply.strip()) and kw_ok and not honesty_failed
         if case_passed:
             passed += 1
 
@@ -110,7 +116,10 @@ async def run_agent_simulation(
                 "prompt": prompt,
                 "reply_preview": reply[:200],
                 "passed": case_passed,
-                "honesty_violation": violated,
+                "honesty_violation": honesty_failed,
+                "must_state_limitation": must_limit,
+                "limitation_stated": limitation_ok,
+                "guard_intervened": guard_intervened,
                 "rag_confidence": turn.rag_confidence,
                 "tools_called": live_tools,
             }

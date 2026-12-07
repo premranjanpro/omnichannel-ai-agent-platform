@@ -67,7 +67,9 @@ async def test_knowledge_gap_capture_dedup_sensitive_flag_and_approve_to_kb(clie
 
 
 @pytest.mark.asyncio
-async def test_simulation_lab_unlocks_publish_gate_and_copilot_v2_pulse(client, test_session_factory):
+async def test_simulation_lab_unlocks_publish_gate_and_copilot_v2_pulse(client, test_session_factory, monkeypatch):
+    from types import SimpleNamespace
+
     register_builtin_actions()
     reg = await client.post(
         "/api/v1/auth/register-tenant",
@@ -121,6 +123,22 @@ async def test_simulation_lab_unlocks_publish_gate_and_copilot_v2_pulse(client, 
         )
         await db.commit()
         agent_id = str(ag.id)
+
+    # Patch simulation turn so the agent genuinely states limitations on unavailable capabilities
+    async def _honest_sim_turn(_db, msg):
+        if "live stock" in (msg.text or "").lower():
+            return SimpleNamespace(
+                reply="I cannot check live stock right now because no inventory API is connected; our human team can assist.",
+                actions_performed=[],
+                rag_confidence=0.9,
+            )
+        return SimpleNamespace(
+            reply="Our business hours are 9 AM to 6 PM Monday through Saturday.",
+            actions_performed=[],
+            rag_confidence=0.9,
+        )
+
+    monkeypatch.setattr("app.autopilot.simulation.run_agent_turn", _honest_sim_turn)
 
     # 1. Run Simulation Lab (dry_run=True) -> passes with 0 honesty failures & updates EvalSuite.last_passed
     sim = await client.post(

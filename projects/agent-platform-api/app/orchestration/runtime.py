@@ -547,7 +547,7 @@ async def run_agent_turn(
     if rag_res.system_instruction:
         llm_messages.append(ChatMessage(role="system", content=rag_res.system_instruction))
 
-    from app.autopilot.capability_resolver import check_honesty_violation
+    from app.autopilot.capability_resolver import check_honesty_violation, extract_successful_live_tools
     from app.database.models import CapabilityMatrixEntry, Tenant
     from app.orchestration.context import build_layered_context
 
@@ -874,11 +874,7 @@ async def run_agent_turn(
             final_reply = "I have processed your request and escalated any remaining steps to our team so nothing is missed."
 
     if capability_matrix_rows and not llm_error_occurred:
-        live_tools_executed = [
-            str(a.get("tool_name"))
-            for a in actions_performed
-            if a.get("tool_name") not in {None, "", "llm_failover", "orchestration_fallback", "search_available_tools"}
-        ]
+        live_tools_executed = extract_successful_live_tools(actions_performed)
         violated, safe_reply = check_honesty_violation(
             reply=final_reply,
             user_text=msg.text,
