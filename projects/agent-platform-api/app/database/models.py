@@ -1688,3 +1688,62 @@ class MeteredInvoice(Base):
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class TenantEmailConfig(Base):
+    """Per-tenant multi-sender Business Email configuration (exactly one active default per tenant)."""
+
+    __tablename__ = "tenant_email_configs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), default="custom_smtp", nullable=False)
+    from_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    from_email: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    reply_to_email: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    smtp_host: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    smtp_port: Mapped[int] = mapped_column(Integer, default=587, nullable=False)
+    smtp_username: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    use_tls: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    vault_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("secret_vault_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    admin_alert_emails_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    verification_status: Mapped[str] = mapped_column(String(24), default="unverified", nullable=False)
+    last_error: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class EmailDeliveryLog(Base):
+    """Audited per-tenant email dispatch & dedup ledger across events, lifecycle tools, and Copilot."""
+
+    __tablename__ = "email_delivery_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    email_config_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("tenant_email_configs.id", ondelete="SET NULL"), nullable=True
+    )
+    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(64), default="general", nullable=False, index=True)
+    recipient_email: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    recipient_role: Mapped[str] = mapped_column(String(32), default="customer", nullable=False)
+    subject: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    provider_used: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="sent", nullable=False, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(160), default="", nullable=False, index=True)
+    error_detail: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)

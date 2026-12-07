@@ -938,4 +938,20 @@ async def ensure_5_industry_tenants(session: AsyncSession) -> None:
         )
 
         await _ensure_tenant_business_tools(session, tenant_id=tenant.id, agent_id=agent.id, key=key)
+
+        from app.database.models import TenantEmailConfig
+
+        session.add(
+            TenantEmailConfig(
+                tenant_id=tenant.id,
+                label=f"{spec['tenant_name']} Demo Email",
+                provider="mock",
+                from_name=str(spec["tenant_name"]),
+                from_email=f"noreply@{key}-demo.in",
+                reply_to_email=str(spec["owner_email"]),
+                is_active=True,
+                is_default=True,
+                verification_status="verified",
+            )
+        )
         await session.commit()

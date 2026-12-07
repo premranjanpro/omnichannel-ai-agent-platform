@@ -83,21 +83,25 @@ export default function ApiEventsModal({
   onSaved: (msg: string) => void;
 }) {
   const [branchTab, setBranchTab] = useState<'on_success' | 'on_failure'>('on_success');
+  const [notificationOwner, setNotificationOwner] = useState<'platform_on_success' | 'api_native' | 'off'>('platform_on_success');
   const [onSuccess, setOnSuccess] = useState<HookBranch>(EMPTY_BRANCH);
   const [onFailure, setOnFailure] = useState<HookBranch>(EMPTY_BRANCH);
 
   useEffect(() => {
     if (!tool) return;
-    apiRequest<{ event_hooks: { on_success?: HookBranch; on_failure?: HookBranch } }>(
+    apiRequest<{ event_hooks: { notification_owner?: string; on_success?: HookBranch; on_failure?: HookBranch } }>(
       `/api/v1/tools/${tool.id}/events`,
       {},
       token,
     )
       .then((res) => {
+        const owner = res.event_hooks?.notification_owner;
+        setNotificationOwner(owner === 'api_native' || owner === 'off' ? owner : 'platform_on_success');
         setOnSuccess({ ...EMPTY_BRANCH(), ...(res.event_hooks?.on_success || {}) });
         setOnFailure({ ...EMPTY_BRANCH(), ...(res.event_hooks?.on_failure || {}) });
       })
       .catch(() => {
+        setNotificationOwner('platform_on_success');
         setOnSuccess(EMPTY_BRANCH());
         setOnFailure(EMPTY_BRANCH());
       });
@@ -113,7 +117,13 @@ export default function ApiEventsModal({
       `/api/v1/tools/${tool.id}/events`,
       {
         method: 'PATCH',
-        body: JSON.stringify({ event_hooks: { on_success: onSuccess, on_failure: onFailure } }),
+        body: JSON.stringify({
+          event_hooks: {
+            notification_owner: notificationOwner,
+            on_success: onSuccess,
+            on_failure: onFailure,
+          },
+        }),
       },
       token,
     );
@@ -144,6 +154,18 @@ export default function ApiEventsModal({
               {p.label}
             </button>
           ))}
+        </div>
+
+        <div style={{ display: 'grid', gap: 4 }}>
+          <label style={{ fontSize: 12, fontWeight: 600 }}>Email Notification Ownership (Anti-Duplicate Guard)</label>
+          <select
+            value={notificationOwner}
+            onChange={(e) => setNotificationOwner(e.target.value as 'platform_on_success' | 'api_native' | 'off')}
+          >
+            <option value="platform_on_success">Platform Sends Email After API Success (if enabled below)</option>
+            <option value="api_native">Client Business API Already Sends Email (Suppress Platform Duplicate)</option>
+            <option value="off">Disabled</option>
+          </select>
         </div>
 
         <div style={{ display: 'flex', gap: 8 }}>

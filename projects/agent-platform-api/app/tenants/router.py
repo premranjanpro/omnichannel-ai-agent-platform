@@ -552,6 +552,8 @@ async def admin_copilot_chat(
         db,
         tenant_id=auth.tenant.id,
         actor_user_id=auth.user.id,
+        actor_email=auth.user.email,
+        tenant_timezone=auth.tenant.timezone,
         message=body.message,
     )
 

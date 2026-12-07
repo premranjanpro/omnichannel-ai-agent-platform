@@ -46,8 +46,10 @@ from app.database.models import (  # noqa: E402
     EvalSuite,
     Flow,
     KnowledgeBase,
+    LeadRecord,
     Tenant,
     TenantControlConfig,
+    TenantEmailConfig,
     TenantMembership,
     TenantRole,
     User,
@@ -1210,6 +1212,65 @@ async def seed_all() -> dict[str, Any]:
                 {"question": "Show hospital bed availability and pending insurance claims", "expected_keywords": ["CLM-2026"]},
             ],
         )
+
+        # Default active Mailpit Business Email + secondary inactive sender + today's sample hot leads
+        for t, from_name, from_email, alert_email in (
+            (cab_tenant, "SwiftRide Cabs Desk", "bookings@swiftride.in", "ops@swiftride.in"),
+            (hosp_tenant, "NovaCare Appointments", "appointments@novacare.in", "admin@novacare.in"),
+        ):
+            existing_ec = (
+                await db.execute(select(TenantEmailConfig).where(TenantEmailConfig.tenant_id == t.id))
+            ).scalars().first()
+            if existing_ec is None:
+                db.add(
+                    TenantEmailConfig(
+                        tenant_id=t.id,
+                        label=f"{t.name} Mailpit Sandbox",
+                        provider="mailpit",
+                        from_name=from_name,
+                        from_email=from_email,
+                        reply_to_email=alert_email,
+                        smtp_host="mailpit",
+                        smtp_port=1025,
+                        use_tls=False,
+                        admin_alert_emails_json=[alert_email],
+                        is_active=True,
+                        is_default=True,
+                        verification_status="verified",
+                    )
+                )
+                db.add(
+                    TenantEmailConfig(
+                        tenant_id=t.id,
+                        label="Backup Custom SMTP (Inactive)",
+                        provider="custom_smtp",
+                        from_name=from_name,
+                        from_email=from_email,
+                        smtp_host="smtp.zoho.in",
+                        smtp_port=587,
+                        use_tls=True,
+                        is_active=False,
+                        is_default=False,
+                    )
+                )
+
+            existing_hot = (
+                await db.execute(
+                    select(LeadRecord).where(LeadRecord.tenant_id == t.id, LeadRecord.ai_score == "hot")
+                )
+            ).scalars().first()
+            if existing_hot is None:
+                db.add(
+                    LeadRecord(
+                        tenant_id=t.id,
+                        customer_name="Enterprise Hot Lead" if t.industry == "cab" else "Cardiology Priority Lead",
+                        contact_info="buyer@enterprise.in" if t.industry == "cab" else "rohan@novacare.in",
+                        intent_type="lead" if t.industry == "cab" else "appointment",
+                        ai_score="hot",
+                        ai_analysis_summary="Interested in monthly corporate fleet contract" if t.industry == "cab" else "Needs urgent Cardiology consultation tomorrow",
+                        status="new",
+                    )
+                )
 
         await db.commit()
 

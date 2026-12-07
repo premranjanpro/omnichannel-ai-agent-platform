@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react';
 import { apiRequest } from './api';
+import EmailChannelsPanel from './EmailChannelsPanel';
 import OperatorGovernancePanel from './OperatorGovernancePanel';
 
 const COLOR_SWATCHES = ['#4f46e5', '#0ea5e9', '#10b981', '#f59e0b', '#db2777', '#0f172a'];
@@ -67,10 +68,10 @@ export default function SettingsPanel({
   onOpenPassword: () => void;
   onNavigate: (tab: 'models' | 'team' | 'plugins' | 'reports') => void;
 }) {
-  const [subTab, setSubTab] = useState<'branding' | 'workspace' | 'campaigns' | 'operations'>(() => {
+  const [subTab, setSubTab] = useState<'branding' | 'email' | 'workspace' | 'campaigns' | 'operations'>(() => {
     const parts = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
     const seg = parts[0] === 'account' ? parts[2] : parts[1];
-    return seg === 'workspace' || seg === 'campaigns' || seg === 'operations' ? seg : 'branding';
+    return seg === 'email' || seg === 'workspace' || seg === 'campaigns' || seg === 'operations' ? seg : 'branding';
   });
 
   useEffect(() => {
@@ -113,6 +114,13 @@ export default function SettingsPanel({
             onClick={() => setSubTab('branding')}
           >
             Branding &amp; Widget
+          </button>
+          <button
+            type="button"
+            className={`btn ${subTab === 'email' ? 'btn-primary' : ''}`}
+            onClick={() => setSubTab('email')}
+          >
+            Business Email
           </button>
           <button
             type="button"
@@ -439,6 +447,8 @@ export default function SettingsPanel({
           </div>
         </div>
       )}
+
+      {subTab === 'email' && <EmailChannelsPanel />}
 
       {subTab === 'operations' && (
         <div>

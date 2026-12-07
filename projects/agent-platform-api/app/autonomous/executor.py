@@ -2,7 +2,6 @@ import time
 from datetime import UTC, datetime
 
 from app.billing_cost.ledger import get_today_cost_inr, record_cost_entry
-from app.core.mailer import send_email
 from app.database.models import (
     Agent,
     AgentRunLog,
@@ -135,14 +134,24 @@ async def run_autonomous_with_tools(
                             )
                             actions.append(f"Queued email approval for hot lead {lead.contact_info}")
                         else:
-                            send_email(
+                            from app.email.dispatcher import dispatch_tenant_email
+
+                            eres = await dispatch_tenant_email(
+                                db,
+                                tenant_id=agent.tenant_id,
                                 to_email=lead.contact_info,
                                 subject=f"Follow-up from {agent.name}",
                                 text_body=f"Hi {lead.customer_name or 'there'}, following up on your inquiry.",
                                 html_body=f"<p>Hi {lead.customer_name or 'there'}, following up on your inquiry.</p>",
+                                event_type="lead.autonomous_followup",
+                                recipient_role="lead",
+                                idempotency_key=f"auto-lead:{agent.tenant_id}:{lead.id}",
                             )
-                            lead.status = "contacted"
-                            actions.append(f"Sent autonomous follow-up email to {lead.contact_info}")
+                            if eres.get("sent"):
+                                lead.status = "contacted"
+                                actions.append(f"Sent autonomous follow-up email to {lead.contact_info}")
+                            else:
+                                actions.append(f"Follow-up email skipped for {lead.contact_info}: {eres.get('status')}")
                         actions_done += 1
 
             # Autonomous Skip Cold Leads Hook

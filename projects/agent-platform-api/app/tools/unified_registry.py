@@ -230,8 +230,17 @@ async def collect_agent_tools(
             raw_tool_name="create_dynamic_payment_link",
         )
 
-    # 5. Universal AI Lifecycle Tools (Lead Capture/Analysis, Follow-Up, Appointment/Service)
+    # 5. Universal AI Lifecycle Tools (Lead Capture/Analysis, Follow-Up, RAG Booking Fallback)
+    has_openapi_booking = any(
+        b.kind == "openapi"
+        and any(k in b.raw_tool_name.lower() for k in ("book", "appointment", "order", "reserve"))
+        for b in bindings.values()
+    )
+    is_admin_audience = audience_role.lower() in {"admin", "operator"}
     for spec in LIFECYCLE_TOOL_SPECS:
+        if spec.name == "book_appointment_or_service" and (has_openapi_booking or is_admin_audience):
+            # Avoid tool collision when tenant already has a dedicated OpenAPI booking/appointment tool
+            continue
         if spec.name not in bindings:
             bindings[spec.name] = RegisteredToolBinding(
                 spec=spec,
@@ -269,10 +278,13 @@ async def collect_agent_tools(
                 )
 
     if respect_agent_allowlist and allowed_set:
+        lifecycle_names = {s.name for s in LIFECYCLE_TOOL_SPECS}
+        explicit_lifecycle_filter = bool(allowed_set & lifecycle_names)
         bindings = {
             name: b
             for name, b in bindings.items()
-            if name in allowed_set
+            if (b.kind == "builtin_lifecycle" and not explicit_lifecycle_filter)
+            or name in allowed_set
             or (b.raw_tool_name and b.raw_tool_name in allowed_set)
             or (b.kind == "plugin" and b.plugin_id and f"{b.plugin_id}:*" in allowed_set)
         }
@@ -470,6 +482,7 @@ async def authorize_and_execute_capability(
         outcome_key = "on_success" if run.status == "success" else "on_failure"
         hook_ctx = {
             **arguments,
+            "conversation_id": conversation_id,
             "status": run.status,
             "result": run.data if isinstance(run.data, dict) else {"value": run.data},
         }

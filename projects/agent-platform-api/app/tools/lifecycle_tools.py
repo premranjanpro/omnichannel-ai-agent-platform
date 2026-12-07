@@ -166,13 +166,34 @@ async def _handle_schedule_followup(
 async def _handle_book_service(
     db: AsyncSession, tenant_id: UUID, agent_id: UUID, conversation_id: UUID, args: dict[str, Any]
 ) -> dict[str, Any]:
+    from app.email.dispatcher import (
+        dispatch_tenant_email,
+        resolve_active_default_email_config,
+        resolve_customer_contact_for_conversation,
+    )
+
     lead = await _get_or_create_lead(
         db, tenant_id=tenant_id, agent_id=agent_id, conversation_id=conversation_id, args=args
     )
+    prof_contact = await resolve_customer_contact_for_conversation(
+        db, tenant_id=tenant_id, conversation_id=conversation_id
+    )
+    if args.get("customer_name"):
+        lead.customer_name = str(args["customer_name"])
+    elif not lead.customer_name and prof_contact.get("name"):
+        lead.customer_name = prof_contact["name"]
+
+    raw_contact = str(args.get("contact_info") or "").strip()
+    if raw_contact and not lead.contact_info:
+        lead.contact_info = raw_contact
+    elif not lead.contact_info:
+        lead.contact_info = prof_contact.get("email") or prof_contact.get("phone") or ""
+
     lead.intent_type = "appointment"
     lead.status = "scheduled"
     service = str(args.get("service_or_product") or "Service")
     slot = str(args.get("preferred_slot") or "Next available slot")
+    ref_code = str(lead.id)[:8].upper()
     lead.metadata_json = {
         **(lead.metadata_json or {}),
         "service_or_product": service,
@@ -180,11 +201,68 @@ async def _handle_book_service(
         "amount_inr": args.get("amount_inr"),
     }
     await db.flush()
+
+    customer_email = ""
+    if "@" in raw_contact:
+        customer_email = raw_contact
+    elif "@" in (lead.contact_info or ""):
+        customer_email = lead.contact_info
+    elif prof_contact.get("email"):
+        customer_email = prof_contact["email"]
+
+    email_res: dict[str, Any] = {"sent": False, "status": "no_customer_email", "setup_required": False}
+    if customer_email:
+        subj = f"Request Received: {service} ({ref_code})"
+        text_body = (
+            f"Hi {lead.customer_name or 'there'},\n\n"
+            f"We have logged your request for {service} (Preferred slot: {slot}).\n"
+            f"Reference ID: {ref_code}\n"
+            "Our team will review and confirm shortly."
+        )
+        email_res = await dispatch_tenant_email(
+            db,
+            tenant_id=tenant_id,
+            to_email=customer_email,
+            subject=subj,
+            text_body=text_body,
+            html_body=f"<p>{text_body.replace(chr(10), '<br/>')}</p>",
+            event_type="booking.requested",
+            recipient_role="customer",
+            conversation_id=conversation_id,
+            idempotency_key=f"rag-book:{tenant_id}:{ref_code}:{customer_email}",
+        )
+
+    # Notify tenant team/admin alert list if configured & active default email exists
+    cfg = await resolve_active_default_email_config(db, tenant_id=tenant_id)
+    if cfg is not None and cfg.admin_alert_emails_json:
+        for alert_addr in cfg.admin_alert_emails_json[:5]:
+            if "@" in str(alert_addr):
+                await dispatch_tenant_email(
+                    db,
+                    tenant_id=tenant_id,
+                    to_email=str(alert_addr),
+                    subject=f"[New Request #{ref_code}] {service}",
+                    text_body=(
+                        f"Customer: {lead.customer_name or 'Guest'} ({lead.contact_info or customer_email or 'N/A'})\n"
+                        f"Service: {service}\nPreferred Slot: {slot}\nRef: {ref_code}"
+                    ),
+                    event_type="booking.requested.admin_alert",
+                    recipient_role="admin",
+                    conversation_id=conversation_id,
+                    idempotency_key=f"rag-book-alert:{tenant_id}:{ref_code}:{alert_addr}",
+                    config_override=cfg,
+                )
+
     return {
-        "booking_id": str(lead.id)[:8].upper(),
+        "booking_id": ref_code,
         "service_or_product": service,
         "preferred_slot": slot,
         "status": "scheduled",
+        "customer_email": customer_email,
+        "email_status": email_res.get("status"),
+        "email_sent": bool(email_res.get("sent")),
+        "email_setup_required": bool(email_res.get("setup_required")),
+        "email_notice": email_res.get("message", ""),
     }
 
 
