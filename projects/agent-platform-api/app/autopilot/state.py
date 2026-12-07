@@ -11,6 +11,7 @@ class TenantStateSnapshot:
     role_keys: set[str] = field(default_factory=set)
     agent_slugs: set[str] = field(default_factory=set)
     kb_names: set[str] = field(default_factory=set)
+    kb_display_names: list[str] = field(default_factory=list)
     tool_names: set[str] = field(default_factory=set)
     connection_names: set[str] = field(default_factory=set)
     flow_names: set[str] = field(default_factory=set)
@@ -28,6 +29,7 @@ async def snapshot_tenant_state(db: AsyncSession, tenant_id: UUID) -> TenantStat
         role_keys={str(x).lower() for x in roles},
         agent_slugs={str(x).lower() for x in agents},
         kb_names={str(x).strip().lower() for x in kbs},
+        kb_display_names=[str(x).strip() for x in kbs if str(x).strip()],
         tool_names={str(x) for x in tools},
         connection_names={str(x).strip().lower() for x in conns},
         flow_names={str(x).strip().lower() for x in flows},

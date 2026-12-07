@@ -15,6 +15,7 @@ _ACTION_POLICY: dict[str, tuple[str, EffectClass, Reversibility]] = {
     "create_roles": ("safe", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "create_kb": ("safe", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "create_agent": ("safe", EffectClass.WRITE, Reversibility.REVERSIBLE),
+    "attach_kb": ("safe", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "import_openapi": ("review", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "bind_tools": ("review", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "generate_workflow": ("review", EffectClass.WRITE, Reversibility.REVERSIBLE),
@@ -230,6 +231,22 @@ async def build_setup_plan(
             created_agent_deps[slug] = [agent_key]
         else:
             created_agent_deps[slug] = []
+
+        # Explicitly attach both the primary KB (new or existing) and any pre-existing tenant KBs
+        kbs_to_attach: list[str] = [kb_name]
+        for existing_kb in state.kb_display_names:
+            if existing_kb.strip().lower() not in {k.lower() for k in kbs_to_attach}:
+                kbs_to_attach.append(existing_kb.strip())
+        specs.append(
+            _make_action(
+                key=f"kb.attach.{slug}",
+                action_type="attach_kb",
+                title=f"Attach {len(kbs_to_attach)} knowledge base(s) to '{arch['title']}'",
+                why="Links verified business policies and documents so the agent retrieves them via RAG.",
+                payload={"agent_slug": slug, "kb_names": kbs_to_attach},
+                depends_on=kb_dep + created_agent_deps[slug],
+            )
+        )
 
         if arch["tools"]:
             bind_key = f"tools.bind.{slug}"
