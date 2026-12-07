@@ -92,6 +92,8 @@ export default function App() {
   const [nextBeforeId, setNextBeforeId] = useState<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const chatScrollRef = useRef<HTMLElement | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const skipNextAutoScrollRef = useRef(false);
 
   // First-time Mobile + OTP Login state
   const [customerName, setCustomerName] = useState<string>(
@@ -175,6 +177,7 @@ export default function App() {
       if (!res.ok) return;
       const hist = await res.json();
       if (Array.isArray(hist.messages) && hist.messages.length > 0) {
+        skipNextAutoScrollRef.current = true;
         setMessages((prev) => {
           const seen = new Set(prev.map((m) => m.id).filter(Boolean));
           const older = (hist.messages as ChatItem[]).filter((m) => !m.id || !seen.has(m.id));
@@ -195,6 +198,39 @@ export default function App() {
     }
   }, [customerToken, hasMoreHistory, nextBeforeId, loadingOlder, publicSlug, sessionId]);
 
+  function upsertMessageById(prev: ChatItem[], incoming: ChatItem): ChatItem[] {
+    if (incoming.id) {
+      const existingIdx = prev.findIndex((m) => m.id === incoming.id);
+      if (existingIdx !== -1) {
+        const next = [...prev];
+        next[existingIdx] = {
+          ...prev[existingIdx],
+          ...incoming,
+          citations: incoming.citations?.length ? incoming.citations : prev[existingIdx].citations,
+          ui_cards: incoming.ui_cards?.length ? incoming.ui_cards : prev[existingIdx].ui_cards,
+          ui_blocks: incoming.ui_blocks?.length ? incoming.ui_blocks : prev[existingIdx].ui_blocks,
+        };
+        return next;
+      }
+    }
+    return [...prev, incoming];
+  }
+
+  useEffect(() => {
+    if (skipNextAutoScrollRef.current) {
+      skipNextAutoScrollRef.current = false;
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      const el = chatScrollRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+      messagesEndRef.current?.scrollIntoView({ block: 'end' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [messages, loading, feedbackPrompt, feedbackThanks]);
+
   useEffect(() => {
     if (!customerToken) return;
     const wsUrl =
@@ -207,15 +243,12 @@ export default function App() {
         if (data.event === 'new_message' && data.message) {
           setMessages((prev) => {
             if (prev.some((m) => m.id && m.id === data.message.id)) return prev;
-            return [
-              ...prev,
-              {
-                id: data.message.id,
-                role: data.message.role === 'user' ? 'user' : 'assistant',
-                text: data.message.content,
-                citations: data.message.citations || [],
-              },
-            ];
+            return upsertMessageById(prev, {
+              id: data.message.id,
+              role: data.message.role === 'user' ? 'user' : 'assistant',
+              text: data.message.content,
+              citations: data.message.citations || [],
+            });
           });
         }
       } catch {
@@ -250,17 +283,16 @@ export default function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Chat failed');
       setConversationId(data.conversation_id);
-      setMessages((prev) => [
-        ...prev,
-        {
+      setMessages((prev) =>
+        upsertMessageById(prev, {
           id: data.message_id,
           role: 'assistant',
           text: data.reply,
           citations: data.citations || [],
           ui_cards: data.ui_cards || [],
           ui_blocks: data.ui_blocks || [],
-        },
-      ]);
+        })
+      );
       if (data.feedback_prompt) {
         setFeedbackPrompt(data.feedback_prompt);
         setFeedbackThanks('');
@@ -771,7 +803,7 @@ export default function App() {
         )}
 
         {messages.map((m, idx) => (
-          <div key={idx} className="msg-animate" style={{ display: 'flex', justifyContent: m.role === 'user' ? 'flex-end' : 'flex-start', marginBottom: 14 }}>
+          <div key={m.id || idx} className="msg-animate" style={{ display: 'flex', justifyContent: m.role === 'user' ? 'flex-end' : 'flex-start', marginBottom: 14 }}>
             <div style={{
               maxWidth: '80%',
               padding: '11px 15px',
@@ -848,6 +880,7 @@ export default function App() {
             ✓ {feedbackThanks}
           </div>
         )}
+        <div ref={messagesEndRef} />
       </main>
 
       <form onSubmit={handleSend} style={{ padding: 14, borderTop: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: 8, background: '#ffffff' }}>
