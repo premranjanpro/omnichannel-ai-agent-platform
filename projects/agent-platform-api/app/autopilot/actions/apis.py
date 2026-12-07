@@ -15,6 +15,7 @@ class ImportOpenApiPayload(BaseModel):
     api_name: str = Field(default="Business API", min_length=2, max_length=120)
     base_url: str = Field(default="", max_length=500)
     auth_type: str = Field(default="none", max_length=32)
+    vault_entry_id: UUID | None = None
     spec_json: dict[str, Any]
     auto_approve_reads: bool = False
 
@@ -106,6 +107,7 @@ async def import_openapi_action(ctx: ActionContext, p: ImportOpenApiPayload) -> 
         name=p.api_name.strip(),
         base_url=bundle.base_url or p.base_url or "https://api.example.com",
         auth_type=(p.auth_type or "none").strip().lower(),
+        vault_entry_id=p.vault_entry_id,
         spec_version=bundle.version,
         status="active",
     )

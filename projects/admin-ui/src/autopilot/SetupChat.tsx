@@ -137,22 +137,34 @@ export default function SetupChat({ busy, questions, onSubmitBusiness, onAnswerQ
                   ))}
                 </div>
               ) : (
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <input
-                    type={q.kind === 'secret' ? 'password' : 'text'}
-                    value={answers[q.id] || ''}
-                    onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
-                    placeholder={q.kind === 'secret' ? 'Enter secret / API key...' : 'Type your answer...'}
-                    style={{ flex: 1 }}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={busy || !(answers[q.id] || '').trim()}
-                    onClick={() => void onAnswerQuestion(q.id, (answers[q.id] || '').trim())}
-                  >
-                    Save
-                  </button>
+                <div style={{ display: 'grid', gap: 4 }}>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      type={q.kind === 'secret' ? 'password' : 'text'}
+                      autoComplete="off"
+                      value={answers[q.id] || ''}
+                      onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                      placeholder={q.kind === 'secret' ? 'Enter secret / API key (encrypted in Secret Vault)...' : 'Type your answer...'}
+                      style={{ flex: 1 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={busy || !(answers[q.id] || '').trim()}
+                      onClick={async () => {
+                        const val = (answers[q.id] || '').trim();
+                        await onAnswerQuestion(q.id, val);
+                        setAnswers((prev) => ({ ...prev, [q.id]: '' }));
+                      }}
+                    >
+                      {q.kind === 'secret' ? 'Save to Vault' : 'Save'}
+                    </button>
+                  </div>
+                  {q.kind === 'secret' && (
+                    <div style={{ fontSize: 11, color: '#047857' }}>
+                      Stored encrypted in Secret Vault — never saved as plaintext.
+                    </div>
+                  )}
                 </div>
               )}
             </div>

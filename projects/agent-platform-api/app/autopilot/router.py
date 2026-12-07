@@ -55,6 +55,10 @@ class ApplyPlanRequest(BaseModel):
 
 class AnswerQuestionRequest(BaseModel):
     answer: Any
+    auth_type: str | None = Field(default=None, max_length=32)
+    auth_header_name: str | None = Field(default=None, max_length=100)
+    api_name: str | None = Field(default=None, max_length=120)
+    connection_id: UUID | None = None
 
 
 class AutopilotSettingsRequest(BaseModel):
@@ -345,9 +349,128 @@ async def answer_setup_question(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     assert auth.tenant is not None
+    from app.core.vault import encrypt_secret_dict
+    from app.database.models import ApiConnection, SecretVaultEntry
+    from sqlalchemy.orm.attributes import flag_modified
+
     q = await db.get(SetupQuestionRecord, question_id)
     if q is None or q.tenant_id != auth.tenant.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="SetupQuestion not found")
+
+    if q.kind == "secret":
+        secret_val = str(body.answer or "").strip()
+        if not secret_val:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Secret value cannot be empty")
+        vault_name = f"autopilot:{q.key}:{str(q.id)[:8]}"
+        vault_entry = SecretVaultEntry(
+            tenant_id=auth.tenant.id,
+            scope="api_connection",
+            name=vault_name[:120],
+            encrypted_blob=encrypt_secret_dict({"api_key": secret_val, "token": secret_val}),
+        )
+        db.add(vault_entry)
+        await db.flush()
+
+        # Resolve target ApiConnection (explicit connection_id / api_name / affected import_openapi action)
+        target_api_name = (body.api_name or "").strip()
+        affected_keys = list(q.affects_actions_json or [])
+        plan_actions = (
+            await db.execute(
+                select(SetupAction).where(
+                    SetupAction.tenant_id == auth.tenant.id,
+                    SetupAction.plan_id == q.plan_id,
+                )
+            )
+        ).scalars().all()
+        import_action: SetupAction | None = None
+        for act in plan_actions:
+            if act.type == "import_openapi" and (not affected_keys or act.key in affected_keys):
+                import_action = act
+                if not target_api_name:
+                    target_api_name = str((act.payload_json or {}).get("api_name") or "").strip()
+                break
+
+        # If import_openapi has not run yet, inject vault_entry_id (reference only) into its payload
+        if import_action is not None:
+            new_payload = dict(import_action.payload_json or {})
+            new_payload["vault_entry_id"] = str(vault_entry.id)
+            if body.auth_type:
+                new_payload["auth_type"] = body.auth_type.strip().lower()
+            import_action.payload_json = new_payload
+            flag_modified(import_action, "payload_json")
+
+        conn: ApiConnection | None = None
+        if body.connection_id is not None:
+            cand = await db.get(ApiConnection, body.connection_id)
+            if cand is not None and cand.tenant_id == auth.tenant.id:
+                conn = cand
+        elif target_api_name:
+            conn = (
+                await db.execute(
+                    select(ApiConnection)
+                    .where(ApiConnection.tenant_id == auth.tenant.id, ApiConnection.name == target_api_name)
+                    .order_by(desc(ApiConnection.created_at))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+        if conn is None and import_action is not None:
+            conn = (
+                await db.execute(
+                    select(ApiConnection)
+                    .where(ApiConnection.tenant_id == auth.tenant.id)
+                    .order_by(desc(ApiConnection.created_at))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+
+        linked_conn_id: str | None = None
+        if conn is not None:
+            conn.vault_entry_id = vault_entry.id
+            resolved_auth = (
+                body.auth_type
+                or (conn.auth_type if conn.auth_type and conn.auth_type != "none" else None)
+                or (str((import_action.payload_json or {}).get("auth_type") or "") if import_action else "")
+                or "api_key"
+            ).strip().lower()
+            conn.auth_type = "api_key" if resolved_auth == "none" else resolved_auth
+            if body.auth_header_name:
+                conn.auth_header_name = body.auth_header_name.strip()
+            linked_conn_id = str(conn.id)
+
+        # Store ONLY vault reference in question record (never plaintext secret)
+        q.answer_json = {
+            "stored_in_vault": True,
+            "vault_entry_id": str(vault_entry.id),
+            "vault_name": vault_entry.name,
+            "linked_connection_id": linked_conn_id,
+        }
+        q.status = "answered"
+        q.answered_at = datetime.now(UTC)
+        db.add(
+            AuditLog(
+                tenant_id=auth.tenant.id,
+                actor_user_id=auth.user.id,
+                action="autopilot.secret_stored",
+                target_type="setup_question",
+                target_id=str(q.id),
+                details_json={
+                    "key": q.key,
+                    "vault_entry_id": str(vault_entry.id),
+                    "linked_connection_id": linked_conn_id,
+                },
+            )
+        )
+        await db.commit()
+        return {
+            "id": str(q.id),
+            "key": q.key,
+            "status": q.status,
+            "stored_in_vault": True,
+            "vault_entry_id": str(vault_entry.id),
+            "linked_connection_id": linked_conn_id,
+        }
+
+    # Normal (non-secret) question answer
     q.answer_json = {"value": body.answer}
     q.status = "answered"
     q.answered_at = datetime.now(UTC)

@@ -17,13 +17,26 @@ async def generate_setup_questions(
     """Generate at most max_questions high-priority questions from unknowns, missing APIs, and secrets."""
     candidates: list[SetupQuestion] = []
 
-    # 1. Secret / credential questions for needs_secret actions (highest priority)
+    # 1. Secret / credential questions for needs_secret actions and authenticated OpenAPI imports (highest priority)
     for act in actions:
+        payload = act.payload_json or {}
         if act.risk == "needs_secret":
             candidates.append(
                 SetupQuestion(
                     key=f"secret.{act.key}",
                     text=f"Provide credentials/API key needed for '{act.title}'.",
+                    kind="secret",
+                    affects_actions=[act.key],
+                    priority=100,
+                )
+            )
+        elif act.type == "import_openapi" and str(payload.get("auth_type") or "none").strip().lower() != "none":
+            api_name = str(payload.get("api_name") or "Business API").strip()
+            auth_type = str(payload.get("auth_type") or "api_key").strip().lower()
+            candidates.append(
+                SetupQuestion(
+                    key=f"secret.{act.key}",
+                    text=f"Provide {auth_type} credentials for '{api_name}' (stored encrypted in Secret Vault).",
                     kind="secret",
                     affects_actions=[act.key],
                     priority=100,
