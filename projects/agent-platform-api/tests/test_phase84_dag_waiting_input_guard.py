@@ -299,3 +299,57 @@ async def test_customer_profile_matches_canonical_phone_digits(test_session_fact
         assert resolved.id == seeded.id
         assert resolved.audience_role == "patient"
         assert resolved.display_name == "Rohan Deshmukh"
+
+
+@pytest.mark.asyncio
+async def test_returning_user_with_multiple_sessions_picks_latest_conversation(test_session_factory):
+    """Returning customer with >=2 sessions without explicit conversation_id must not raise MultipleResultsFound."""
+    from app.orchestration.runtime import run_agent_turn
+
+    async with test_session_factory() as db_session:
+        tenant = Tenant(name="Multi Sess Co", slug=f"msess-{uuid4().hex[:6]}")
+        db_session.add(tenant)
+        await db_session.flush()
+        agent = Agent(
+            tenant_id=tenant.id,
+            name="Support Bot",
+            slug=f"sup-{uuid4().hex[:6]}",
+            public_slug=f"pub-{uuid4().hex[:6]}",
+            system_prompt="Help user",
+            llm_provider="mock",
+            llm_model="mock-v1",
+        )
+        db_session.add(agent)
+        await db_session.flush()
+        db_session.add_all(
+            [
+                Conversation(
+                    tenant_id=tenant.id,
+                    agent_id=agent.id,
+                    channel="web_public",
+                    external_user_id="+919820000001",
+                    session_number=1,
+                ),
+                Conversation(
+                    tenant_id=tenant.id,
+                    agent_id=agent.id,
+                    channel="web_public",
+                    external_user_id="+919820000001",
+                    session_number=2,
+                ),
+            ]
+        )
+        await db_session.commit()
+
+        res = await run_agent_turn(
+            db_session,
+            CanonicalMessage(
+                tenant_id=tenant.id,
+                agent_id=agent.id,
+                channel="web_public",
+                external_user_id="+919820000001",
+                text="Hello again",
+            ),
+        )
+        assert res.reply
+        assert res.conversation_id is not None

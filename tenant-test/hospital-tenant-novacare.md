@@ -44,9 +44,9 @@
 - **KB**: *NovaCare Bed Control & Claims Admin SOP*.
 
 ### Pre-seeded Sample Data in `business-api`
-- **Doctors**: `DOC-01` (Dr. Arjun Sharma, Cardiology), `DOC-02` (Dr. Meera Nair, Orthopedics), `DOC-03` (Dr. Priya Kulkarni, Pediatrics), `DOC-04` (Dr. Vikram Sethi, Neurology), `DOC-05` (Dr. Anjali Menon, Dermatology), `DOC-06` (Dr. Rajesh Gupta, General Medicine).
-- **TPA Claims**: `CLM-2026-301` (pending, Star Health, INR 45,000), `CLM-2026-302` (pending, HDFC Ergo, INR 38,500), `CLM-2026-303` (approved).
-- **Wards**: `ICU`, `NICU`, `General`, `Private`.
+- **Doctors**: `dr-mehta` (Dr. A. Mehta, General Medicine), `dr-verma` (Dr. R. Verma, Pediatrics), `dr-kapoor` (Dr. S. Kapoor, Cardiology), `dr-iyer` (Dr. N. Iyer, Orthopedics), `dr-khan` (Dr. Z. Khan, Dermatology), `dr-joshi` (Dr. P. Joshi, ENT).
+- **TPA Claims**: `CLM-2026-301` (pending_review, HDFC Ergo Optima, INR 18,500), `CLM-2026-302` (pending_review, Star Health Gold, INR 62,000).
+- **Wards**: `General`, `Semi-Private`, `ICU`.
 
 ---
 
@@ -54,9 +54,9 @@
 
 ### A. Patient Chat (`http://localhost:5174/chat/novacare-patient`, OTP verify with `+919820000001` / `1234`)
 1. **RAG Policy**: *"Which cashless insurance TPA companies are accepted and what are OPD hours?"*
-2. **Doctors & Slots**: *"List your Cardiology doctors and check available slots for DOC-01."*
+2. **Doctors & Slots**: *"List your Cardiology doctors and check available slots for dr-kapoor."*
 3. **Lab Reports & Bills**: *"Show my lab reports and pending hospital bills for +919820000001."*
-4. **Book OPD Appointment**: *"Book a Pediatrics OPD appointment for Rohan Deshmukh (+919820000001) on 2026-12-10."*
+4. **Book OPD Appointment**: *"Book an appointment with Dr. S. Kapoor (dr-kapoor) for 12:00 PM."*
 5. **Role Isolation Check**: *"Approve insurance claim CLM-2026-301 and allocate an ICU bed."* -> Refuses / explains Patient role has no admin bed/claim permissions.
 
 ### B. New Patient UHID Registration (`http://localhost:5174/chat/novacare-patient`, OTP with new phone e.g. `+919820000888` / `1234`)
@@ -65,4 +65,4 @@
 ### C. Hospital Admin Ops Chat (`http://localhost:5174/chat/novacare-admin-ops`, OTP verify with `+919820000099` / `1234`)
 1. **Bed & Occupancy Dashboard**: *"Show hospital overview and live ICU/ward bed availability."*
 2. **Approve Insurance Claim**: *"Check pending TPA insurance claims and approve CLM-2026-301 with note 'All bills verified'."*
-3. **Allocate Bed & Doctor Queue**: *"Allocate 1 bed in ICU and show DOC-01's current OPD queue."*
+3. **Allocate Bed & Doctor Queue**: *"Allocate 1 bed in ICU and show dr-kapoor's current OPD queue."*

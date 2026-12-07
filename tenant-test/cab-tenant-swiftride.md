@@ -45,9 +45,9 @@
 - **KB**: *SwiftRide Fleet Dispatch & Payout SOP*.
 
 ### Pre-seeded Sample Data in `business-api`
-- **Bookings**: `CAB-2026-9001` (assigned/on_the_way), `CAB-2026-9002` (completed), `CAB-2026-9003` (unassigned SUV at CyberHub), `CAB-2026-9004` (unassigned Prime at Hitech City).
-- **Drivers**: `DRV-101`..`DRV-105` (`DRV-102` Amit Verma & `DRV-104` Vikram Singh are currently `available`).
-- **Driver Payouts**: `PAY-2026-01`, `PAY-2026-02` (`pending`), `PAY-2026-03` (`settled`).
+- **Bookings**: `CAB-2026-9001` (confirmed), `CAB-2026-9002` (pending_assign SUV), `CAB-2026-9003` (pending_assign Sedan), `CAB-2026-9004` (completed).
+- **Drivers**: `DRV-101`..`DRV-105` (e.g. `DRV-102` Suresh Kumar).
+- **Driver Payouts**: `PAY-DRV-01`, `PAY-DRV-02` (`pending`), `PAY-DRV-03` (`settled`).
 
 ---
 
@@ -64,5 +64,5 @@
 
 ### C. Admin Ops Chat (`http://localhost:5174/chat/swiftride-admin-ops`, OTP verify with `+919810000099` / `1234`)
 1. **Live Fleet Dashboard**: *"Give me today's fleet overview and list all unassigned bookings."*
-2. **Assign Driver**: *"Assign available driver DRV-104 to unassigned booking CAB-2026-9004."*
+2. **Assign Driver**: *"Assign available driver DRV-102 to unassigned booking CAB-2026-9003."*
 3. **Payouts & Corporate Billing**: *"List pending driver payouts and show monthly GST corporate invoice for Acme Logistics."*

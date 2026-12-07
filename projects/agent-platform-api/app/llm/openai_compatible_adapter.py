@@ -40,7 +40,7 @@ class OpenAICompatibleProvider(LLMProvider):
             "temperature": temperature,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(22.0, connect=8.0)) as client:
             resp = await client.post(
                 f"{self.base_url}/chat/completions",
                 headers=self._headers(),
@@ -99,7 +99,7 @@ class OpenAICompatibleProvider(LLMProvider):
             ],
             "tool_choice": "auto",
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(22.0, connect=8.0)) as client:
             resp = await client.post(
                 f"{self.base_url}/chat/completions",
                 headers=self._headers(),
@@ -148,7 +148,7 @@ class OpenAICompatibleProvider(LLMProvider):
             "stream": True,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
         }
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(22.0, connect=8.0)) as client:
             async with client.stream(
                 "POST",
                 f"{self.base_url}/chat/completions",

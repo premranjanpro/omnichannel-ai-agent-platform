@@ -267,6 +267,8 @@ export default function App() {
     const replyTargetId = replyTo?.id || null;
     setMessages((prev) => [...prev, { role: 'user', text: userText, reply_to_message_id: replyTargetId }]);
     setReplyTo(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 45000);
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (customerToken) headers.Authorization = `Bearer ${customerToken}`;
@@ -274,6 +276,7 @@ export default function App() {
       const res = await fetch(`${API_BASE}/api/v1/public/chat/${encodeURIComponent(publicSlug)}`, {
         method: 'POST',
         headers,
+        signal: controller.signal,
         body: JSON.stringify({
           message: userText,
           session_id: sessionId,
@@ -300,8 +303,12 @@ export default function App() {
       }
       void loadCustomerSessions();
     } catch (err) {
-      setMessages((prev) => [...prev, { role: 'assistant', text: `Error: ${(err as Error).message}` }]);
+      const msg = (err as Error).name === 'AbortError'
+        ? 'Request timed out (45s). Please retry.'
+        : (err as Error).message;
+      setMessages((prev) => [...prev, { role: 'assistant', text: `Error: ${msg}` }]);
     } finally {
+      window.clearTimeout(timeoutId);
       setLoading(false);
     }
   }

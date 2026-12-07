@@ -351,14 +351,21 @@ async def _run_agent_turn_impl(
         conversation = c_res.scalar_one_or_none()
     elif msg.external_user_id:
         c_res = await db.execute(
-            select(Conversation).where(
+            select(Conversation)
+            .where(
                 Conversation.tenant_id == msg.tenant_id,
                 Conversation.agent_id == msg.agent_id,
                 Conversation.channel == msg.channel,
                 Conversation.external_user_id == msg.external_user_id,
             )
+            .order_by(
+                Conversation.ended_at.is_(None).desc(),
+                Conversation.updated_at.desc(),
+                Conversation.created_at.desc(),
+            )
+            .limit(1)
         )
-        conversation = c_res.scalar_one_or_none()
+        conversation = c_res.scalars().first()
 
     if conversation is None:
         conversation = Conversation(
@@ -466,10 +473,10 @@ async def _run_agent_turn_impl(
     tool_specs = discover_relevant_tools(
         msg.text,
         tool_bindings,
-        top_k=12,
+        top_k=7,
         always_include_names={"create_dynamic_payment_link", "capture_lead_tool"},
     )
-    if len(tool_bindings) > 12:
+    if len(tool_bindings) > 7:
         from app.llm.base import ToolSpec
 
         tool_specs.append(

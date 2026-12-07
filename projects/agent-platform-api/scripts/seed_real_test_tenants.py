@@ -92,9 +92,9 @@ async def _resolve_groq_and_fallbacks(db: AsyncSession) -> tuple[AIModelConfig, 
     if preferred is None:
         raise RuntimeError("No active Groq AIModelConfig found in superadmin vault!")
 
-    fallbacks = (
+    fallback_rows = (
         await db.execute(
-            select(AIModelConfig.id)
+            select(AIModelConfig)
             .where(
                 AIModelConfig.id != preferred.id,
                 AIModelConfig.is_active.is_(True),
@@ -103,7 +103,9 @@ async def _resolve_groq_and_fallbacks(db: AsyncSession) -> tuple[AIModelConfig, 
             .order_by(AIModelConfig.created_at)
         )
     ).scalars().all()
-    return preferred, [str(fid) for fid in fallbacks]
+    priority = {"gemini": 0, "openai": 1, "anthropic": 2, "groq": 3, "openrouter": 4}
+    fallback_rows.sort(key=lambda m: priority.get(m.provider, 9))
+    return preferred, [str(m.id) for m in fallback_rows]
 
 
 async def _upsert_tenant(db: AsyncSession, spec: dict[str, Any]) -> Tenant:

@@ -70,7 +70,7 @@ def build_customer_memory_prompt(profile: CustomerProfile) -> str:
             f"[Verified User Contact] Name={profile.display_name or 'Guest'}, "
             f"Phone={profile.phone or profile.external_user_id}, "
             f"Email={profile.email or 'not set'}, Role={profile.audience_role or 'customer'}. "
-            "Always use this verified phone/email directly when calling lookup or booking tools unless the user provides a different one."
+            "Always use this verified Name/Phone/Email directly when calling lookup, booking, or appointment tools without re-asking the user, unless they specify a different person."
         )
     ]
     if profile.preferences_json:
