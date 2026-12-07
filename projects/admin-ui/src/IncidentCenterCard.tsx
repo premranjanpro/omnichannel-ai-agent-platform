@@ -10,6 +10,9 @@ interface IncidentItem {
   target_page: string;
   occurrence_count: number;
   status: string;
+  error_code?: string;
+  fix_state?: string;
+  diagnosis?: { summary?: string; auto_fixable?: boolean; verification_failed?: string } | null;
   last_seen_at: string;
 }
 
@@ -21,6 +24,8 @@ export default function IncidentCenterCard({
   onNavigate: (page: 'agents' | 'inbox' | 'customers' | 'reports' | 'models' | 'rag' | 'flows' | 'wa') => void;
 }) {
   const [incidents, setIncidents] = useState<IncidentItem[]>([]);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [feedbackById, setFeedbackById] = useState<Record<string, string>>({});
 
   const loadIncidents = useCallback(async () => {
     if (!token) return;
@@ -39,6 +44,31 @@ export default function IncidentCenterCard({
   async function resolveIncident(id: string) {
     await apiRequest(`/api/v1/incidents/${id}/resolve`, { method: 'POST' }, token);
     setIncidents((prev) => prev.filter((i) => i.id !== id));
+  }
+
+  async function fixIncidentWithAi(id: string) {
+    setBusyId(id);
+    try {
+      await apiRequest(`/api/v1/autopilot/incidents/${id}/diagnose`, { method: 'POST' }, token);
+      const res = await apiRequest<{ verified: boolean; fix_state: string; detail: string }>(
+        `/api/v1/autopilot/incidents/${id}/fix`,
+        { method: 'POST' },
+        token,
+      );
+      if (res.verified) {
+        setIncidents((prev) => prev.filter((i) => i.id !== id));
+      } else {
+        setFeedbackById((prev) => ({ ...prev, [id]: `${res.fix_state}: ${res.detail}` }));
+        await loadIncidents();
+      }
+    } catch (err) {
+      setFeedbackById((prev) => ({
+        ...prev,
+        [id]: err instanceof Error ? err.message : 'AI fix failed',
+      }));
+    } finally {
+      setBusyId(null);
+    }
   }
 
   if (incidents.length === 0) {
@@ -106,14 +136,29 @@ export default function IncidentCenterCard({
                 {inc.detail.slice(0, 220)}
               </div>
             )}
+            {feedbackById[inc.id] && (
+              <div style={{ fontSize: 11.5, color: '#92400e', background: '#fef3c7', padding: '4px 8px', borderRadius: 6, marginTop: 4 }}>
+                {feedbackById[inc.id]}
+              </div>
+            )}
             <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
               Last seen: {new Date(inc.last_seen_at).toLocaleString()}
+              {inc.fix_state ? ` • State: ${inc.fix_state}` : ''}
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             <button
               type="button"
               className="btn btn-primary"
+              style={{ padding: '5px 10px', fontSize: 12 }}
+              disabled={busyId === inc.id}
+              onClick={() => void fixIncidentWithAi(inc.id)}
+            >
+              {busyId === inc.id ? 'Fixing & Verifying...' : 'Fix it for me'}
+            </button>
+            <button
+              type="button"
+              className="btn"
               style={{ padding: '5px 10px', fontSize: 12 }}
               onClick={() =>
                 onNavigate(
@@ -123,7 +168,7 @@ export default function IncidentCenterCard({
                 )
               }
             >
-              Fix Now
+              Fix manually →
             </button>
             <button
               type="button"

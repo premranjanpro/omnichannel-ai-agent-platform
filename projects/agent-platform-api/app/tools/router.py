@@ -22,6 +22,7 @@ from app.database.models import (
 )
 from app.database.session import get_db
 from app.tools.capability_engine import build_capability_graph, classify_capability_group
+from app.tools.effects import ToolStatus, classify_tool_effect
 from app.tools.executor import execute_api_tool
 from app.tools.openapi_importer import (
     diff_openapi_tools,
@@ -904,7 +905,7 @@ async def get_connection_capabilities(
             select(ApiTool).where(
                 ApiTool.connection_id == conn.id,
                 ApiTool.tenant_id == auth.tenant.id,
-                ApiTool.status == "active",
+                ApiTool.status.in_([ToolStatus.APPROVED.value, ToolStatus.PENDING_REVIEW.value]),
             )
         )
     ).scalars().all()
@@ -945,7 +946,7 @@ async def auto_configure_agent_capabilities(
             select(ApiTool).where(
                 ApiTool.connection_id == connection_id,
                 ApiTool.tenant_id == auth.tenant.id,
-                ApiTool.status == "active",
+                ApiTool.status == ToolStatus.APPROVED.value,
             )
         )
     ).scalars().all()
@@ -1049,6 +1050,13 @@ async def apply_connection_openapi_update(
 
     for key, nt in new_by_key.items():
         if key not in old_by_key:
+            eff = classify_tool_effect(
+                http_method=nt.http_method,
+                name=nt.name,
+                path=nt.path,
+                description=nt.description,
+                parameters_schema=nt.parameters_schema,
+            )
             db.add(
                 ApiTool(
                     tenant_id=auth.tenant.id,
@@ -1059,9 +1067,9 @@ async def apply_connection_openapi_update(
                     path=nt.path,
                     parameters_schema=nt.parameters_schema,
                     capability_group=classify_capability_group(nt.name, nt.path, nt.http_method, nt.description),
-                    risk_level=nt.risk_level,
-                    requires_confirmation=nt.requires_confirmation,
-                    status="active",
+                    risk_level=eff.risk_level,
+                    requires_confirmation=eff.requires_confirmation,
+                    status=ToolStatus.PENDING_REVIEW.value,
                 )
             )
             added_tools.append(nt.name)

@@ -46,6 +46,23 @@ class RegisteredToolBinding:
     cost_estimate_inr: float = 0.0
 
 
+async def _fetch_agent_allowed_tools(
+    db: AsyncSession, *, tenant_id: UUID, agent_id: UUID
+) -> set[str]:
+    """Return the explicit tool allowlist for an agent (empty set = deny-by-default for restricted capabilities)."""
+    from app.database.models import AgentScheduleConfig
+
+    allowed_raw = (
+        await db.execute(
+            select(AgentScheduleConfig.allowed_tool_names_json).where(
+                AgentScheduleConfig.agent_id == agent_id,
+                AgentScheduleConfig.tenant_id == tenant_id,
+            )
+        )
+    ).scalar_one_or_none()
+    return {str(x) for x in (allowed_raw or []) if x}
+
+
 async def collect_agent_tools(
     db: AsyncSession,
     *,
@@ -56,9 +73,10 @@ async def collect_agent_tools(
     respect_agent_allowlist: bool = True,
 ) -> dict[str, RegisteredToolBinding]:
     """Gather all enabled plugins, approved OpenAPI tools, and MCP tools for an agent."""
-    from app.database.models import AgentScheduleConfig
-
     bindings: dict[str, RegisteredToolBinding] = {}
+
+    # 0. Load per-agent tool allowlist (deny-by-default for MCP and Plugins)
+    allowed_set = await _fetch_agent_allowed_tools(db, tenant_id=tenant_id, agent_id=agent_id)
 
     # 1. Tenant's enabled Marketplace Plugins (Calendar, Gmail, Razorpay, Webhook, etc.)
     tp_res = await db.execute(
@@ -71,8 +89,25 @@ async def collect_agent_tools(
         plugin = get_plugin(tp.plugin_id)
         if plugin is None:
             continue
+        tp_cfg = tp.config_json if isinstance(tp.config_json, dict) else {}
+        tp_allowed_agents = tp_cfg.get("allowed_agents")
+        if (
+            isinstance(tp_allowed_agents, list)
+            and tp_allowed_agents
+            and str(agent_id) not in {str(x) for x in tp_allowed_agents}
+        ):
+            continue
         for t_def in plugin.manifest.tools:
             fq_name = f"{tp.plugin_id}__{t_def.name}"
+            if respect_agent_allowlist and (
+                not allowed_set
+                or (
+                    fq_name not in allowed_set
+                    and t_def.name not in allowed_set
+                    and f"{tp.plugin_id}:*" not in allowed_set
+                )
+            ):
+                continue
             bindings[fq_name] = RegisteredToolBinding(
                 spec=ToolSpec(
                     name=fq_name,
@@ -146,6 +181,10 @@ async def collect_agent_tools(
             ):
                 continue
             fq_name = mcp_fq_tool_name(mcp_conn.id, t_name)
+            if respect_agent_allowlist and (
+                not allowed_set or (fq_name not in allowed_set and t_name not in allowed_set)
+            ):
+                continue
             bindings[fq_name] = RegisteredToolBinding(
                 spec=ToolSpec(
                     name=fq_name,
@@ -230,23 +269,14 @@ async def collect_agent_tools(
                     timeout_sec=30.0,
                 )
 
-    if respect_agent_allowlist:
-        allowed_raw = (
-            await db.execute(
-                select(AgentScheduleConfig.allowed_tool_names_json).where(
-                    AgentScheduleConfig.agent_id == agent_id,
-                    AgentScheduleConfig.tenant_id == tenant_id,
-                )
-            )
-        ).scalar_one_or_none()
-        if allowed_raw:
-            allowed_set = {str(x) for x in allowed_raw if x}
-            if allowed_set:
-                bindings = {
-                    name: b
-                    for name, b in bindings.items()
-                    if name in allowed_set or (b.raw_tool_name and b.raw_tool_name in allowed_set)
-                }
+    if respect_agent_allowlist and allowed_set:
+        bindings = {
+            name: b
+            for name, b in bindings.items()
+            if name in allowed_set
+            or (b.raw_tool_name and b.raw_tool_name in allowed_set)
+            or (b.kind == "plugin" and b.plugin_id and f"{b.plugin_id}:*" in allowed_set)
+        }
 
     return bindings
 
@@ -374,6 +404,39 @@ async def authorize_and_execute_capability(
         }
 
     if binding.kind == "plugin" and binding.plugin_id and binding.vault_entry_id:
+        allowed_set = await _fetch_agent_allowed_tools(db, tenant_id=tenant_id, agent_id=agent_id)
+        if not allowed_set or (
+            binding.spec.name not in allowed_set
+            and binding.raw_tool_name not in allowed_set
+            and f"{binding.plugin_id}:*" not in allowed_set
+        ):
+            return {
+                "is_error": True,
+                "error": f"Agent is not authorized to call plugin tool '{binding.raw_tool_name}'.",
+            }
+        tp = (
+            await db.execute(
+                select(TenantPlugin).where(
+                    TenantPlugin.tenant_id == tenant_id,
+                    TenantPlugin.plugin_id == binding.plugin_id,
+                    TenantPlugin.is_enabled.is_(True),
+                )
+            )
+        ).scalar_one_or_none()
+        if tp is None:
+            return {"error": f"Plugin '{binding.plugin_id}' is not enabled for tenant."}
+        tp_cfg = tp.config_json if isinstance(tp.config_json, dict) else {}
+        tp_allowed_agents = tp_cfg.get("allowed_agents")
+        if (
+            isinstance(tp_allowed_agents, list)
+            and tp_allowed_agents
+            and str(agent_id) not in {str(x) for x in tp_allowed_agents}
+        ):
+            return {
+                "is_error": True,
+                "error": f"Agent is not authorized to call plugin '{binding.plugin_id}'.",
+            }
+
         plugin = get_plugin(binding.plugin_id)
         vault = await db.get(SecretVaultEntry, binding.vault_entry_id)
         if plugin is None or vault is None or vault.tenant_id != tenant_id:
@@ -441,18 +504,24 @@ async def authorize_and_execute_capability(
 
         if binding.mcp_conn.tenant_id is not None and binding.mcp_conn.tenant_id != tenant_id:
             return {"is_error": True, "error": "Cross-tenant MCP invocation denied."}
-        allowed_raw = (
-            await db.execute(
-                select(AgentScheduleConfig.allowed_tool_names_json).where(
-                    AgentScheduleConfig.agent_id == agent_id,
-                    AgentScheduleConfig.tenant_id == tenant_id,
-                )
-            )
-        ).scalar_one_or_none()
-        if allowed_raw:
-            allowed_set = {str(x) for x in allowed_raw if x}
-            if allowed_set and binding.spec.name not in allowed_set and binding.raw_tool_name not in allowed_set:
-                return {"is_error": True, "error": f"Agent is not authorized to call MCP tool '{binding.raw_tool_name}'."}
+        pol = (binding.mcp_conn.tool_policies_json or {}).get(binding.raw_tool_name) or {}
+        if pol.get("enabled") is False or pol.get("permission") == "restricted":
+            return {"is_error": True, "error": f"MCP tool '{binding.raw_tool_name}' is disabled or restricted."}
+        pol_agents = pol.get("allowed_agents")
+        if isinstance(pol_agents, list) and pol_agents and str(agent_id) not in {str(x) for x in pol_agents}:
+            return {"is_error": True, "error": f"Agent is not authorized to call MCP tool '{binding.raw_tool_name}'."}
+        pol_roles = pol.get("allowed_roles")
+        if (
+            isinstance(pol_roles, list)
+            and pol_roles
+            and caller_role != "all"
+            and caller_role not in {str(x) for x in pol_roles}
+        ):
+            return {"is_error": True, "error": f"Role '{caller_role}' is not authorized to call MCP tool '{binding.raw_tool_name}'."}
+
+        allowed_set = await _fetch_agent_allowed_tools(db, tenant_id=tenant_id, agent_id=agent_id)
+        if not allowed_set or (binding.spec.name not in allowed_set and binding.raw_tool_name not in allowed_set):
+            return {"is_error": True, "error": f"Agent is not authorized to call MCP tool '{binding.raw_tool_name}'."}
         res = await invoke_mcp_with_governance(
             db,
             conn=binding.mcp_conn,
@@ -497,19 +566,31 @@ async def authorize_and_execute_capability(
             return {"error": f"Unsupported payment currency '{currency}'."}
 
         purpose = str(arguments.get("purpose") or "custom").strip()
-        entity_type = str(arguments.get("entity_type") or "customer").strip()
+        entity_type = str(arguments.get("entity_type") or ("booking" if purpose == "booking" else "customer")).strip()
         entity_id = str(arguments.get("entity_id") or "").strip()
 
         if (purpose == "booking" or entity_type == "booking") and not entity_id:
             return {"error": "entity_id is required for booking payments."}
         if entity_type == "customer" and entity_id:
+            cust: CustomerProfile | None = None
             try:
                 cust_uuid = UUID(entity_id)
                 cust = await db.get(CustomerProfile, cust_uuid)
-                if cust is None or cust.tenant_id != tenant_id:
-                    return {"error": f"Customer entity '{entity_id}' not found for tenant."}
+                if cust is not None and cust.tenant_id != tenant_id:
+                    cust = None
             except ValueError:
-                pass  # non-UUID external customer identifier allowed
+                cust = None
+            if cust is None:
+                cust = (
+                    await db.execute(
+                        select(CustomerProfile).where(
+                            CustomerProfile.tenant_id == tenant_id,
+                            CustomerProfile.external_user_id == entity_id,
+                        )
+                    )
+                ).scalar_one_or_none()
+            if cust is None:
+                return {"error": f"Customer entity '{entity_id}' not found for tenant."}
 
         final_entity_id = entity_id or str(conversation_id)
         amount_minor = int(round(amount_inr * 100))

@@ -102,7 +102,7 @@ async def test_runtime_clarification_for_missing_required_fields(
             ]
         )
 
-        with patch("app.orchestration.runtime.resolve_llm_from_config", return_value=(fake_provider, "mock-gpt", "global")):
+        with patch("app.orchestration.runtime.resolve_llm_with_failover", return_value=[(fake_provider, "mock-gpt", "global")]):
             res = await run_agent_turn(
                 db,
                 CanonicalMessage(

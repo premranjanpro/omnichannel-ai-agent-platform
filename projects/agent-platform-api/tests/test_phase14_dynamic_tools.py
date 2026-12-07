@@ -18,7 +18,7 @@ async def test_dynamic_calendar_and_gmail_multi_action_loop(client) -> None:
     ag = await client.post(
         "/api/v1/agents",
         headers=headers,
-        json={"name": "Dynamic Assistant", "slug": "dyn-bot", "is_public": True},
+        json={"name": "Dynamic Assistant", "slug": "dyn-bot", "is_public": True, "allowed_tool_names": ["google-calendar:*", "gmail:*"]},
     )
     pub_slug = ag.json()["public_slug"]
 

@@ -52,6 +52,9 @@ class Tenant(Base):
     language: Mapped[str] = mapped_column(String(32), default="en", nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    automation_level: Mapped[str] = mapped_column(String(24), default="copilot", nullable=False)
+    ui_mode: Mapped[str] = mapped_column(String(24), default="simple", nullable=False)
+    autopilot_budget_inr: Mapped[float] = mapped_column(Float, default=50.0, nullable=False)
     blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     allowed_ips_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     blocked_ips_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
@@ -350,6 +353,8 @@ class ApiTool(Base):
     example_output_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     capability_group: Mapped[str] = mapped_column(String(80), default="general", nullable=False)
+    capability_key: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    effect_class: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
     last_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_test_status: Mapped[str] = mapped_column(String(32), default="untested", nullable=False)
     event_hooks_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
@@ -393,6 +398,8 @@ class ToolExecution(Base):
     arguments_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     response_summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    selection_reason: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    failure_class: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
@@ -1130,6 +1137,7 @@ class AgentScheduleConfig(Base):
     max_actions_per_run: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
     daily_cost_cap_inr: Mapped[float] = mapped_column(Float, default=100.0, nullable=False)
     allowed_tool_names_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    fallback_model_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     heartbeat_interval_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     runner_type: Mapped[str] = mapped_column(String(32), default="internal", nullable=False)
     external_webhook_url: Mapped[str] = mapped_column(String(500), default="", nullable=False)
@@ -1176,6 +1184,8 @@ class CostLedgerEntry(Base):
     model_id: Mapped[str] = mapped_column(String(160), default="mock", nullable=False)
     provider: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     channel: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    category: Mapped[str] = mapped_column(String(24), default="llm", nullable=False, index=True)
+    plan_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     tool_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     correlation_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
@@ -1225,6 +1235,13 @@ class PlatformIncident(Base):
     target_page: Mapped[str] = mapped_column(String(64), default="dashboard", nullable=False)
     occurrence_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     status: Mapped[str] = mapped_column(String(16), default="open", nullable=False, index=True)
+    error_code: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)
+    repro_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    diagnosis_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    fix_options_json: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    fix_state: Mapped[str] = mapped_column(String(32), default="detected", nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    fixed_by: Mapped[str] = mapped_column(String(24), default="", nullable=False)
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -1348,6 +1365,8 @@ class AgentExecutionStep(Base):
     input_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     output_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     verification_status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    selection_reason: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    failure_class: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     error_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
     latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
@@ -1398,6 +1417,186 @@ class ToolIdempotencyRecord(Base):
     http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
     response_json: Mapped[dict[str, Any] | list[Any] | None] = mapped_column(JSON, nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class BusinessBlueprintRecord(Base):
+    """Versioned structured understanding of a tenant's business (Business Brain v2)."""
+
+    __tablename__ = "business_blueprints"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "version", name="uq_tenant_blueprint_version"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    source_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    blueprint_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    evidence_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    overall_confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class SetupPlan(Base):
+    """Versioned setup plan compiled from a BusinessBlueprint."""
+
+    __tablename__ = "setup_plans"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    blueprint_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("business_blueprints.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    parent_plan_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("setup_plans.id", ondelete="SET NULL"), nullable=True
+    )
+    base_blueprint_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="draft", nullable=False, index=True)
+    mode: Mapped[str] = mapped_column(String(24), default="copilot", nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class SetupAction(Base):
+    """Individual checkpointed, resumable, and reversibility-classified setup action."""
+
+    __tablename__ = "setup_actions"
+    __table_args__ = (
+        UniqueConstraint("plan_id", "key", name="uq_plan_action_key"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    plan_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("setup_plans.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    key: Mapped[str] = mapped_column(String(120), nullable=False)
+    type: Mapped[str] = mapped_column(String(64), nullable=False)
+    layer: Mapped[str] = mapped_column(String(32), default="platform", nullable=False)
+    title: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    why: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    effect_class: Mapped[str] = mapped_column(String(32), default="write", nullable=False)
+    reversibility: Mapped[str] = mapped_column(String(24), default="reversible", nullable=False)
+    risk: Mapped[str] = mapped_column(String(24), default="review", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), default="", nullable=False, index=True)
+    depends_on_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    applied_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    undo_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    compensation_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    error_code: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    error_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    applied_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class TenantSetupLock(Base):
+    """Per-tenant execution lock preventing concurrent conflicting setup plan runs."""
+
+    __tablename__ = "tenant_setup_locks"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+    )
+    plan_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    holder: Mapped[str] = mapped_column(String(120), nullable=False)
+    lease_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    acquired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class SetupQuestionRecord(Base):
+    """Targeted setup questions replacing manual configuration forms."""
+
+    __tablename__ = "setup_questions"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    plan_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("setup_plans.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    key: Mapped[str] = mapped_column(String(120), nullable=False)
+    kind: Mapped[str] = mapped_column(String(24), default="text", nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    options_json: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    affects_actions_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    priority: Mapped[int] = mapped_column(Integer, default=50, nullable=False)
+    answer_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="open", nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class CapabilityMatrixEntry(Base):
+    """Resolved per-capability backing and mode powering the Capability Honesty Contract."""
+
+    __tablename__ = "capability_matrix"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "capability_key", name="uq_tenant_capability_key"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    blueprint_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("business_blueprints.id", ondelete="SET NULL"), nullable=True
+    )
+    capability_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    mode: Mapped[str] = mapped_column(String(24), default="unavailable", nullable=False)
+    backing_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    missing_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class KnowledgeGap(Base):
+    """Unanswered or low-confidence customer questions captured for 1-click KB learning."""
+
+    __tablename__ = "knowledge_gaps"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    question_text: Mapped[str] = mapped_column(Text, nullable=False)
+    normalized_key: Mapped[str] = mapped_column(String(180), nullable=False, index=True)
+    occurrences: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    sample_conversation_ids_json: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
+    source_reason: Mapped[str] = mapped_column(String(48), default="low_confidence", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="new", nullable=False, index=True)
+    draft_answer: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    requires_owner_review: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    resolved_document_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("documents.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False

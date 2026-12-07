@@ -121,7 +121,7 @@ async def test_global_vs_tenant_byok_llm_error_messages(
         failing_provider.generate_with_tools = AsyncMock(side_effect=RuntimeError("credit_balance_exhausted"))
 
         # 1. Global scope -> custom platform fallback message
-        with patch("app.orchestration.runtime.resolve_llm_from_config", return_value=(failing_provider, "gpt-4o-mini", "global")):
+        with patch("app.orchestration.runtime.resolve_llm_with_failover", return_value=[(failing_provider, "gpt-4o-mini", "global")]):
             res_global = await run_agent_turn(
                 db,
                 CanonicalMessage(tenant_id=tenant.id, agent_id=agent.id, text="Hello", channel="playground"),
@@ -129,7 +129,7 @@ async def test_global_vs_tenant_byok_llm_error_messages(
         assert res_global.reply == GLOBAL_LLM_FALLBACK_ERROR_MESSAGE
 
         # 2. Tenant BYOK scope -> actual LLM error message
-        with patch("app.orchestration.runtime.resolve_llm_from_config", return_value=(failing_provider, "gpt-4o-mini", "tenant_byok")):
+        with patch("app.orchestration.runtime.resolve_llm_with_failover", return_value=[(failing_provider, "gpt-4o-mini", "tenant_byok")]):
             res_byok = await run_agent_turn(
                 db,
                 CanonicalMessage(tenant_id=tenant.id, agent_id=agent.id, text="Hello", channel="playground"),

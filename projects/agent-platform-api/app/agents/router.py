@@ -125,6 +125,33 @@ class AgentOut(BaseModel):
     created_at: datetime
 
 
+def _record_agent_audit(
+    db: AsyncSession,
+    *,
+    auth: AuthContext,
+    action: str,
+    target_id: str,
+    details: dict[str, Any] | None = None,
+) -> None:
+    """Record an actor-attributed AuditLog entry for agent lifecycle and configuration changes."""
+    assert auth.tenant is not None
+    payload = {
+        "actor_email": auth.user.email,
+        "actor_name": auth.user.full_name,
+        **(details or {}),
+    }
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action=action,
+            target_type="agent",
+            target_id=target_id,
+            details_json=payload,
+        )
+    )
+
+
 def _to_out(a: Agent, cfg: AgentScheduleConfig | None = None) -> AgentOut:
     return AgentOut(
         id=a.id,
@@ -482,6 +509,19 @@ async def clone_global_template_to_tenant(
         deep_model_id=default_global.id if default_global else None,
     )
     db.add(cfg)
+    _record_agent_audit(
+        db,
+        auth=auth,
+        action="agent.cloned_from_template",
+        target_id=str(cloned.id),
+        details={
+            "template_id": str(template_id),
+            "template_name": tpl.name,
+            "agent_name": cloned.name,
+            "slug": cloned.slug,
+            "industry": cloned.industry,
+        },
+    )
     await db.commit()
     await db.refresh(cloned)
     return _to_out(cloned, cfg)
@@ -605,6 +645,8 @@ async def update_agent(
         "active_end_time", "bg_task_prompt", "max_actions_per_run", "daily_cost_cap_inr",
         "heartbeat_interval_minutes", "runner_type", "external_webhook_url",
     }
+    prev_bg_enabled = bool(cfg.bg_enabled)
+    changed_fields = list(body.model_dump(exclude_unset=True).keys())
     for field, value in body.model_dump(exclude_unset=True).items():
         if field == "allowed_tool_names":
             cfg.allowed_tool_names_json = list(value or [])
@@ -619,6 +661,27 @@ async def update_agent(
             cfg.started_at = datetime.now(UTC)
     elif body.bg_enabled is False:
         cfg.is_running = False
+
+    _record_agent_audit(
+        db,
+        auth=auth,
+        action="agent.updated",
+        target_id=str(agent.id),
+        details={
+            "agent_name": agent.name,
+            "changed_fields": changed_fields,
+            "bg_enabled": cfg.bg_enabled,
+            "is_running": cfg.is_running,
+        },
+    )
+    if body.bg_enabled is not None and body.bg_enabled != prev_bg_enabled:
+        _record_agent_audit(
+            db,
+            auth=auth,
+            action="agent.started" if body.bg_enabled else "agent.stopped",
+            target_id=str(agent.id),
+            details={"agent_name": agent.name, "via": "update_agent"},
+        )
 
     await db.commit()
     await db.refresh(agent)
@@ -639,7 +702,16 @@ async def delete_tenant_agent(
     ).scalar_one_or_none()
     if agent is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found for this tenant")
+    agent_name = agent.name
+    agent_slug = agent.slug
     await db.delete(agent)
+    _record_agent_audit(
+        db,
+        auth=auth,
+        action="agent.deleted",
+        target_id=str(agent_id),
+        details={"agent_name": agent_name, "slug": agent_slug},
+    )
     await db.commit()
     return {"status": "deleted", "agent_id": str(agent_id)}
 
@@ -660,6 +732,14 @@ async def run_agent_now(
         await db.execute(select(AgentScheduleConfig).where(AgentScheduleConfig.agent_id == agent.id))
     ).scalar_one_or_none()
     log = await execute_autonomous_agent_task(db, agent=agent, cfg=cfg, trigger_type="manual")
+    _record_agent_audit(
+        db,
+        auth=auth,
+        action="agent.manual_run",
+        target_id=str(agent.id),
+        details={"agent_name": agent.name, "run_log_id": str(log.id), "status": log.status},
+    )
+    await db.commit()
     return {
         "id": str(log.id),
         "status": log.status,
@@ -693,6 +773,17 @@ async def toggle_agent_background(
     cfg.is_running = cfg.bg_enabled
     if cfg.bg_enabled and cfg.started_at is None:
         cfg.started_at = datetime.now(UTC)
+    _record_agent_audit(
+        db,
+        auth=auth,
+        action="agent.started" if cfg.bg_enabled else "agent.stopped",
+        target_id=str(agent.id),
+        details={
+            "agent_name": agent.name,
+            "bg_enabled": cfg.bg_enabled,
+            "is_running": cfg.is_running,
+        },
+    )
     await db.commit()
     return {"bg_enabled": cfg.bg_enabled, "is_running": cfg.is_running}
 
@@ -778,6 +869,13 @@ async def create_specialist_agents_pack(
         db.add(ag)
         await db.flush()
         created.append(ag)
+    _record_agent_audit(
+        db,
+        auth=auth,
+        action="agent.specialist_pack_created",
+        target_id=str(auth.tenant.id),
+        details={"agent_ids": [str(a.id) for a in created], "count": len(created)},
+    )
     await db.commit()
     return [_to_out(a) for a in created]
 
@@ -913,6 +1011,13 @@ async def publish_agent(
         agent.published_version = (agent.published_version or 1) + 1
     agent.published_snapshot_json = snapshot
     agent.status = "active"
+    _record_agent_audit(
+        db,
+        auth=auth,
+        action="agent.published",
+        target_id=str(agent.id),
+        details={"agent_name": agent.name, "published_version": agent.published_version},
+    )
     await db.commit()
     await db.refresh(agent)
     return _to_out(agent, cfg)
@@ -951,6 +1056,13 @@ async def rollback_agent_version(
         cfg.guardrails = str(snap.get("guardrails") or "")
         cfg.allowed_tool_names_json = list(snap.get("allowed_tool_names") or [])
 
+    _record_agent_audit(
+        db,
+        auth=auth,
+        action="agent.rolled_back",
+        target_id=str(agent.id),
+        details={"agent_name": agent.name, "published_version": agent.published_version},
+    )
     await db.commit()
     await db.refresh(agent)
     return _to_out(agent, cfg)

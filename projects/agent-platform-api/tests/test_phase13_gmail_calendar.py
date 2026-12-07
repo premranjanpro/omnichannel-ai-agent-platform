@@ -38,7 +38,7 @@ async def test_google_calendar_booking_via_chat_and_gmail_plugin(client) -> None
     ag_a = await client.post(
         "/api/v1/agents",
         headers=h_a,
-        json={"name": "Care Assistant", "slug": "care-bot", "is_public": True},
+        json={"name": "Care Assistant", "slug": "care-bot", "is_public": True, "allowed_tool_names": ["google-calendar:*", "gmail:*"]},
     )
     pub_slug_a = ag_a.json()["public_slug"]
 

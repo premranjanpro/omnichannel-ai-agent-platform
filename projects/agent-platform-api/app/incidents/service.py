@@ -23,6 +23,8 @@ async def report_incident(
     target_page: str = "dashboard",
     severity: str = "critical",
     fingerprint_key: str = "",
+    error_code: str = "",
+    repro_json: dict | None = None,
 ) -> PlatformIncident:
     """Create or deduplicate an open PlatformIncident by fingerprint."""
     fp = make_fingerprint(tenant_id, source, fingerprint_key or title)
@@ -53,6 +55,9 @@ async def report_incident(
         target_page=target_page,
         occurrence_count=1,
         status="open",
+        error_code=error_code[:64],
+        repro_json=repro_json,
+        fix_state="detected",
         first_seen_at=now,
         last_seen_at=now,
     )

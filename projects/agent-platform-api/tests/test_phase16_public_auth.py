@@ -35,7 +35,7 @@ async def test_public_customer_otp_auth_cross_tenant_and_ui_cards(client) -> Non
     ag_a = await client.post(
         "/api/v1/agents",
         headers=h_a,
-        json={"name": "Bot A", "slug": "bot-a", "is_public": True},
+        json={"name": "Bot A", "slug": "bot-a", "is_public": True, "allowed_tool_names": ["google-calendar:*"]},
     )
     slug_a = ag_a.json()["public_slug"]
 

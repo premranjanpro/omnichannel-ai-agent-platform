@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react';
 import AdminCopilotDrawer from './AdminCopilotDrawer';
+import AutopilotHome from './autopilot/AutopilotHome';
 import AgentsPage, { StudioAgentItem } from './AgentsPage';
 import BusinessOnboardingBanner from './BusinessOnboardingBanner';
 import ApiEventsModal from './ApiEventsModal';
@@ -191,6 +192,7 @@ interface SystemHealthInfo {
 }
 
 type TabKey =
+  | 'autopilot'
   | 'dashboard'
   | 'agents'
   | 'models'
@@ -215,7 +217,7 @@ type TabKey =
   | 'help';
 
 const VALID_TABS: TabKey[] = [
-  'dashboard', 'agents', 'models', 'flows', 'rag', 'plugins', 'apis', 'wa', 'templates',
+  'autopilot', 'dashboard', 'agents', 'models', 'flows', 'rag', 'plugins', 'apis', 'wa', 'templates',
   'voice', 'roles', 'contacts', 'customers', 'inbox', 'approvals', 'evals',
   'campaigns', 'payments', 'team', 'reports', 'superadmin', 'help',
 ];
@@ -239,9 +241,20 @@ function getInitialAuthModeFromUrl(): 'login' | 'signup' | 'forgot' | 'reset' {
 export default function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('agentos_token'));
   const [me, setMe] = useState<MeInfo | null>(null);
-  const [tab, setTab] = useState<TabKey>(getInitialTabFromUrl);
+  const [tab, setTabState] = useState<TabKey>(getInitialTabFromUrl);
   const [authMode, setAuthMode] = useState<'login' | 'signup' | 'forgot' | 'reset'>(getInitialAuthModeFromUrl);
   const [authLoading, setAuthLoading] = useState(false);
+  const [uiMode, setUiMode] = useState<'simple' | 'advanced'>('advanced');
+
+  const setTab = (next: TabKey) => {
+    setTabState(next);
+    if (token) {
+      const targetPath = `/account/${next}`;
+      if (window.location.pathname !== targetPath || window.location.search) {
+        window.history.pushState(null, '', targetPath);
+      }
+    }
+  };
 
   useEffect(() => {
     if (!token) {
@@ -259,25 +272,18 @@ export default function App() {
       return;
     }
     if (!me) {
-      // Wait for /api/v1/auth/me to resolve without overwriting the current URL on reload
       return;
     }
-
     const parts = window.location.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
-    const currentPage = parts[0] === 'account' ? parts[1] || '' : parts[0] || '';
-    const existingSub = parts[0] === 'account' ? parts[2] : parts[1];
-    const subTab = ['reports', 'campaigns', 'customers'].includes(tab) && currentPage === tab && existingSub
-      ? `/${existingSub}`
-      : '';
-    const targetPath = `/account/${tab}${subTab}`;
-    if (window.location.pathname !== targetPath || window.location.search) {
-      window.history.replaceState(null, '', targetPath);
+    const hasAccountRoute = parts[0] === 'account' && VALID_TABS.includes(parts[1] as TabKey);
+    if (!hasAccountRoute) {
+      window.history.replaceState(null, '', `/account/${tab}`);
     }
-  }, [token, me, tab, authMode]);
+  }, [token, me, authMode]);
 
   useEffect(() => {
     const onPopState = () => {
-      setTab(getInitialTabFromUrl());
+      setTabState(getInitialTabFromUrl());
       setAuthMode(getInitialAuthModeFromUrl());
     };
     window.addEventListener('popstate', onPopState);
@@ -1338,6 +1344,12 @@ export default function App() {
             Superuser Console
           </button>
         )}
+        <button
+          className={`top-nav-btn ${tab === 'autopilot' ? 'active' : ''}`}
+          onClick={() => { setTab('autopilot'); setOpenNavGroup(null); }}
+        >
+          AI Autopilot
+        </button>
         {canSeeTab('dashboard') && (
           <button
             className={`top-nav-btn ${tab === 'dashboard' ? 'active' : ''}`}
@@ -1354,7 +1366,23 @@ export default function App() {
             Reports
           </button>
         )}
-        {navGroups.map((group) => {
+        {uiMode === 'simple' ? (
+          <>
+            <button
+              className={`top-nav-btn ${tab === 'agents' ? 'active' : ''}`}
+              onClick={() => { setTab('agents'); setOpenNavGroup(null); }}
+            >
+              Agents
+            </button>
+            <button
+              className={`top-nav-btn ${tab === 'inbox' ? 'active' : ''}`}
+              onClick={() => { setTab('inbox'); setOpenNavGroup(null); }}
+            >
+              Live Inbox
+            </button>
+          </>
+        ) : (
+          navGroups.map((group) => {
           const isGroupActive = group.items.some((i) => i.key === tab);
           const activeItem = group.items.find((i) => i.key === tab);
           const isOpen = openNavGroup === group.id;
@@ -1397,7 +1425,7 @@ export default function App() {
               )}
             </div>
           );
-        })}
+        }))}
         <button
           className={`top-nav-btn ${tab === 'help' ? 'active' : ''}`}
           style={{ marginLeft: 'auto' }}
@@ -1564,6 +1592,15 @@ export default function App() {
             </table>
           </div>
         </div>
+      )}
+
+      {tab === 'autopilot' && (
+        <AutopilotHome
+          token={token}
+          onNavigate={(p) => setTab(p as TabKey)}
+          onNotice={setNotice}
+          onUiModeChanged={setUiMode}
+        />
       )}
 
       {tab === 'help' && (

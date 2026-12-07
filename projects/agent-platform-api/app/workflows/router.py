@@ -11,7 +11,13 @@ from app.auth.deps import AuthContext, require_permission, require_superadmin, r
 from app.database.models import Agent, ApprovalRequest, AuditLog, EmailDraft, Flow, FlowRun
 from app.database.session import get_db
 from app.email.service import create_email_draft_with_approval, execute_approved_email
-from app.workflows.flow_engine import execute_flow_graph, resume_flow_run
+from app.workflows.conversational_flow import FLOW_NODE_HANDLERS
+from app.workflows.flow_engine import (
+    SUPPORTED_NODE_TYPES,
+    execute_flow_graph,
+    resume_flow_run,
+    validate_flow_graph,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["flows-email-approvals"])
 
@@ -74,6 +80,14 @@ async def create_flow(
     )
     if a_res.scalar_one_or_none() is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    graph_errors = validate_flow_graph(
+        body.nodes,
+        body.edges,
+        allowed_node_types=SUPPORTED_NODE_TYPES | set(FLOW_NODE_HANDLERS.keys()),
+    )
+    if graph_errors:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="; ".join(graph_errors))
 
     flow = Flow(
         tenant_id=auth.tenant.id,
@@ -288,6 +302,14 @@ async def update_flow(
         flow.nodes_json = body.nodes
     if body.edges is not None:
         flow.edges_json = body.edges
+    if body.nodes is not None or body.edges is not None:
+        graph_errors = validate_flow_graph(
+            flow.nodes_json or [],
+            flow.edges_json or [],
+            allowed_node_types=SUPPORTED_NODE_TYPES | set(FLOW_NODE_HANDLERS.keys()),
+        )
+        if graph_errors:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="; ".join(graph_errors))
     flow.version = (flow.version or 1) + 1
     db.add(
         AuditLog(

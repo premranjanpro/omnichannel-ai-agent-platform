@@ -713,10 +713,11 @@ async def deprecate_and_bump_tool_version(
 ) -> Any:
     """Preserve old ApiTool version as deprecated and create an immutable bumped version."""
     from app.database.models import ApiTool
+    from app.tools.effects import ToolStatus
 
     base_name = old_tool.name.split("__v")[0]
     old_ver = old_tool.version or 1
-    old_tool.status = "deprecated"
+    old_tool.status = ToolStatus.DISABLED.value
     old_tool.name = f"{base_name}__v{old_ver}"
     await db.flush()
 
@@ -731,7 +732,7 @@ async def deprecate_and_bump_tool_version(
         risk_level=old_tool.risk_level,
         requires_confirmation=old_tool.requires_confirmation,
         version=old_ver + 1,
-        status="active",
+        status=ToolStatus.APPROVED.value,
     )
     db.add(bumped)
     await db.commit()
@@ -749,6 +750,7 @@ async def rollback_tool_version(
     """Activate a previous immutable ApiTool version and deprecate other versions."""
     from sqlalchemy import select
     from app.database.models import ApiTool
+    from app.tools.effects import ToolStatus
 
     base_name = tool_name.split("__v")[0]
     rows = (
@@ -762,14 +764,14 @@ async def rollback_tool_version(
     target = None
     for r in rows:
         if r.version != target_version:
-            r.status = "deprecated"
+            r.status = ToolStatus.DISABLED.value
             r.name = f"{base_name}__v{r.version}"
         else:
             target = r
     await db.flush()
     if target is None:
         raise ValueError(f"Tool '{tool_name}' version {target_version} not found")
-    target.status = "active"
+    target.status = ToolStatus.APPROVED.value
     target.name = base_name
     await db.commit()
     await db.refresh(target)

@@ -71,6 +71,7 @@ async def run_workspace_diagnostics(db: AsyncSession, *, tenant_id: UUID) -> dic
             "message": "You have not created a public customer-facing agent yet. Create one so visitors can chat.",
             "target_page": "agents",
             "cta_label": "Create Public Agent",
+            "fix_code": "config.no_public_agent",
         })
     else:
         checks.append({
@@ -105,6 +106,7 @@ async def run_workspace_diagnostics(db: AsyncSession, *, tenant_id: UUID) -> dic
             "message": f"You have {models_count} model(s) available, but Fast vs Deep routing is not assigned on your agents yet.",
             "target_page": "agents",
             "cta_label": "Assign Fast & Deep Models",
+            "fix_code": "config.mock_model",
         })
 
     # 3. RAG Knowledge & Embeddings
@@ -119,6 +121,7 @@ async def run_workspace_diagnostics(db: AsyncSession, *, tenant_id: UUID) -> dic
                 "message": "An API key is available. Click Re-Index All in RAG Studio to upgrade to live semantic embeddings.",
                 "target_page": "rag",
                 "cta_label": "Upgrade RAG Embeddings",
+                "fix_code": "rag.mock_embeddings",
             })
         else:
             passed += 1
@@ -183,6 +186,7 @@ async def run_workspace_diagnostics(db: AsyncSession, *, tenant_id: UUID) -> dic
             "message": "Imported APIs stay inactive until approved. Approve them so your AI agent can call them.",
             "target_page": "apis",
             "cta_label": "Approve APIs",
+            "fix_code": "config.unapproved_tools",
         })
     else:
         checks.append({

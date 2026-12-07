@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { apiRequest } from './api';
 import { PlaygroundVerifyResponse, runAgentPlaygroundVerify } from './apiContracts';
 import Modal from './Modal';
@@ -135,6 +135,7 @@ export default function AgentsPage({
   const [globalTemplates, setGlobalTemplates] = useState<GlobalTemplateItem[]>([]);
   const [cloningId, setCloningId] = useState<string | null>(null);
   const [viewingTemplate, setViewingTemplate] = useState<GlobalTemplateItem | null>(null);
+  const lastPgMsgRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     void apiRequest<AgentChannelMapItem[]>('/api/v1/agents/channel-map', {}, token)
@@ -205,6 +206,12 @@ export default function AgentsPage({
   // Test Playground Modal
   const [playgroundAgent, setPlaygroundAgent] = useState<StudioAgentItem | null>(null);
   const [pgMessages, setPgMessages] = useState<PlaygroundTurn[]>([]);
+
+  useEffect(() => {
+    if (pgMessages.length > 0 && lastPgMsgRef.current) {
+      lastPgMsgRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [pgMessages.length]);
   const [pgInput, setPgInput] = useState('');
   const [pgConversationId, setPgConversationId] = useState<string | null>(null);
   const [pgRole, setPgRole] = useState('customer');
@@ -533,20 +540,12 @@ export default function AgentsPage({
                 <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
                   <button
                     type="button"
-                    className="btn"
-                    style={{ padding: '5px 10px', fontSize: 12 }}
-                    onClick={() => setViewingTemplate(tpl)}
-                  >
-                    View
-                  </button>
-                  <button
-                    type="button"
                     className="btn btn-primary"
                     style={{ padding: '5px 10px', fontSize: 12, flex: 1 }}
                     disabled={cloningId === tpl.id}
-                    onClick={() => void cloneTemplate(tpl)}
+                    onClick={() => setViewingTemplate(tpl)}
                   >
-                    {cloningId === tpl.id ? 'Copying...' : '+ Copy & Add to Account'}
+                    {cloningId === tpl.id ? 'Adding...' : '+ Copy & Add to Account'}
                   </button>
                 </div>
               </div>
@@ -1090,7 +1089,7 @@ export default function AgentsPage({
               </div>
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
-              <button type="button" className="btn" onClick={() => setViewingTemplate(null)}>Close</button>
+              <button type="button" className="btn" onClick={() => setViewingTemplate(null)}>Cancel</button>
               <button
                 type="button"
                 className="btn btn-primary"
@@ -1101,7 +1100,7 @@ export default function AgentsPage({
                   void cloneTemplate(tpl);
                 }}
               >
-                {cloningId === viewingTemplate.id ? 'Copying...' : '+ Copy & Add to Account'}
+                {cloningId === viewingTemplate.id ? 'Adding...' : 'Confirm & Add to My Account'}
               </button>
             </div>
           </div>
@@ -1172,6 +1171,7 @@ export default function AgentsPage({
                 pgMessages.map((m, idx) => (
                   <div
                     key={idx}
+                    ref={idx === pgMessages.length - 1 ? lastPgMsgRef : null}
                     style={{
                       justifySelf: m.role === 'user' ? 'end' : 'start',
                       maxWidth: '88%',

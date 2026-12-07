@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.admin.router import router as admin_router
 from app.agents.router import router as agents_router
 from app.ai_coach.router import router as ai_coach_router
+from app.autopilot.router import router as autopilot_router
 from app.auth.router import router as auth_router
 from app.billing_cost.router import router as cost_ledger_router
 from app.campaigns.router import router as campaigns_router
@@ -120,11 +121,13 @@ async def _agent_scheduler_loop() -> None:
                             await wake_agent(session, agent=ag, trigger_type="routine", task_text=rt.task_prompt)
                             rt.last_run_at = datetime.now(UTC)
                             await session.commit()
-                # 4. Drain durable channel outbox & periodic log retention
+                # 4. Drain durable channel outbox, recover stuck workflows & prune old logs
                 from app.channels.outbox import process_outbox_batch
                 from app.core.redaction import prune_old_execution_logs
+                from app.workflows.recovery import recover_stuck_workflow_runs
 
                 await process_outbox_batch(session, limit=25)
+                await recover_stuck_workflow_runs(session, limit=10)
                 await prune_old_execution_logs(session, retention_days=30)
         except asyncio.CancelledError:
             break
@@ -363,6 +366,7 @@ def create_app() -> FastAPI:
     app.include_router(heartbeats_router)
     app.include_router(mcp_hub_router)
     app.include_router(orchestration_router)
+    app.include_router(autopilot_router)
 
     return app
 

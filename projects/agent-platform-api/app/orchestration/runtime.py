@@ -26,7 +26,7 @@ from app.database.models import (
     TenantUsageQuota,
 )
 from app.llm.base import ChatMessage
-from app.llm.factory import resolve_llm_from_config
+from app.llm.factory import resolve_llm_with_failover
 from app.orchestration.planner import classify_intent_route
 from app.rag.pipeline import run_rag_pipeline
 
@@ -523,8 +523,36 @@ async def run_agent_turn(
     if rag_res.system_instruction:
         llm_messages.append(ChatMessage(role="system", content=rag_res.system_instruction))
 
-    for h_msg in history[-12:]:
-        llm_messages.append(ChatMessage(role=h_msg.role, content=h_msg.content))
+    from app.autopilot.capability_resolver import check_honesty_violation
+    from app.database.models import CapabilityMatrixEntry, Tenant
+    from app.orchestration.context import build_layered_context
+
+    tenant_obj = await db.get(Tenant, msg.tenant_id)
+    cap_matrix_objs = (
+        await db.execute(
+            select(CapabilityMatrixEntry).where(CapabilityMatrixEntry.tenant_id == msg.tenant_id)
+        )
+    ).scalars().all()
+    capability_matrix_rows = [
+        {
+            "capability_key": c.capability_key,
+            "title": c.title,
+            "mode": c.mode,
+            "backing": list(c.backing_json or []),
+            "missing": list(c.missing_json or []),
+            "confidence": c.confidence,
+        }
+        for c in cap_matrix_objs
+    ]
+    layered = build_layered_context(
+        tenant=tenant_obj,
+        capability_entries=capability_matrix_rows,
+        customer_profile=None,  # Customer memory already injected above
+        history_messages=history,
+        max_turns=12,
+    )
+    llm_messages.extend(layered.to_system_messages())
+    llm_messages.extend(layered.conversation_messages)
     if msg.reply_to_message_id is not None:
         quoted = await db.get(Message, msg.reply_to_message_id)
         if quoted is not None and quoted.tenant_id == msg.tenant_id:
@@ -597,12 +625,14 @@ async def run_agent_turn(
     model_tier = "fast" if word_count <= ((sched_cfg.short_query_max_words if sched_cfg else 15) or 15) else "deep"
 
     started = time.perf_counter()
-    provider, resolved_model_id, model_scope = await resolve_llm_from_config(
+    llm_chain = await resolve_llm_with_failover(
         db,
-        model_config_id=chosen_model_id,
+        primary_model_config_id=chosen_model_id,
+        fallback_model_ids=list(getattr(sched_cfg, "fallback_model_ids_json", None) or []),
         fallback_provider=agent.llm_provider,
         fallback_model=agent.llm_model,
     )
+    provider, resolved_model_id, model_scope = llm_chain[0]
 
     actions_performed: list[dict[str, Any]] = []
     total_in = 0
@@ -628,42 +658,66 @@ async def run_agent_turn(
     from app.incidents.service import report_incident, resolve_incident_by_key
 
     for _step in ([] if dag_handled else range(max_tool_steps)):
-        try:
-            llm_res = await provider.generate_with_tools(
-                llm_messages,
-                tool_specs,
-                model=resolved_model_id,
-                temperature=agent.temperature,
-            )
-            await resolve_incident_by_key(
-                db,
-                tenant_id=msg.tenant_id,
-                source="llm_model",
-                fingerprint_key=f"{provider.provider_name}:{resolved_model_id}",
-            )
-        except Exception as exc:
-            err_str = _extract_llm_provider_error(exc)
-            is_rate = "429" in err_str or "rate" in err_str.lower() or "limit" in err_str.lower() or "quota" in err_str.lower()
-            is_auth = "401" in err_str or "403" in err_str or "key" in err_str.lower() or "auth" in err_str.lower()
-            title = (
-                f"{provider.provider_name.upper()} Rate Limit Exceeded ({resolved_model_id})"
-                if is_rate
-                else f"{provider.provider_name.upper()} API Key / Auth Error ({resolved_model_id})"
-                if is_auth
-                else f"{provider.provider_name.upper()} Model Error ({resolved_model_id})"
-            )
-            await report_incident(
-                db,
-                tenant_id=msg.tenant_id,
-                source="llm_model",
-                title=title,
-                detail=err_str[:800],
-                target_page="models",
-                severity="critical",
-                fingerprint_key=f"{provider.provider_name}:{resolved_model_id}",
-            )
-            if model_scope == "tenant_byok":
-                final_reply = f"{provider.provider_name.upper()} ({resolved_model_id}) error: {err_str}"
+        llm_res = None
+        last_err_str = ""
+        last_scope = model_scope
+        last_provider_name = provider.provider_name
+        last_model_id = resolved_model_id
+
+        for idx, (cand_provider, cand_model_id, cand_scope) in enumerate(llm_chain):
+            try:
+                llm_res = await cand_provider.generate_with_tools(
+                    llm_messages,
+                    tool_specs,
+                    model=cand_model_id,
+                    temperature=agent.temperature,
+                )
+                provider, resolved_model_id, model_scope = cand_provider, cand_model_id, cand_scope
+                if idx > 0:
+                    actions_performed.append(
+                        {
+                            "tool_name": "llm_failover",
+                            "status": "recovered",
+                            "model": f"{cand_provider.provider_name}/{cand_model_id}",
+                        }
+                    )
+                await resolve_incident_by_key(
+                    db,
+                    tenant_id=msg.tenant_id,
+                    source="llm_model",
+                    fingerprint_key=f"{cand_provider.provider_name}:{cand_model_id}",
+                )
+                break
+            except Exception as exc:
+                err_str = _extract_llm_provider_error(exc)
+                last_err_str = err_str
+                last_scope = cand_scope
+                last_provider_name = cand_provider.provider_name
+                last_model_id = cand_model_id
+                is_rate = "429" in err_str or "rate" in err_str.lower() or "limit" in err_str.lower() or "quota" in err_str.lower()
+                is_auth = "401" in err_str or "403" in err_str or "key" in err_str.lower() or "auth" in err_str.lower()
+                title = (
+                    f"{cand_provider.provider_name.upper()} Rate Limit Exceeded ({cand_model_id})"
+                    if is_rate
+                    else f"{cand_provider.provider_name.upper()} API Key / Auth Error ({cand_model_id})"
+                    if is_auth
+                    else f"{cand_provider.provider_name.upper()} Model Error ({cand_model_id})"
+                )
+                await report_incident(
+                    db,
+                    tenant_id=msg.tenant_id,
+                    source="llm_model",
+                    title=title,
+                    detail=err_str[:800],
+                    target_page="models",
+                    severity="critical",
+                    fingerprint_key=f"{cand_provider.provider_name}:{cand_model_id}",
+                )
+                continue
+
+        if llm_res is None:
+            if last_scope == "tenant_byok":
+                final_reply = f"{last_provider_name.upper()} ({last_model_id}) error: {last_err_str}"
             else:
                 final_reply = GLOBAL_LLM_FALLBACK_ERROR_MESSAGE
             llm_error_occurred = True
@@ -794,6 +848,22 @@ async def run_agent_turn(
     else:
         if not dag_handled:
             final_reply = "I have processed your request and escalated any remaining steps to our team so nothing is missed."
+
+    if capability_matrix_rows and not llm_error_occurred:
+        live_tools_executed = [
+            str(a.get("tool_name"))
+            for a in actions_performed
+            if a.get("tool_name") not in {None, "", "llm_failover", "orchestration_fallback", "search_available_tools"}
+        ]
+        violated, safe_reply = check_honesty_violation(
+            reply=final_reply,
+            user_text=msg.text,
+            entries=capability_matrix_rows,
+            live_tools_executed=live_tools_executed,
+        )
+        if violated and safe_reply:
+            final_reply = safe_reply
+            actions_performed.append({"tool_name": "capability_honesty_guard", "status": "enforced"})
 
     used_cfg = await db.get(AIModelConfig, chosen_model_id) if chosen_model_id else None
     deep_cfg = await db.get(AIModelConfig, sched_cfg.deep_model_id) if (sched_cfg and sched_cfg.deep_model_id) else None

@@ -101,14 +101,14 @@ async def test_openapi_5_acceptance_gates(test_session_factory) -> None:
             new_parameters_schema={"type": "object", "properties": {"pickup": {"type": "string"}, "drop": {"type": "string"}}, "required": ["pickup", "drop"]},
             new_description="Book a cab v2",
         )
-        assert v2.version == 2 and v2.status == "active"
+        assert v2.version == 2 and v2.status == "approved"
         await db_session.refresh(tool)
-        assert tool.status == "deprecated" and tool.version == 1
+        assert tool.status == "disabled" and tool.version == 1
 
         restored = await rollback_tool_version(db_session, connection_id=conn.id, tool_name="book_cab", target_version=1)
-        assert restored.version == 1 and restored.status == "active"
+        assert restored.version == 1 and restored.status == "approved"
         await db_session.refresh(v2)
-        assert v2.status == "deprecated"
+        assert v2.status == "disabled"
 
 
 @pytest.mark.asyncio

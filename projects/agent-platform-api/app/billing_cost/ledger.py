@@ -40,6 +40,8 @@ async def record_cost_entry(
     idempotency_key: str | None = None,
     provider: str = "",
     channel: str = "",
+    category: str = "llm",
+    plan_id: UUID | None = None,
     tool_name: str = "",
     correlation_id: str = "",
 ) -> CostLedgerEntry | None:
@@ -94,6 +96,8 @@ async def record_cost_entry(
         model_id=model_id,
         provider=provider,
         channel=channel,
+        category=category,
+        plan_id=plan_id,
         tool_name=tool_name,
         correlation_id=correlation_id,
         idempotency_key=idempotency_key,

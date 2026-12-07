@@ -1,0 +1,263 @@
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from app.autopilot.actions import register_action
+from app.autopilot.schemas import ActionContext, ActionResult, Reversibility
+from app.database.models import Agent, AgentScheduleConfig, AgentTool, ApiConnection, ApiTool
+from app.tools.capability_engine import classify_capability_group
+from app.tools.effects import EffectClass, ToolStatus, classify_tool_effect
+from app.tools.openapi_importer import parse_openapi_bundle
+
+
+class ImportOpenApiPayload(BaseModel):
+    api_name: str = Field(default="Business API", min_length=2, max_length=120)
+    base_url: str = Field(default="", max_length=500)
+    auth_type: str = Field(default="none", max_length=32)
+    spec_json: dict[str, Any]
+    auto_approve_reads: bool = False
+
+
+class BindToolsPayload(BaseModel):
+    agent_slug: str = Field(min_length=2, max_length=120)
+    tool_names: list[str] = Field(min_length=1)
+
+
+async def _undo_import_openapi(ctx: ActionContext, undo: dict[str, Any]) -> dict[str, Any]:
+    raw_id = undo.get("connection_id")
+    if not raw_id:
+        return {"deleted": False}
+    conn = await ctx.db.get(ApiConnection, UUID(str(raw_id)))
+    if conn is not None and conn.tenant_id == ctx.tenant_id:
+        await ctx.db.delete(conn)
+        await ctx.db.flush()
+        return {"deleted": True, "connection_id": str(raw_id)}
+    return {"deleted": False}
+
+
+@register_action(
+    "import_openapi",
+    schema=ImportOpenApiPayload,
+    effect_class=EffectClass.WRITE,
+    reversibility=Reversibility.REVERSIBLE,
+    undo_handler=_undo_import_openapi,
+)
+async def import_openapi_action(ctx: ActionContext, p: ImportOpenApiPayload) -> ActionResult:
+    bundle = parse_openapi_bundle(p.spec_json)
+    existing_conn = (
+        await ctx.db.execute(
+            select(ApiConnection).where(
+                ApiConnection.tenant_id == ctx.tenant_id,
+                ApiConnection.name == p.api_name.strip(),
+            )
+        )
+    ).scalar_one_or_none()
+
+    classified: list[dict[str, Any]] = []
+    for pt in bundle.tools:
+        eff = classify_tool_effect(
+            http_method=pt.http_method,
+            name=pt.name,
+            path=pt.path,
+            description=pt.description,
+            parameters_schema=pt.parameters_schema,
+        )
+        classified.append(
+            {
+                "name": pt.name,
+                "method": pt.http_method,
+                "path": pt.path,
+                "effect_class": eff.effect_class.value,
+                "requires_confirmation": eff.requires_confirmation,
+            }
+        )
+
+    diff = {
+        "api_name": p.api_name.strip(),
+        "already_exists": existing_conn is not None,
+        "tool_count": len(classified),
+        "tools": classified,
+    }
+
+    if ctx.dry_run:
+        return ActionResult(
+            action_type="import_openapi",
+            status="dry_run",
+            reversibility=Reversibility.REVERSIBLE,
+            effect_class=EffectClass.WRITE,
+            dry_run=True,
+            diff=diff,
+        )
+
+    if existing_conn is not None:
+        return ActionResult(
+            action_type="import_openapi",
+            status="skipped",
+            reversibility=Reversibility.REVERSIBLE,
+            effect_class=EffectClass.WRITE,
+            diff=diff,
+            applied={"connection_id": str(existing_conn.id)},
+            undo=None,
+        )
+
+    conn = ApiConnection(
+        tenant_id=ctx.tenant_id,
+        name=p.api_name.strip(),
+        base_url=bundle.base_url or p.base_url or "https://api.example.com",
+        auth_type=(p.auth_type or "none").strip().lower(),
+        spec_version=bundle.version,
+        status="active",
+    )
+    ctx.db.add(conn)
+    await ctx.db.flush()
+
+    created_names: list[str] = []
+    for pt in bundle.tools:
+        cap = classify_capability_group(pt.name, pt.path, pt.http_method, pt.description)
+        eff = classify_tool_effect(
+            http_method=pt.http_method,
+            name=pt.name,
+            path=pt.path,
+            description=pt.description,
+            parameters_schema=pt.parameters_schema,
+        )
+        # Hard rule: write/financial/messaging/destructive NEVER auto-approved
+        tool_status = (
+            ToolStatus.APPROVED.value
+            if (p.auto_approve_reads and eff.effect_class == EffectClass.READ)
+            else ToolStatus.PENDING_REVIEW.value
+        )
+        tool = ApiTool(
+            tenant_id=ctx.tenant_id,
+            connection_id=conn.id,
+            name=pt.name,
+            description=pt.description,
+            http_method=pt.http_method,
+            path=pt.path,
+            parameters_schema=pt.parameters_schema,
+            capability_group=cap,
+            capability_key=pt.name,
+            effect_class=eff.effect_class.value,
+            risk_level=eff.risk_level,
+            requires_confirmation=eff.requires_confirmation,
+            status=tool_status,
+        )
+        ctx.db.add(tool)
+        created_names.append(pt.name)
+
+    await ctx.db.flush()
+    return ActionResult(
+        action_type="import_openapi",
+        status="applied",
+        reversibility=Reversibility.REVERSIBLE,
+        effect_class=EffectClass.WRITE,
+        diff=diff,
+        applied={"connection_id": str(conn.id), "tool_names": created_names},
+        undo={"connection_id": str(conn.id)},
+    )
+
+
+async def _undo_bind_tools(ctx: ActionContext, undo: dict[str, Any]) -> dict[str, Any]:
+    raw_agent_id = undo.get("agent_id")
+    if not raw_agent_id:
+        return {"unbound": 0}
+    agent_id = UUID(str(raw_agent_id))
+    removed = 0
+    for raw_tid in undo.get("bound_tool_ids") or []:
+        row = (
+            await ctx.db.execute(
+                select(AgentTool).where(
+                    AgentTool.agent_id == agent_id,
+                    AgentTool.tool_id == UUID(str(raw_tid)),
+                )
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            await ctx.db.delete(row)
+            removed += 1
+    cfg = (
+        await ctx.db.execute(select(AgentScheduleConfig).where(AgentScheduleConfig.agent_id == agent_id))
+    ).scalar_one_or_none()
+    if cfg is not None and "previous_allowed" in undo:
+        cfg.allowed_tool_names_json = list(undo["previous_allowed"] or [])
+    await ctx.db.flush()
+    return {"unbound": removed}
+
+
+@register_action(
+    "bind_tools",
+    schema=BindToolsPayload,
+    effect_class=EffectClass.WRITE,
+    reversibility=Reversibility.REVERSIBLE,
+    undo_handler=_undo_bind_tools,
+)
+async def bind_tools_action(ctx: ActionContext, p: BindToolsPayload) -> ActionResult:
+    agent = (
+        await ctx.db.execute(
+            select(Agent).where(Agent.tenant_id == ctx.tenant_id, Agent.slug == p.agent_slug.strip().lower())
+        )
+    ).scalar_one_or_none()
+
+    diff = {"agent_slug": p.agent_slug, "tool_names": list(p.tool_names)}
+    if ctx.dry_run:
+        return ActionResult(
+            action_type="bind_tools",
+            status="dry_run",
+            reversibility=Reversibility.REVERSIBLE,
+            effect_class=EffectClass.WRITE,
+            dry_run=True,
+            diff=diff,
+        )
+
+    if agent is None:
+        return ActionResult(
+            action_type="bind_tools",
+            status="failed",
+            reversibility=Reversibility.REVERSIBLE,
+            effect_class=EffectClass.WRITE,
+            diff=diff,
+            error=f"Agent '{p.agent_slug}' not found",
+        )
+
+    tools = (
+        await ctx.db.execute(
+            select(ApiTool).where(
+                ApiTool.tenant_id == ctx.tenant_id,
+                ApiTool.name.in_(p.tool_names),
+                ApiTool.status != ToolStatus.DISABLED.value,
+            )
+        )
+    ).scalars().all()
+
+    existing_ids = {
+        row.tool_id
+        for row in (await ctx.db.execute(select(AgentTool).where(AgentTool.agent_id == agent.id))).scalars().all()
+    }
+    newly_bound_ids: list[str] = []
+    bound_names: list[str] = []
+    for t in tools:
+        bound_names.append(t.name)
+        if t.id not in existing_ids:
+            ctx.db.add(AgentTool(tenant_id=ctx.tenant_id, agent_id=agent.id, tool_id=t.id))
+            newly_bound_ids.append(str(t.id))
+
+    cfg = (
+        await ctx.db.execute(select(AgentScheduleConfig).where(AgentScheduleConfig.agent_id == agent.id))
+    ).scalar_one_or_none()
+    prev_allowed = list(cfg.allowed_tool_names_json or []) if cfg else []
+    if cfg is not None:
+        merged = list(dict.fromkeys([*prev_allowed, *bound_names]))
+        cfg.allowed_tool_names_json = merged
+
+    await ctx.db.flush()
+    return ActionResult(
+        action_type="bind_tools",
+        status="applied",
+        reversibility=Reversibility.REVERSIBLE,
+        effect_class=EffectClass.WRITE,
+        diff=diff,
+        applied={"agent_id": str(agent.id), "bound_tools": bound_names},
+        undo={"agent_id": str(agent.id), "bound_tool_ids": newly_bound_ids, "previous_allowed": prev_allowed},
+    )

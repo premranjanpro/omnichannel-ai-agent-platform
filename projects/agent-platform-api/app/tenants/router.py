@@ -546,11 +546,11 @@ async def admin_copilot_chat(
     auth: AuthContext = Depends(require_permission("dashboard", "read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Admin AI Copilot: query live leads/analytics, email leads, skip leads, or inspect agents."""
-    from app.tools.admin_copilot import run_admin_copilot_turn
+    """Admin AI Copilot v2: live workspace intelligence over capabilities, incidents, gaps, costs, and leads."""
+    from app.autopilot.copilot import run_admin_copilot_v2
 
     assert auth.tenant is not None
-    return await run_admin_copilot_turn(
+    return await run_admin_copilot_v2(
         db,
         tenant_id=auth.tenant.id,
         actor_user_id=auth.user.id,
@@ -575,335 +575,6 @@ async def update_tenant_branding(
         "brand_logo_url": auth.tenant.brand_logo_url,
         "custom_domain": auth.tenant.custom_domain,
     }
-
-
-@router.get("/me/analytics")
-async def get_tenant_analytics(
-    auth: AuthContext = Depends(require_menu("dashboard")),
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """Return live analytics: conversations, AI vs human handoff rate, quota usage & wallet ledger summary."""
-    assert auth.tenant is not None
-    tid = auth.tenant.id
-
-    conv_rows = (
-        await db.execute(
-            select(Conversation.status, Conversation.channel, func.count(Conversation.id))
-            .where(Conversation.tenant_id == tid)
-            .group_by(Conversation.status, Conversation.channel)
-        )
-    ).all()
-    total_convs = 0
-    ai_active_convs = 0
-    handoff_convs = 0
-    channel_breakdown: dict[str, int] = {}
-    for st, ch, cnt in conv_rows:
-        c = int(cnt)
-        total_convs += c
-        if st in {"human_handoff", "assigned", "escalated"}:
-            handoff_convs += c
-        else:
-            ai_active_convs += c
-        channel_breakdown[ch] = channel_breakdown.get(ch, 0) + c
-
-    handoff_rate_pct = round((handoff_convs / total_convs) * 100, 1) if total_convs > 0 else 0.0
-
-    msg_rows = (
-        await db.execute(
-            select(Message.role, func.count(Message.id))
-            .where(Message.tenant_id == tid)
-            .group_by(Message.role)
-        )
-    ).all()
-    msg_counts = {r: int(c) for r, c in msg_rows}
-
-    quota = (
-        await db.execute(select(TenantUsageQuota).where(TenantUsageQuota.tenant_id == tid))
-    ).scalar_one_or_none()
-
-    agents_count = int((await db.execute(select(func.count(Agent.id)).where(Agent.tenant_id == tid))).scalar() or 0)
-    flows_count = int((await db.execute(select(func.count(Flow.id)).where(Flow.tenant_id == tid))).scalar() or 0)
-    kb_count = int((await db.execute(select(func.count(KnowledgeBase.id)).where(KnowledgeBase.tenant_id == tid))).scalar() or 0)
-    customers_count = int((await db.execute(select(func.count(CustomerProfile.id)).where(CustomerProfile.tenant_id == tid))).scalar() or 0)
-
-    total_balance_minor = int(
-        (await db.execute(select(func.coalesce(func.sum(WalletAccount.balance_minor), 0)).where(WalletAccount.tenant_id == tid))).scalar() or 0
-    )
-
-    ledger_rows = (
-        await db.execute(
-            select(WalletLedger, WalletAccount.owner_id)
-            .join(WalletAccount, WalletAccount.id == WalletLedger.wallet_id)
-            .where(WalletAccount.tenant_id == tid)
-            .order_by(desc(WalletLedger.created_at))
-            .limit(10)
-        )
-    ).all()
-
-    total_credits_minor = sum(l.amount_minor for l, _ in ledger_rows if l.entry_type == "credit")
-    total_debits_minor = sum(l.amount_minor for l, _ in ledger_rows if l.entry_type == "debit")
-
-    return {
-        "tenant_name": auth.tenant.name,
-        "tenant_slug": auth.tenant.slug,
-        "conversations": {
-            "total": total_convs,
-            "ai_active": ai_active_convs,
-            "human_handoff": handoff_convs,
-            "handoff_rate_pct": handoff_rate_pct,
-            "by_channel": channel_breakdown,
-        },
-        "messages": {
-            "total": sum(msg_counts.values()),
-            "user": msg_counts.get("user", 0),
-            "ai_assistant": msg_counts.get("assistant", 0),
-            "human_agent": msg_counts.get("human_agent", 0),
-        },
-        "resources": {
-            "agents": agents_count,
-            "flows": flows_count,
-            "knowledge_bases": kb_count,
-            "customers": customers_count,
-        },
-        "quota": {
-            "plan": quota.plan if quota else auth.tenant.plan,
-            "tokens_used": quota.tokens_used if quota else 0,
-            "monthly_token_limit": quota.monthly_token_limit if quota else 100_000,
-            "voice_minutes_used": quota.voice_minutes_used if quota else 0,
-            "voice_minutes_limit": quota.voice_minutes_limit if quota else 60,
-        },
-        "wallets": {
-            "total_balance_minor": total_balance_minor,
-            "recent_credits_minor": total_credits_minor,
-            "recent_debits_minor": total_debits_minor,
-            "recent_transactions": [
-                {
-                    "id": str(l.id),
-                    "owner_id": o,
-                    "entry_type": l.entry_type,
-                    "amount_minor": l.amount_minor,
-                    "purpose": l.purpose,
-                    "description": l.description,
-                    "created_at": l.created_at.isoformat(),
-                }
-                for l, o in ledger_rows
-            ],
-        },
-    }
-
-
-@router.get("/me/ip-policy")
-async def get_tenant_ip_policy(
-    auth: AuthContext = Depends(require_permission("team", "read")),
-) -> dict[str, Any]:
-    """Return tenant-configured IP allowlist and blocklist."""
-    assert auth.tenant is not None
-    return {
-        "allowed_ips": list(auth.tenant.allowed_ips_json or []),
-        "blocked_ips": list(auth.tenant.blocked_ips_json or []),
-        "superadmin_allowed_ips": list(auth.tenant.superadmin_allowed_ips_json or []),
-        "superadmin_blocked_ips": list(auth.tenant.superadmin_blocked_ips_json or []),
-    }
-
-
-@router.patch("/me/ip-policy")
-async def update_tenant_ip_policy(
-    body: TenantIpPolicyRequest,
-    auth: AuthContext = Depends(require_permission("team", "edit")),
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """Update tenant-level IP allowlist and blocklist."""
-    assert auth.tenant is not None
-    auth.tenant.allowed_ips_json = [ip.strip() for ip in body.allowed_ips if ip.strip()]
-    auth.tenant.blocked_ips_json = [ip.strip() for ip in body.blocked_ips if ip.strip()]
-    db.add(
-        AuditLog(
-            tenant_id=auth.tenant.id,
-            actor_user_id=auth.user.id,
-            action="tenant.ip_policy_updated",
-            target_type="tenant",
-            target_id=str(auth.tenant.id),
-            details_json={
-                "allowed_ips": auth.tenant.allowed_ips_json,
-                "blocked_ips": auth.tenant.blocked_ips_json,
-            },
-        )
-    )
-    await db.commit()
-    return {
-        "allowed_ips": auth.tenant.allowed_ips_json,
-        "blocked_ips": auth.tenant.blocked_ips_json,
-    }
-
-
-@router.get("/me/reports/request-logs")
-async def tenant_request_logs(
-    method: str = Query(default="", max_length=16),
-    status_code: int | None = Query(default=None),
-    ip: str = Query(default="", max_length=64),
-    q: str = Query(default="", max_length=120),
-    date_from: datetime | None = Query(default=None),
-    date_to: datetime | None = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=500),
-    auth: AuthContext = Depends(require_permission("reports", "read")),
-    db: AsyncSession = Depends(get_db),
-) -> list[dict[str, Any]]:
-    """Tenant report: inspect masked API request/response logs for this tenant."""
-    assert auth.tenant is not None
-    stmt = (
-        select(ApiRequestLog)
-        .where(ApiRequestLog.tenant_id == auth.tenant.id)
-        .order_by(desc(ApiRequestLog.created_at))
-        .limit(limit)
-    )
-    if method.strip():
-        stmt = stmt.where(ApiRequestLog.method == method.strip().upper())
-    if status_code is not None:
-        stmt = stmt.where(ApiRequestLog.status_code == status_code)
-    if ip.strip():
-        stmt = stmt.where(ApiRequestLog.ip_address.contains(ip.strip()))
-    if date_from is not None:
-        stmt = stmt.where(ApiRequestLog.created_at >= date_from)
-    if date_to is not None:
-        stmt = stmt.where(ApiRequestLog.created_at <= date_to)
-
-    rows = (await db.execute(stmt)).scalars().all()
-    term = q.strip().lower()
-    out: list[dict[str, Any]] = []
-    for log in rows:
-        item = {
-            "id": str(log.id),
-            "tenant_id": str(log.tenant_id),
-            "tenant_slug": auth.tenant.slug,
-            "actor_email": log.actor_email,
-            "method": log.method,
-            "path": log.path,
-            "status_code": log.status_code,
-            "ip_address": log.ip_address,
-            "duration_ms": log.duration_ms,
-            "request_body": log.request_body_json,
-            "response_body": log.response_body_json,
-            "created_at": log.created_at.isoformat(),
-        }
-        if term:
-            hay = f"{item['actor_email']} {item['method']} {item['path']} {item['ip_address']}".lower()
-            if term not in hay:
-                continue
-        out.append(item)
-    return out
-
-
-@router.get("/me/reports/login-logs")
-async def tenant_login_logs(
-    status_filter: str = Query(default="", alias="status", max_length=32),
-    ip: str = Query(default="", max_length=64),
-    q: str = Query(default="", max_length=120),
-    date_from: datetime | None = Query(default=None),
-    date_to: datetime | None = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=500),
-    auth: AuthContext = Depends(require_permission("reports", "read")),
-    db: AsyncSession = Depends(get_db),
-) -> list[dict[str, Any]]:
-    """Tenant report: inspect login history and client IP addresses for this tenant."""
-    assert auth.tenant is not None
-    stmt = (
-        select(LoginLog)
-        .where(LoginLog.tenant_id == auth.tenant.id)
-        .order_by(desc(LoginLog.created_at))
-        .limit(limit)
-    )
-    if status_filter.strip():
-        stmt = stmt.where(LoginLog.status == status_filter.strip().lower())
-    if ip.strip():
-        stmt = stmt.where(LoginLog.ip_address.contains(ip.strip()))
-    if date_from is not None:
-        stmt = stmt.where(LoginLog.created_at >= date_from)
-    if date_to is not None:
-        stmt = stmt.where(LoginLog.created_at <= date_to)
-
-    rows = (await db.execute(stmt)).scalars().all()
-    term = q.strip().lower()
-    out: list[dict[str, Any]] = []
-    for log in rows:
-        item = {
-            "id": str(log.id),
-            "tenant_id": str(log.tenant_id),
-            "tenant_slug": auth.tenant.slug,
-            "email": log.email,
-            "ip_address": log.ip_address,
-            "user_agent": log.user_agent,
-            "status": log.status,
-            "failure_reason": log.failure_reason,
-            "created_at": log.created_at.isoformat(),
-        }
-        if term:
-            hay = f"{item['email']} {item['ip_address']} {item['status']} {item['failure_reason']}".lower()
-            if term not in hay:
-                continue
-        out.append(item)
-    return out
-
-
-@router.get("/me/audit-logs")
-async def list_tenant_audit_logs(
-    q: str = Query(default="", max_length=120),
-    limit: int = Query(default=100, ge=1, le=300),
-    auth: AuthContext = Depends(require_permission("reports", "read")),
-    db: AsyncSession = Depends(get_db),
-) -> list[dict[str, Any]]:
-    """Return searchable tenant audit trail (flows, permissions, model keys, wallet adjustments)."""
-    assert auth.tenant is not None
-    rows = (
-        await db.execute(
-            select(AuditLog, User.email, User.full_name)
-            .outerjoin(User, User.id == AuditLog.actor_user_id)
-            .where(AuditLog.tenant_id == auth.tenant.id)
-            .order_by(desc(AuditLog.created_at))
-            .limit(limit)
-        )
-    ).all()
-
-    term = q.strip().lower()
-    out: list[dict[str, Any]] = []
-    for log, actor_email, actor_name in rows:
-        item = {
-            "id": str(log.id),
-            "action": log.action,
-            "target_type": log.target_type,
-            "target_id": log.target_id,
-            "actor_email": actor_email or "system",
-            "actor_name": actor_name or "System",
-            "details": log.details_json or {},
-            "created_at": log.created_at.isoformat(),
-        }
-        if term:
-            hay = f"{item['action']} {item['target_type']} {item['target_id']} {item['actor_email']} {item['details']}".lower()
-            if term not in hay:
-                continue
-        out.append(item)
-    return out
-
-
-class AdminCopilotRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=4000)
-
-
-@router.post("/me/admin-ai/chat")
-async def admin_copilot_chat(
-    body: AdminCopilotRequest,
-    auth: AuthContext = Depends(require_permission("dashboard", "read")),
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """Admin AI Copilot: query live leads/analytics, email leads, skip leads, or inspect agents."""
-    from app.tools.admin_copilot import run_admin_copilot_turn
-
-    assert auth.tenant is not None
-    return await run_admin_copilot_turn(
-        db,
-        tenant_id=auth.tenant.id,
-        actor_user_id=auth.user.id,
-        message=body.message,
-    )
 
 
 @router.get("/me/export")
@@ -1024,7 +695,7 @@ class UpdateTenantProfileRequest(BaseModel):
 
 
 class ApplyTemplateRequest(BaseModel):
-    template_key: str = Field(pattern=r"^(cab|hospital|ecommerce|salon|hotel|school)$")
+    template_key: str = Field(min_length=2, max_length=64)
     switch_public_agent: bool = True
 
 
@@ -1213,7 +884,20 @@ async def apply_industry_template(
 
     assert auth.tenant is not None
     tid = auth.tenant.id
-    tpl = _INDUSTRY_TEMPLATES[body.template_key]
+    key = body.template_key.strip().lower()
+    tpl = _INDUSTRY_TEMPLATES.get(key) or {
+        "industry": key,
+        "agent_name": f"{auth.tenant.name} {key.title()} AI",
+        "agent_slug": f"{key}-assistant"[:80],
+        "system_prompt": (
+            f"You are a helpful AI assistant for {auth.tenant.name} ({key}). "
+            "Answer accurately using verified knowledge base documents and approved tools."
+        ),
+        "kb_name": f"{key.title()} Policies & FAQ",
+        "kb_doc_title": f"{key}_policy.txt",
+        "kb_doc_text": f"{auth.tenant.name} ({key}) starter knowledge base. Add your pricing, hours, and policies.",
+        "roles": [("customer", "Customer", f"Interacts with {auth.tenant.name}")],
+    }
 
     auth.tenant.industry = tpl["industry"]
     auth.tenant.onboarding_completed = True
@@ -1341,6 +1025,7 @@ class OnboardingPipelineRequest(BaseModel):
     template_key: str = Field(default="cab", min_length=2, max_length=60)
     api_name: str = Field(default="Business API", max_length=120)
     base_url: str = Field(default="https://api.example.com", max_length=500)
+    auth_type: str = Field(default="none", max_length=32)
     spec_json: dict[str, Any] | None = None
     rag_title: str | None = Field(default=None, max_length=200)
     rag_text: str | None = None
@@ -1358,6 +1043,7 @@ async def run_intelligent_onboarding_pipeline(
     from app.database.models import AgentTool, ApiConnection, ApiTool, Document, DocumentChunk
     from app.orchestration.runtime import CanonicalMessage, run_agent_turn
     from app.tools.capability_engine import build_capability_graph, classify_capability_group
+    from app.tools.effects import EffectClass, ToolStatus, classify_tool_effect
     from app.tools.openapi_importer import parse_openapi_bundle
 
     assert auth.tenant is not None
@@ -1382,7 +1068,7 @@ async def run_intelligent_onboarding_pipeline(
             tenant_id=auth.tenant.id,
             name=body.api_name,
             base_url=bundle.base_url or body.base_url,
-            auth_type="none",
+            auth_type=(body.auth_type or "none").strip().lower(),
             spec_version=bundle.version,
             status="active",
         )
@@ -1391,6 +1077,13 @@ async def run_intelligent_onboarding_pipeline(
         tool_dicts: list[dict[str, Any]] = []
         for pt in bundle.tools:
             cap = classify_capability_group(pt.name, pt.path, pt.http_method, pt.description)
+            eff = classify_tool_effect(
+                http_method=pt.http_method,
+                name=pt.name,
+                path=pt.path,
+                description=pt.description,
+                parameters_schema=pt.parameters_schema,
+            )
             tool = ApiTool(
                 tenant_id=auth.tenant.id,
                 connection_id=conn.id,
@@ -1400,9 +1093,9 @@ async def run_intelligent_onboarding_pipeline(
                 path=pt.path,
                 parameters_schema=pt.parameters_schema,
                 capability_group=cap,
-                risk_level=pt.risk_level,
-                requires_confirmation=pt.requires_confirmation,
-                status="active",
+                risk_level=eff.risk_level,
+                requires_confirmation=eff.requires_confirmation,
+                status=ToolStatus.APPROVED.value if eff.effect_class == EffectClass.READ else ToolStatus.PENDING_REVIEW.value,
             )
             db.add(tool)
             await db.flush()
@@ -1519,8 +1212,15 @@ async def run_intelligent_onboarding_pipeline(
     )
     await db.commit()
 
+    overall_status = (
+        "failed"
+        if any(s.get("status") == "failed" for s in steps_summary)
+        else "completed_with_warnings"
+        if any(s.get("status") == "warning" for s in steps_summary)
+        else "completed"
+    )
     return {
-        "status": "completed",
+        "status": overall_status,
         "agent_id": str(agent_id),
         "knowledge_base_id": str(kb_id),
         "published": published,

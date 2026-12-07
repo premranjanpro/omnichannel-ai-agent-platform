@@ -79,3 +79,67 @@ async def resolve_llm_from_config(
             return provider, cfg.model_id, scope
 
     return get_llm_provider(fallback_provider), fallback_model, "default"
+
+
+async def resolve_llm_with_failover(
+    db: AsyncSession,
+    *,
+    primary_model_config_id: UUID | None,
+    fallback_model_ids: list[str | UUID] | None = None,
+    fallback_provider: str = "mock",
+    fallback_model: str = "mock-gpt-4o",
+    include_superadmin_default: bool = True,
+) -> list[tuple[LLMProvider, str, str]]:
+    """Build an ordered, deduplicated failover chain of (provider, model_id, scope)."""
+    chain: list[tuple[LLMProvider, str, str]] = []
+    seen_ids: set[UUID] = set()
+    seen_pairs: set[tuple[str, str]] = set()
+
+    async def _try_append_config(cid: UUID | None) -> None:
+        if cid is None or cid in seen_ids:
+            return
+        seen_ids.add(cid)
+        cfg = await db.get(AIModelConfig, cid)
+        if cfg is None or not cfg.is_active:
+            return
+        try:
+            prov, mid, scope = await resolve_llm_from_config(
+                db,
+                model_config_id=cid,
+                fallback_provider=fallback_provider,
+                fallback_model=fallback_model,
+            )
+        except Exception:
+            return
+        pair = (prov.provider_name, mid)
+        if pair not in seen_pairs:
+            seen_pairs.add(pair)
+            chain.append((prov, mid, scope))
+
+    await _try_append_config(primary_model_config_id)
+
+    for raw_id in fallback_model_ids or []:
+        try:
+            fid = raw_id if isinstance(raw_id, UUID) else UUID(str(raw_id))
+        except (ValueError, TypeError):
+            continue
+        await _try_append_config(fid)
+
+    if include_superadmin_default:
+        from app.models_registry.router import get_default_public_global_model
+
+        default_global = await get_default_public_global_model(db)
+        if default_global is not None:
+            await _try_append_config(default_global.id)
+
+    try:
+        fb_prov = get_llm_provider(fallback_provider)
+        pair = (fb_prov.provider_name, fallback_model)
+        if pair not in seen_pairs:
+            seen_pairs.add(pair)
+            chain.append((fb_prov, fallback_model, "default"))
+    except Exception:
+        if not chain:
+            chain.append((MockLLMProvider(), "mock-gpt-4o", "default"))
+
+    return chain
