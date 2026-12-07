@@ -10,6 +10,14 @@
 psql -U ai_agent -d ai_agent_platform -f database-schema/schema.sql
 ```
 
+## Schema Drift Classification (`alembic check`)
+
+CI runs `python -m alembic check` as an advisory step (`continue-on-error: true`). All differences detected against fresh PostgreSQL 16 + `pgvector` fall into three intentional categories (zero missing tables or broken columns):
+
+1. **`pgvector` custom column (`document_chunks.embedding_vec`)**: SQLAlchemy's default autogenerate inspector does not recognize the `vector(1536)` extension type (`SAWarning: Did not recognize type 'vector'`).
+2. **Stricter PostgreSQL `NOT NULL` on legacy `tenant_id` columns**: Early SQL migrations (`0001`–`0012`) enforce `NOT NULL` on `tenant_id` in PostgreSQL for RLS isolation, whereas older ORM mappings retain `nullable=True` for SQLite test compatibility.
+3. **Hand-named SQL indexes & HNSW/composite indexes**: Early migrations created short-named performance indexes (e.g., `ix_audit_logs_tenant_created`, `ix_tool_exec_tenant_created`, `ix_outbox_status_retry`, `ix_plink_short_code`, `ix_wallet_owner_id`) directly in SQL rather than via ORM `__table_args__`.
+
 ## Core Entity Relationships
 
 ```mermaid

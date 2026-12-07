@@ -22,7 +22,7 @@ _ACTION_POLICY: dict[str, tuple[str, EffectClass, Reversibility]] = {
     "generate_workflow": ("review", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "create_eval_suite": ("safe", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "configure_delegation": ("safe", EffectClass.WRITE, Reversibility.REVERSIBLE),
-    "prepare_channel": ("needs_secret", EffectClass.EXTERNAL_SIDE_EFFECT, Reversibility.IRREVERSIBLE),
+    "prepare_channel": ("needs_secret", EffectClass.WRITE, Reversibility.REVERSIBLE),
     "publish_agent": ("review", EffectClass.EXTERNAL_SIDE_EFFECT, Reversibility.REVERSIBLE),
 }
 
@@ -363,6 +363,33 @@ async def build_setup_plan(
                 depends_on=created_agent_deps.get(primary_slug, []),
             )
         )
+
+        # 5. Channel onboarding actions from blueprint.channels_wanted
+        seen_channels: set[str] = set()
+        for raw_ch in blueprint.channels_wanted:
+            low_ch = (raw_ch or "").strip().lower()
+            if low_ch in {"web", "web_chat", "web_public", "widget"}:
+                norm_ch = "web_public"
+            elif low_ch in {"whatsapp", "wa"}:
+                norm_ch = "whatsapp"
+            elif low_ch in {"voice", "phone", "call"}:
+                norm_ch = "voice"
+            else:
+                continue
+            if norm_ch in seen_channels:
+                continue
+            seen_channels.add(norm_ch)
+            ch_spec = _make_action(
+                key=f"channel.prepare.{norm_ch}",
+                action_type="prepare_channel",
+                title=f"Prepare {norm_ch} channel for '{blueprint.business_name}'",
+                why=f"Configures the requested '{norm_ch}' customer channel for the primary agent.",
+                payload={"channel": norm_ch, "agent_slug": primary_slug},
+                depends_on=created_agent_deps.get(primary_slug, []),
+            )
+            if norm_ch == "web_public":
+                ch_spec = ch_spec.model_copy(update={"risk": "safe"})
+            specs.append(ch_spec)
 
     max_plan_ver = int(
         (

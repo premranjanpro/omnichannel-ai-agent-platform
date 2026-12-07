@@ -1,13 +1,40 @@
+from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
 from app.autopilot.actions import register_action
 from app.autopilot.schemas import ActionContext, ActionResult, Reversibility
 from app.database.models import Agent, ApiTool, Flow
+from app.mcp.hub import get_federated_mcp_catalog
 from app.tools.effects import EffectClass, ToolStatus
 from app.workflows.flow_engine import validate_flow_graph
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+
+
+@dataclass
+class _WorkflowToolSpec:
+    name: str
+    source_kind: str  # "openapi" | "mcp"
+    http_method: str = "POST"
+    parameters_schema: dict[str, Any] = field(default_factory=dict)
+    output_fields: set[str] = field(default_factory=set)
+
+
+def _extract_declared_output_fields(tool: ApiTool) -> set[str]:
+    """Extract explicit output field names from response_mapping_json and example_output_json."""
+    out: set[str] = set()
+    rmap = tool.response_mapping_json or {}
+    if isinstance(rmap, dict):
+        for k, v in rmap.items():
+            if k in {"fields", "output_fields"} and isinstance(v, list):
+                out.update(str(x).strip() for x in v if str(x).strip())
+            elif k not in {"log_fields"} and isinstance(k, str):
+                out.add(k.strip())
+    ex = tool.example_output_json or {}
+    if isinstance(ex, dict):
+        out.update(str(k).strip() for k in ex.keys() if str(k).strip())
+    return out
 
 
 class GenerateWorkflowPayload(BaseModel):
@@ -31,38 +58,72 @@ async def _undo_generate_workflow(ctx: ActionContext, undo: dict[str, Any]) -> d
 
 
 def _compile_linear_flow_graph(
-    tool_rows: list[ApiTool],
+    tool_rows: list[_WorkflowToolSpec],
     reply_template: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Compile an ordered list of ApiTools into a validated Flow graph with automatic I/O wiring."""
+    """Compile an ordered list of OpenAPI/MCP tools into a validated Flow graph with explicit response-schema I/O mapping."""
     nodes: list[dict[str, Any]] = [{"id": "n_trigger", "type": "trigger", "data": {}}]
     edges: list[dict[str, Any]] = []
     prev_id = "n_trigger"
-    prior_saves: list[str] = []
+    # Track (save_key, output_fields) for every upstream step
+    prior_steps: list[tuple[str, set[str]]] = []
 
     for idx, tool in enumerate(tool_rows, start=1):
         schema = tool.parameters_schema or {}
         req_fields = list(schema.get("required") or [])
         args: dict[str, Any] = {}
+        io_mappings: list[dict[str, str]] = []
+
         for field_name in req_fields:
-            if prior_saves and field_name.endswith("_id"):
-                args[field_name] = f"{{{{{prior_saves[-1]}.{field_name}}}}}"
-            else:
-                args[field_name] = f"{{{{{field_name}}}}}"
+            mapped_expr: str | None = None
+            mapping_source = "trigger_input"
+
+            # 1. Explicit exact match against upstream declared response schema fields
+            for save_key, out_fields in reversed(prior_steps):
+                if field_name in out_fields:
+                    mapped_expr = f"{{{{{save_key}.{field_name}}}}}"
+                    mapping_source = "response_schema_exact"
+                    break
+
+            # 2. Explicit `id` field match when downstream expects `<entity>_id`
+            if mapped_expr is None and field_name.endswith("_id"):
+                for save_key, out_fields in reversed(prior_steps):
+                    if "id" in out_fields:
+                        mapped_expr = f"{{{{{save_key}.id}}}}"
+                        mapping_source = "response_schema_id"
+                        break
+
+            # 3. Fallback heuristic ONLY when upstream step declared no explicit output schema
+            if mapped_expr is None and field_name.endswith("_id"):
+                for save_key, out_fields in reversed(prior_steps):
+                    if not out_fields:
+                        mapped_expr = f"{{{{{save_key}.{field_name}}}}}"
+                        mapping_source = "heuristic_id"
+                        break
+
+            if mapped_expr is None:
+                mapped_expr = f"{{{{{field_name}}}}}"
+
+            args[field_name] = mapped_expr
+            io_mappings.append(
+                {"input_field": field_name, "expression": mapped_expr, "source": mapping_source}
+            )
 
         save_key = f"step_{idx}_out"
         nid = f"n_tool_{idx}"
         node_data: dict[str, Any] = {
             "tool_name": tool.name,
+            "tool_source": tool.source_kind,
             "arguments": args,
+            "io_mappings": io_mappings,
             "save_as": save_key,
         }
-        if tool.http_method.upper() == "GET":
+        if tool.source_kind == "openapi" and tool.http_method.upper() == "GET":
             node_data["retry_policy"] = "idempotent_get"
         nodes.append({"id": nid, "type": "call_tool", "data": node_data})
         edges.append({"id": f"e_{prev_id}_{nid}", "source": prev_id, "target": nid})
         prev_id = nid
-        prior_saves.append(save_key)
+        prior_steps.append((save_key, set(tool.output_fields)))
 
     reply_id = "n_reply"
     nodes.append({"id": reply_id, "type": "ai_reply", "data": {"template": reply_template}})
@@ -126,19 +187,65 @@ async def generate_workflow_action(ctx: ActionContext, p: GenerateWorkflowPayloa
             error=f"Agent '{p.agent_slug}' not found",
         )
 
-    all_tools = {
-        t.name: t
-        for t in (
+    clean_seq = [n.strip() for n in p.tool_sequence if (n or "").strip()]
+    openapi_names = [
+        n.split(":", 1)[1] if n.startswith("openapi:") else n
+        for n in clean_seq
+        if not n.startswith("mcp:")
+    ]
+    api_tools = (
+        (
             await ctx.db.execute(
                 select(ApiTool).where(
                     ApiTool.tenant_id == ctx.tenant_id,
-                    ApiTool.name.in_(p.tool_sequence),
+                    ApiTool.name.in_(openapi_names),
                     ApiTool.status == ToolStatus.APPROVED.value,
                 )
             )
         ).scalars().all()
-    }
-    ordered_tools = [all_tools[name] for name in p.tool_sequence if name in all_tools]
+        if openapi_names
+        else []
+    )
+    resolved_map: dict[str, _WorkflowToolSpec] = {}
+    for t in api_tools:
+        spec = _WorkflowToolSpec(
+            name=t.name,
+            source_kind="openapi",
+            http_method=t.http_method,
+            parameters_schema=t.parameters_schema or {},
+            output_fields=_extract_declared_output_fields(t),
+        )
+        resolved_map[t.name] = spec
+        resolved_map[f"openapi:{t.name}"] = spec
+
+    # Also resolve approved MCP tools from the tenant's federated MCP catalog
+    mcp_catalog = await get_federated_mcp_catalog(ctx.db, tenant_id=ctx.tenant_id)
+    for item in mcp_catalog.get("tools") or []:
+        if (
+            item.get("enabled") is False
+            or item.get("permission") == "restricted"
+            or str(item.get("status") or ToolStatus.APPROVED.value).lower() != ToolStatus.APPROVED.value
+        ):
+            continue
+        fq = str(item.get("fq_name") or "").strip()
+        raw = str(item.get("name") or "").strip()
+        out_schema = item.get("output_schema") or {}
+        out_fields = set((out_schema.get("properties") or {}).keys()) if isinstance(out_schema, dict) else set()
+        if fq:
+            spec = _WorkflowToolSpec(
+                name=fq,
+                source_kind="mcp",
+                http_method="POST" if item.get("permission") not in {None, "read"} else "GET",
+                parameters_schema=item.get("input_schema") or {},
+                output_fields=out_fields,
+            )
+            resolved_map[fq] = spec
+            resolved_map[f"mcp:{fq}"] = spec
+            if raw:
+                resolved_map.setdefault(raw, spec)
+                resolved_map.setdefault(f"mcp:{raw}", spec)
+
+    ordered_tools = [resolved_map[name] for name in clean_seq if name in resolved_map]
     if not ordered_tools:
         return ActionResult(
             action_type="generate_workflow",

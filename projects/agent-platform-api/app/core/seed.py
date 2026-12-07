@@ -175,7 +175,17 @@ async def _ensure_demo_samples(session: AsyncSession, tenant_id, agent_id) -> No
 
 
 async def _ensure_sales_and_support_demo_agents(session: AsyncSession, tenant_id: UUID) -> None:
-    """Idempotently seed ready-to-use AI Sales Executive and Support & Problem Resolver demo agents."""
+    """Idempotently seed ready-to-use AI Sales Executive and Support & Problem Resolver demo agents with global model & KB links."""
+    from app.database.models import AgentKnowledgeBase, KnowledgeBase
+    from app.models_registry.router import get_default_public_global_model
+
+    default_global = await get_default_public_global_model(session)
+    tenant_kb_ids = list(
+        (
+            await session.execute(select(KnowledgeBase.id).where(KnowledgeBase.tenant_id == tenant_id))
+        ).scalars().all()
+    )
+
     specs = [
         {
             "slug": "sales-executive",
@@ -202,22 +212,51 @@ async def _ensure_sales_and_support_demo_agents(session: AsyncSession, tenant_id
         },
     ]
     for sp in specs:
-        existing = (
+        ag = (
             await session.execute(select(Agent).where(Agent.public_slug == sp["public_slug"]))
         ).scalar_one_or_none()
-        if existing is None:
-            session.add(
-                Agent(
-                    tenant_id=tenant_id,
-                    name=sp["name"],
-                    slug=sp["slug"],
-                    public_slug=sp["public_slug"],
-                    industry="general",
-                    system_prompt=sp["system_prompt"],
-                    is_public=True,
-                    status="active",
-                )
+        if ag is None:
+            ag = Agent(
+                tenant_id=tenant_id,
+                name=sp["name"],
+                slug=sp["slug"],
+                public_slug=sp["public_slug"],
+                industry="general",
+                system_prompt=sp["system_prompt"],
+                model_config_id=default_global.id if default_global else None,
+                llm_provider=default_global.provider if default_global else "mock",
+                llm_model=default_global.model_id if default_global else "mock-gpt-4o",
+                is_public=True,
+                status="active",
             )
+            session.add(ag)
+            await session.flush()
+        elif default_global is not None and ag.model_config_id is None and ag.llm_provider == "mock":
+            ag.model_config_id = default_global.id
+            ag.llm_provider = default_global.provider
+            ag.llm_model = default_global.model_id
+
+        # Idempotently attach all tenant Knowledge Bases so both agents answer grounded from RAG
+        if tenant_kb_ids:
+            existing_links = set(
+                (
+                    await session.execute(
+                        select(AgentKnowledgeBase.knowledge_base_id).where(
+                            AgentKnowledgeBase.tenant_id == tenant_id,
+                            AgentKnowledgeBase.agent_id == ag.id,
+                        )
+                    )
+                ).scalars().all()
+            )
+            for kb_id in tenant_kb_ids:
+                if kb_id not in existing_links:
+                    session.add(
+                        AgentKnowledgeBase(
+                            tenant_id=tenant_id,
+                            agent_id=ag.id,
+                            knowledge_base_id=kb_id,
+                        )
+                    )
     await session.flush()
 
 

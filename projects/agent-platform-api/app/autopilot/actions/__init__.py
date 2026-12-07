@@ -130,4 +130,14 @@ async def undo_registered_action(
 
 def register_builtin_actions() -> None:
     """Import all built-in Platform Action modules to populate ACTION_REGISTRY."""
-    from app.autopilot.actions import agents, apis, delegation, evals, knowledge, publish, roles, workflows  # noqa: F401
+    from app.autopilot.actions import (  # noqa: F401
+        agents,
+        apis,
+        channels,
+        delegation,
+        evals,
+        knowledge,
+        publish,
+        roles,
+        workflows,
+    )

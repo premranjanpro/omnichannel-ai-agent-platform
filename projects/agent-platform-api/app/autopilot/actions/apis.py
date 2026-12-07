@@ -222,19 +222,46 @@ async def bind_tools_action(ctx: ActionContext, p: BindToolsPayload) -> ActionRe
             error=f"Agent '{p.agent_slug}' not found",
         )
 
-    tools = (
-        await ctx.db.execute(
-            select(ApiTool).where(
-                ApiTool.tenant_id == ctx.tenant_id,
-                ApiTool.name.in_(p.tool_names),
-                ApiTool.status == ToolStatus.APPROVED.value,
-            )
-        )
-    ).scalars().all()
+    from app.mcp.hub import get_federated_mcp_catalog
 
-    approved_names = {t.name for t in tools}
-    skipped_unapproved = [n for n in p.tool_names if n not in approved_names]
-    diff["skipped_unapproved"] = skipped_unapproved
+    requested_clean = [n.strip() for n in p.tool_names if (n or "").strip()]
+    openapi_lookup_names = [
+        n.split(":", 1)[1] if n.startswith("openapi:") else n
+        for n in requested_clean
+        if not n.startswith("mcp:")
+    ]
+    tools = (
+        (
+            await ctx.db.execute(
+                select(ApiTool).where(
+                    ApiTool.tenant_id == ctx.tenant_id,
+                    ApiTool.name.in_(openapi_lookup_names),
+                    ApiTool.status == ToolStatus.APPROVED.value,
+                )
+            )
+        ).scalars().all()
+        if openapi_lookup_names
+        else []
+    )
+
+    # Also resolve approved MCP tools from the tenant's federated MCP catalog
+    mcp_catalog = await get_federated_mcp_catalog(ctx.db, tenant_id=ctx.tenant_id)
+    approved_mcp_by_key: dict[str, str] = {}
+    for item in mcp_catalog.get("tools") or []:
+        if (
+            item.get("enabled") is False
+            or item.get("permission") == "restricted"
+            or str(item.get("status") or ToolStatus.APPROVED.value).lower() != ToolStatus.APPROVED.value
+        ):
+            continue
+        fq = str(item.get("fq_name") or "").strip()
+        raw = str(item.get("name") or "").strip()
+        if fq:
+            approved_mcp_by_key[fq] = fq
+            approved_mcp_by_key[f"mcp:{fq}"] = fq
+        if raw and fq:
+            approved_mcp_by_key[raw] = fq
+            approved_mcp_by_key[f"mcp:{raw}"] = fq
 
     existing_ids = {
         row.tool_id
@@ -242,17 +269,44 @@ async def bind_tools_action(ctx: ActionContext, p: BindToolsPayload) -> ActionRe
     }
     newly_bound_ids: list[str] = []
     bound_names: list[str] = []
+    bound_sources: dict[str, str] = {}
+    matched_requests: set[str] = set()
+
     for t in tools:
         bound_names.append(t.name)
+        bound_sources[t.name] = "openapi"
+        matched_requests.add(t.name)
+        matched_requests.add(f"openapi:{t.name}")
         if t.id not in existing_ids:
             ctx.db.add(AgentTool(tenant_id=ctx.tenant_id, agent_id=agent.id, tool_id=t.id))
             newly_bound_ids.append(str(t.id))
+
+    for req_name in requested_clean:
+        if req_name in matched_requests:
+            continue
+        mcp_fq = approved_mcp_by_key.get(req_name)
+        if mcp_fq:
+            if mcp_fq not in bound_names:
+                bound_names.append(mcp_fq)
+            bound_sources[mcp_fq] = "mcp"
+            matched_requests.add(req_name)
+
+    skipped_unapproved = [n for n in requested_clean if n not in matched_requests]
+    diff["skipped_unapproved"] = skipped_unapproved
+    diff["bound_sources"] = bound_sources
 
     cfg = (
         await ctx.db.execute(select(AgentScheduleConfig).where(AgentScheduleConfig.agent_id == agent.id))
     ).scalar_one_or_none()
     prev_allowed = list(cfg.allowed_tool_names_json or []) if cfg else []
-    if cfg is not None:
+    if cfg is None and bound_names:
+        cfg = AgentScheduleConfig(
+            tenant_id=ctx.tenant_id,
+            agent_id=agent.id,
+            allowed_tool_names_json=list(dict.fromkeys(bound_names)),
+        )
+        ctx.db.add(cfg)
+    elif cfg is not None:
         merged = list(dict.fromkeys([*prev_allowed, *bound_names]))
         cfg.allowed_tool_names_json = merged
 
@@ -263,7 +317,7 @@ async def bind_tools_action(ctx: ActionContext, p: BindToolsPayload) -> ActionRe
         reversibility=Reversibility.REVERSIBLE,
         effect_class=EffectClass.WRITE,
         diff=diff,
-        applied={"agent_id": str(agent.id), "bound_tools": bound_names},
+        applied={"agent_id": str(agent.id), "bound_tools": bound_names, "bound_sources": bound_sources},
         undo={"agent_id": str(agent.id), "bound_tool_ids": newly_bound_ids, "previous_allowed": prev_allowed},
     )
 
