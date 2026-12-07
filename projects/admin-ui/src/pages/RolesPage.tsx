@@ -115,3 +115,4 @@ export default function RolesPage({ token, rolesList, onRefresh, onNotice }: Rol
     </div>
   );
 }
+

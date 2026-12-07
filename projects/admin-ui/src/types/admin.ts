@@ -178,3 +178,4 @@ export interface NavGroup {
   label: string;
   items: { key: TabKey; label: string; badge?: number }[];
 }
+

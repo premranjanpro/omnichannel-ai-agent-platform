@@ -29,3 +29,4 @@ export default function ContactsPage({ contacts }: ContactsPageProps) {
     </div>
   );
 }
+

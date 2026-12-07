@@ -118,3 +118,4 @@ export function EmailVerificationBanner({ token, me, onVerified, onNotice }: Ema
     </form>
   );
 }
+

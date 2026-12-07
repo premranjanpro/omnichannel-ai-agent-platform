@@ -70,3 +70,4 @@ def downgrade() -> None:
     op.drop_index("ix_metered_invoices_status", table_name="metered_invoices")
     op.drop_index("ix_metered_invoices_tenant_id", table_name="metered_invoices")
     op.drop_table("metered_invoices")
+

@@ -175,3 +175,4 @@ export default function AuthScreen({ authMode, setAuthMode, onAuthenticated }: A
     </div>
   );
 }
+

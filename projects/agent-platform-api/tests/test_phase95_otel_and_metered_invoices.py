@@ -121,3 +121,4 @@ async def test_otel_traceparent_propagation_and_metered_invoices(client, test_se
     assert paid["status"] == "paid"
     assert paid["payment_ref"] == "RAZORPAY-TEST-991"
     assert paid["paid_at"] is not None
+

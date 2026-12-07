@@ -91,3 +91,4 @@ export function buildNavGroups(me: MeInfo, waConnected: boolean, pendingApproval
     },
   ].filter((g) => g.items.length > 0);
 }
+
