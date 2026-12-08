@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import time
 from uuid import UUID
 
 import pytest
@@ -129,10 +130,11 @@ async def test_dual_scope_multi_gateway_wallets_and_ai_links(client, test_sessio
             "currency": "INR",
         }
     ).encode("utf-8")
+    ts_now = int(time.time())
     wh_sub = await client.post(
         f"/webhooks/payments/stripe/{stripe_pgw_id}",
         content=wh_sub_body,
-        headers={"Stripe-Signature": f"t=1,v1={_hmac_hex(wh_sub_body, 'wh_sa_str')}"},
+        headers={"Stripe-Signature": f"t={ts_now},v1={_hmac_hex(f'{ts_now}.'.encode() + wh_sub_body, 'wh_sa_str')}"},
     )
     assert wh_sub.status_code == 200
     assert wh_sub.json()["status"] == "settled"

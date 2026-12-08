@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import time
 from typing import Any
 
 import httpx
@@ -101,17 +102,47 @@ class StripeAdapter(PaymentProvider):
             currency=tx.currency,
         )
 
-    def verify_webhook(self, *, raw_body: bytes, signature_header: str, webhook_secret: str) -> bool:
+    DEFAULT_WEBHOOK_TOLERANCE_SECONDS = 300
+
+    def verify_webhook(
+        self,
+        *,
+        raw_body: bytes,
+        signature_header: str,
+        webhook_secret: str,
+        tolerance_seconds: int = DEFAULT_WEBHOOK_TOLERANCE_SECONDS,
+        now_ts: int | None = None,
+    ) -> bool:
         if not webhook_secret or not signature_header:
             return False
-        sig = signature_header.strip()
-        if "v1=" in sig:
-            for part in sig.split(","):
-                if part.strip().startswith("v1="):
-                    sig = part.strip()[3:]
-                    break
-        expected = hmac.new(webhook_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
-        return hmac.compare_digest(expected, sig)
+
+        timestamp: int | None = None
+        v1_signatures: list[str] = []
+        for part in signature_header.split(","):
+            item = part.strip()
+            if "=" not in item:
+                continue
+            k, v = item.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if k == "t":
+                try:
+                    timestamp = int(v)
+                except ValueError:
+                    return False
+            elif k == "v1" and v:
+                v1_signatures.append(v)
+
+        if timestamp is None or timestamp <= 0 or not v1_signatures:
+            return False
+
+        current_ts = int(time.time()) if now_ts is None else int(now_ts)
+        if tolerance_seconds > 0 and abs(current_ts - timestamp) > tolerance_seconds:
+            return False
+
+        signed_payload = f"{timestamp}.".encode() + raw_body
+        expected = hmac.new(webhook_secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+        return any(hmac.compare_digest(expected, sig) for sig in v1_signatures)
 
     def fetch_transaction(
         self,

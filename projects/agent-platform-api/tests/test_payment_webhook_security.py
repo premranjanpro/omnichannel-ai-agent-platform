@@ -2,10 +2,12 @@ import asyncio
 import hashlib
 import hmac
 import json
+import time
 from uuid import UUID, uuid4
 
 import pytest
 from app.database.models import BusinessInvoice, PaymentLink, PaymentTransaction, Quotation
+from app.payments.gateways.stripe.adapter import StripeAdapter
 from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -13,6 +15,12 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 def _hmac_hex(body: bytes, secret: str) -> str:
     return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+
+
+def _stripe_sig_header(body: bytes, secret: str, *, timestamp: int | None = None) -> str:
+    ts = int(time.time()) if timestamp is None else timestamp
+    signed_payload = f"{ts}.".encode() + body
+    return f"t={ts},v1={_hmac_hex(signed_payload, secret)}"
 
 
 async def _setup_quote_and_checkout(
@@ -171,7 +179,7 @@ async def test_stripe_unpaid_session_and_failed_intent_never_settle(
     res = await client.post(
         f"/webhooks/payments/stripe/{gw_id}",
         content=raw_unpaid,
-        headers={"Stripe-Signature": f"t=1,v1={_hmac_hex(raw_unpaid, wh_secret)}"},
+        headers={"Stripe-Signature": _stripe_sig_header(raw_unpaid, wh_secret)},
     )
     assert res.status_code == 200
     assert res.json()["status"] == "payment_not_captured"
@@ -311,3 +319,68 @@ async def test_concurrent_webhook_deliveries_are_transactionally_idempotent(
             )
         ).scalar_one()
         assert inv_cnt == 1
+
+
+@pytest.mark.asyncio
+async def test_stripe_timestamped_webhook_signature_tolerance_and_rejection(
+    client: AsyncClient,
+) -> None:
+    headers, gw_id, order_id, quote, wh_secret = await _setup_quote_and_checkout(client, provider="stripe")
+
+    paid_payload = {
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": order_id,
+                "payment_intent": f"pi_valid_{uuid4().hex[:8]}",
+                "payment_status": "paid",
+                "amount_total": quote["total_minor"],
+                "currency": "inr",
+            }
+        },
+    }
+    raw_body = json.dumps(paid_payload).encode("utf-8")
+
+    # 1. Legacy raw-body-only signature (missing timestamp in signed payload) MUST be rejected
+    legacy_sig = f"t={int(time.time())},v1={_hmac_hex(raw_body, wh_secret)}"
+    r_legacy = await client.post(
+        f"/webhooks/payments/stripe/{gw_id}",
+        content=raw_body,
+        headers={"Stripe-Signature": legacy_sig},
+    )
+    assert r_legacy.status_code == 401
+
+    # 2. Expired timestamp beyond 300s tolerance MUST be rejected
+    expired_ts = int(time.time()) - 600
+    r_expired = await client.post(
+        f"/webhooks/payments/stripe/{gw_id}",
+        content=raw_body,
+        headers={"Stripe-Signature": _stripe_sig_header(raw_body, wh_secret, timestamp=expired_ts)},
+    )
+    assert r_expired.status_code == 401
+
+    # 3. Missing t= or v1= MUST be rejected
+    adapter = StripeAdapter()
+    assert not adapter.verify_webhook(
+        raw_body=raw_body,
+        signature_header=f"v1={_hmac_hex(raw_body, wh_secret)}",
+        webhook_secret=wh_secret,
+    )
+    assert not adapter.verify_webhook(
+        raw_body=raw_body,
+        signature_header=f"t={int(time.time())}",
+        webhook_secret=wh_secret,
+    )
+
+    # 4. Multiple v1 signatures (secret rotation) with current timestamp MUST succeed
+    ts_now = int(time.time())
+    valid_v1 = _hmac_hex(f"{ts_now}.".encode() + raw_body, wh_secret)
+    rotated_header = f"t={ts_now},v1=deadbeef0000,v1={valid_v1}"
+    r_ok = await client.post(
+        f"/webhooks/payments/stripe/{gw_id}",
+        content=raw_body,
+        headers={"Stripe-Signature": rotated_header},
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    assert r_ok.json()["status"] == "settled"
+    assert len((await client.get("/api/v1/commerce/invoices", headers=headers)).json()) == 1
