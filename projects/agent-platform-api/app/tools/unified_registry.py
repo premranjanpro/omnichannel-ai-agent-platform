@@ -762,13 +762,19 @@ async def authorize_and_execute_capability(
             )
         ).scalar_one_or_none()
         if appr is None or appr.status != "approved":
-            return {"error": "Approval request missing, already consumed, or not approved"}
+            return {"error": "Approval request missing, already consumed, expired, rejected, or not approved"}
+        if appr.action_type and appr.action_type != "tool_call":
+            return {"error": f"Approval request action_type mismatch ('{appr.action_type}')"}
+        appr_tool = (appr.payload_json or {}).get("tool_name")
+        if appr_tool and appr_tool != binding.raw_tool_name:
+            return {"error": f"Approval request tool_name mismatch ('{appr_tool}' != '{binding.raw_tool_name}')"}
         expected_hash = compute_approval_payload_hash(binding.raw_tool_name, clean_args)
         if appr.payload_hash != expected_hash:
             return {"error": "Approval payload hash mismatch"}
         appr.status = "consumed"
         await db.flush()
         effective_confirmed = True
+        approval_payload_hash = appr.payload_hash
 
     if binding.kind != "openapi":
         inferred_method = "POST" if binding.risk_level in {"write", "write_confirm", "sensitive", "restricted"} else "GET"

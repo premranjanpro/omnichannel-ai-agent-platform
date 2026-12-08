@@ -609,3 +609,132 @@ async def test_7_native_anthropic_adapter_follows_llm_provider_contract() -> Non
     assert len(res.tool_calls) == 1
     assert res.tool_calls[0].name == "check_stock"
     assert res.tool_calls[0].arguments == {"sku": "SKU-1"}
+
+
+@pytest.mark.asyncio
+async def test_8_mcp_workflow_approval_verified_and_consumed_once_via_central_boundary(
+    db_session, monkeypatch
+) -> None:
+    from uuid import UUID
+
+    from app.database.models import ApprovalRequest
+    from app.tools.unified_registry import resolve_tool_for_execution
+    from app.workflows.flow_engine import resume_flow_run
+    from sqlalchemy import select
+
+    tenant, agent = await _seed_tenant_and_agent(db_session, suffix="mcp-appr")
+    mcp_calls = 0
+
+    async def _fake_mcp_call(server_url: str, *, tool_name: str, arguments: dict, **kwargs) -> dict:
+        nonlocal mcp_calls
+        mcp_calls += 1
+        return {"is_error": False, "structuredContent": {"refunded": True, "order_id": arguments.get("order_id")}}
+
+    monkeypatch.setattr("app.mcp.hub.call_mcp_tool_http", _fake_mcp_call)
+
+    mcp_conn = McpConnection(
+        tenant_id=tenant.id,
+        name="Refund MCP",
+        server_url="https://mcp.example.com/sse",
+        transport_type="sse",
+        status="active",
+        discovered_tools_json=[
+            {"name": "issue_refund", "description": "Issue refund", "input_schema": {"type": "object"}}
+        ],
+        tool_policies_json={
+            "issue_refund": {
+                "status": "approved",
+                "enabled": True,
+                "permission": "write",
+                "requires_confirmation": True,
+            }
+        },
+    )
+    db_session.add(mcp_conn)
+    await db_session.flush()
+
+    flow = Flow(
+        tenant_id=tenant.id,
+        agent_id=agent.id,
+        name="MCP Refund Approval Flow",
+        is_active=True,
+        nodes_json=[
+            {"id": "n1", "type": "trigger", "data": {}},
+            {
+                "id": "n2",
+                "type": "call_tool",
+                "data": {
+                    "tool_name": "issue_refund",
+                    "tool_source": "mcp",
+                    "arguments": {"order_id": "ORD-900"},
+                    "save_as": "refund",
+                },
+            },
+            {"id": "n3", "type": "end", "data": {}},
+        ],
+        edges_json=[{"source": "n1", "target": "n2"}, {"source": "n2", "target": "n3"}],
+    )
+    db_session.add(flow)
+    await db_session.commit()
+
+    # 1. Initial run pauses with pending ApprovalRequest (MCP NOT called)
+    run = await execute_flow_graph(db_session, flow=flow, initial_state={})
+    assert run.status == "waiting_approval"
+    assert mcp_calls == 0
+    appr_id = UUID(str(run.state_json["approval_request_id"]))
+    appr = (await db_session.execute(select(ApprovalRequest).where(ApprovalRequest.id == appr_id))).scalar_one()
+    assert appr.status == "pending"
+
+    # 2. Premature resume while pending MUST NOT execute MCP tool
+    premature = await resume_flow_run(db_session, flow=flow, run=run)
+    assert premature.status == "waiting_approval"
+    assert mcp_calls == 0
+
+    # 3. Central boundary rejects pending, expired, rejected, and payload-mismatched approvals
+    binding = await resolve_tool_for_execution(
+        db_session,
+        tenant_id=tenant.id,
+        agent_id=agent.id,
+        tool_name="issue_refund",
+        tool_source="mcp",
+        respect_agent_allowlist=False,
+    )
+    assert binding is not None
+    pending_out = await execute_unified_tool(
+        db_session,
+        tenant_id=tenant.id,
+        agent_id=agent.id,
+        conversation_id=None,
+        binding=binding,
+        arguments={"order_id": "ORD-900"},
+        approval_request_id=appr.id,
+        respect_agent_allowlist=False,
+    )
+    assert "error" in pending_out
+    assert mcp_calls == 0
+
+    # 4. Approve the ApprovalRequest and resume -> central boundary verifies, consumes once, and executes MCP once
+    appr.status = "approved"
+    await db_session.commit()
+    resumed = await resume_flow_run(db_session, flow=flow, run=premature)
+    assert resumed.status == "completed"
+    assert mcp_calls == 1
+    assert resumed.state_json["refund"]["refunded"] is True
+    assert "approval_request_id" not in resumed.state_json
+
+    await db_session.refresh(appr)
+    assert appr.status == "executed"
+
+    # 5. Replay with the already-consumed/executed ApprovalRequest is rejected
+    replay_out = await execute_unified_tool(
+        db_session,
+        tenant_id=tenant.id,
+        agent_id=agent.id,
+        conversation_id=None,
+        binding=binding,
+        arguments={"order_id": "ORD-900"},
+        approval_request_id=appr.id,
+        respect_agent_allowlist=False,
+    )
+    assert "error" in replay_out
+    assert mcp_calls == 1

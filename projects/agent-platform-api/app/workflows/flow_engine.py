@@ -406,7 +406,7 @@ async def _run_from_node(
                 and (matched_binding.requires_confirmation or policy.requires_confirmation)
             )
 
-            is_confirmed = False
+            verified_approval_id: UUID | None = None
             approval_payload_hash: str | None = None
             approved_record: ApprovalRequest | None = None
 
@@ -427,22 +427,30 @@ async def _run_from_node(
                     except (ValueError, TypeError):
                         appr = None
 
-                if appr is not None and appr.payload_hash == expected_hash:
-                    if appr.status == "rejected":
+                appr_matches = (
+                    appr is not None
+                    and appr.action_type == "tool_call"
+                    and (appr.payload_json or {}).get("tool_name") == matched_binding.raw_tool_name
+                    and appr.payload_hash == expected_hash
+                )
+                if appr_matches and appr is not None:
+                    if appr.status in {"rejected", "expired", "consumed", "executed"}:
+                        state.pop("approval_request_id", None)
                         trace.append(
                             {
                                 "node_id": current_id,
                                 "type": "call_tool",
                                 "tool_name": matched_binding.raw_tool_name,
                                 "approval_request_id": str(appr.id),
-                                "status": "rejected",
+                                "status": appr.status,
+                                "error": f"Approval request is {appr.status}",
                             }
                         )
                         run.status = "failed"
                         run.current_node_id = current_id
                         break
                     if appr.status == "approved":
-                        is_confirmed = True
+                        verified_approval_id = appr.id
                         approval_payload_hash = appr.payload_hash
                         approved_record = appr
                     else:
@@ -509,6 +517,10 @@ async def _run_from_node(
             tool_status = "error"
             while attempts <= max_retries:
                 attempts += 1
+                # On attempt 1, pass approval_request_id so central boundary verifies and consumes it once.
+                # On subsequent retries within the same execution, the approval was already consumed on attempt 1.
+                cur_appr_id = verified_approval_id if attempts == 1 else None
+                cur_server_approved = False if attempts == 1 else (verified_approval_id is not None)
                 tool_out = await execute_unified_tool(
                     db,
                     tenant_id=flow.tenant_id,
@@ -517,7 +529,8 @@ async def _run_from_node(
                     binding=matched_binding,
                     arguments=args if isinstance(args, dict) else {},
                     caller_role=flow.audience_role or "operator",
-                    server_approved=is_confirmed,
+                    server_approved=cur_server_approved,
+                    approval_request_id=cur_appr_id,
                     approval_payload_hash=approval_payload_hash,
                     idempotency_key=f"flow:{run.id}:{current_id}",
                     transport=transport,
@@ -552,12 +565,14 @@ async def _run_from_node(
             else:
                 tool_data = inner_res
 
-            if approved_record is not None and tool_status == "success":
-                approved_record.status = "executed"
-                approved_record.result_json = {
-                    "status": tool_status,
-                    "http_status": tool_out.get("http_status") if isinstance(tool_out, dict) else None,
-                }
+            if approved_record is not None:
+                state.pop("approval_request_id", None)
+                if tool_status == "success":
+                    approved_record.status = "executed"
+                    approved_record.result_json = {
+                        "status": tool_status,
+                        "http_status": tool_out.get("http_status") if isinstance(tool_out, dict) else None,
+                    }
 
             state["last_tool_result"] = tool_data
             if cfg.get("save_as"):
