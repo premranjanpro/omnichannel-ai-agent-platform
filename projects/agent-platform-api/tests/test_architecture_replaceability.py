@@ -738,3 +738,239 @@ async def test_8_mcp_workflow_approval_verified_and_consumed_once_via_central_bo
     )
     assert "error" in replay_out
     assert mcp_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_9_autopilot_create_agent_byok_and_global_model_selection_e2e(db_session) -> None:
+    from uuid import UUID
+
+    from app.autopilot.actions.agents import CreateAgentPayload, create_agent_action
+    from app.autopilot.schemas import ActionContext
+    from app.core.vault import encrypt_secret_dict
+    from app.database.models import AIModelConfig, SecretVaultEntry
+    from app.llm.factory import register_llm_provider, reset_llm_providers
+
+    captured_calls: list[tuple[str, str, str]] = []
+
+    def _recording_provider_builder(name: str, api_key: str, base_url: str) -> LLMProvider:
+        class _RecordingLLM(LLMProvider):
+            provider_name = name
+
+            async def generate(self, messages, *, model, temperature=0.3) -> LLMResponse:
+                captured_calls.append((name, model, api_key))
+                return LLMResponse(
+                    content=f"Reply from {name}/{model}",
+                    provider=name,
+                    model=model,
+                    input_tokens=5,
+                    output_tokens=5,
+                )
+
+            async def generate_with_tools(self, messages, tools, *, model, temperature=0.3) -> LLMToolResponse:
+                captured_calls.append((name, model, api_key))
+                return LLMToolResponse(
+                    content=f"Reply from {name}/{model}",
+                    tool_calls=[],
+                    provider=name,
+                    model=model,
+                    input_tokens=5,
+                    output_tokens=5,
+                )
+
+            async def stream(self, messages, *, model, temperature=0.3):
+                yield StreamChunk(delta="ok", done=True)
+
+        return _RecordingLLM()
+
+    try:
+        for p_name in ("groq", "gemini", "openai"):
+            register_llm_provider(p_name, _recording_provider_builder)
+
+        # Case 1: Tenant has Groq BYOK
+        t_groq = Tenant(name="Groq Biz", slug=f"groq-{uuid4().hex[:6]}", status="active")
+        db_session.add(t_groq)
+        await db_session.flush()
+        v_groq = SecretVaultEntry(
+            tenant_id=t_groq.id,
+            scope="model",
+            name="groq-key",
+            encrypted_blob=encrypt_secret_dict({"api_key": "gsk_tenant_groq_123"}),
+        )
+        db_session.add(v_groq)
+        await db_session.flush()
+        m_groq = AIModelConfig(
+            tenant_id=t_groq.id,
+            display_name="Tenant Groq",
+            provider="groq",
+            model_id="llama-3.3-70b-versatile",
+            vault_entry_id=v_groq.id,
+            is_active=True,
+            is_default=True,
+        )
+        db_session.add(m_groq)
+        await db_session.commit()
+
+        res_groq = await create_agent_action(
+            ActionContext(db=db_session, tenant_id=t_groq.id, actor_user_id=None),
+            CreateAgentPayload(
+                name="Groq Agent",
+                slug="groq-agent",
+                system_prompt="You are a helpful Groq-powered assistant.",
+            ),
+        )
+        ag_groq = await db_session.get(Agent, UUID(str(res_groq.applied["agent_id"])))
+        assert ag_groq is not None and ag_groq.model_config_id == m_groq.id
+        turn_groq = await dispatch_agent_turn(
+            db_session,
+            CanonicalMessage(tenant_id=t_groq.id, agent_id=ag_groq.id, text="Hi Groq", channel="api"),
+        )
+        assert turn_groq.provider == "groq"
+        assert turn_groq.model == "llama-3.3-70b-versatile"
+        assert ("groq", "llama-3.3-70b-versatile", "gsk_tenant_groq_123") in captured_calls
+
+        # Case 2: Tenant has Gemini BYOK
+        t_gem = Tenant(name="Gemini Biz", slug=f"gem-{uuid4().hex[:6]}", status="active")
+        db_session.add(t_gem)
+        await db_session.flush()
+        v_gem = SecretVaultEntry(
+            tenant_id=t_gem.id,
+            scope="model",
+            name="gem-key",
+            encrypted_blob=encrypt_secret_dict({"api_key": "AIza_tenant_gemini_456"}),
+        )
+        db_session.add(v_gem)
+        await db_session.flush()
+        m_gem = AIModelConfig(
+            tenant_id=t_gem.id,
+            display_name="Tenant Gemini",
+            provider="gemini",
+            model_id="gemini-2.5-flash",
+            vault_entry_id=v_gem.id,
+            is_active=True,
+            is_default=True,
+        )
+        db_session.add(m_gem)
+        await db_session.commit()
+
+        res_gem = await create_agent_action(
+            ActionContext(db=db_session, tenant_id=t_gem.id, actor_user_id=None),
+            CreateAgentPayload(
+                name="Gemini Agent",
+                slug="gemini-agent",
+                system_prompt="You are a helpful Gemini-powered assistant.",
+            ),
+        )
+        ag_gem = await db_session.get(Agent, UUID(str(res_gem.applied["agent_id"])))
+        assert ag_gem is not None and ag_gem.model_config_id == m_gem.id
+        turn_gem = await dispatch_agent_turn(
+            db_session,
+            CanonicalMessage(tenant_id=t_gem.id, agent_id=ag_gem.id, text="Hi Gemini", channel="api"),
+        )
+        assert turn_gem.provider == "gemini"
+        assert turn_gem.model == "gemini-2.5-flash"
+        assert ("gemini", "gemini-2.5-flash", "AIza_tenant_gemini_456") in captured_calls
+
+        # Case 3: Tenant has NO BYOK -> falls back to Global Public Model
+        v_global = SecretVaultEntry(
+            tenant_id=None,
+            scope="model",
+            name="global-openai-key",
+            encrypted_blob=encrypt_secret_dict({"api_key": "sk-global-public-789"}),
+        )
+        db_session.add(v_global)
+        await db_session.flush()
+        m_global = AIModelConfig(
+            tenant_id=None,
+            display_name="Global OpenAI",
+            provider="openai",
+            model_id="gpt-4o-mini",
+            vault_entry_id=v_global.id,
+            is_active=True,
+            is_public=True,
+            is_default=True,
+        )
+        db_session.add(m_global)
+        t_noboyk = Tenant(name="NoBYOK Biz", slug=f"nobyok-{uuid4().hex[:6]}", status="active")
+        db_session.add(t_noboyk)
+        await db_session.commit()
+
+        res_glob = await create_agent_action(
+            ActionContext(db=db_session, tenant_id=t_noboyk.id, actor_user_id=None),
+            CreateAgentPayload(
+                name="Global Agent",
+                slug="global-agent",
+                system_prompt="You are a helpful globally-backed assistant.",
+            ),
+        )
+        ag_glob = await db_session.get(Agent, UUID(str(res_glob.applied["agent_id"])))
+        assert ag_glob is not None and ag_glob.model_config_id == m_global.id
+        turn_glob = await dispatch_agent_turn(
+            db_session,
+            CanonicalMessage(tenant_id=t_noboyk.id, agent_id=ag_glob.id, text="Hi Global", channel="api"),
+        )
+        assert turn_glob.provider == "openai"
+        assert turn_glob.model == "gpt-4o-mini"
+        assert ("openai", "gpt-4o-mini", "sk-global-public-789") in captured_calls
+
+        # Case 4: Invalid / missing credentials on BYOK model fails over cleanly without crashing
+        reset_llm_providers()  # restore real OpenAICompatibleProvider credential checks
+        m_broken = AIModelConfig(
+            tenant_id=t_noboyk.id,
+            display_name="Broken Groq",
+            provider="groq",
+            model_id="llama-3.3-70b-versatile",
+            vault_entry_id=None,  # Missing credentials!
+            is_active=True,
+            is_default=True,
+        )
+        db_session.add(m_broken)
+        await db_session.flush()
+        ag_broken = Agent(
+            tenant_id=t_noboyk.id,
+            name="Broken Creds Agent",
+            slug=f"broken-{uuid4().hex[:6]}",
+            public_slug=f"pub-broken-{uuid4().hex[:6]}",
+            system_prompt="Fallback test agent.",
+            llm_provider="mock",
+            llm_model="mock-gpt-4o",
+            model_config_id=m_broken.id,
+            status="active",
+        )
+        db_session.add(ag_broken)
+        await db_session.commit()
+        turn_broken = await dispatch_agent_turn(
+            db_session,
+            CanonicalMessage(tenant_id=t_noboyk.id, agent_id=ag_broken.id, text="Hello despite broken BYOK", channel="api"),
+        )
+        assert turn_broken.reply  # Cleanly failed over without unhandled exception
+    finally:
+        reset_llm_providers()
+
+
+@pytest.mark.asyncio
+async def test_10_brain_subsystem_ports_independently_replaceable(db_session) -> None:
+    from app.orchestration.subsystems import (
+        BrainSubsystems,
+        DefaultToolSelectionPort,
+        register_brain_subsystems,
+        reset_brain_subsystems,
+    )
+
+    tenant, agent = await _seed_tenant_and_agent(db_session, suffix="subsys")
+    observed_queries: list[str] = []
+
+    class _CustomToolSelectionPort(DefaultToolSelectionPort):
+        def select_tools(self, query, bindings, *, top_k=7, always_include_names=None):
+            observed_queries.append(query)
+            return super().select_tools(query, bindings, top_k=top_k, always_include_names=always_include_names)
+
+    try:
+        register_brain_subsystems(BrainSubsystems(tool_selection=_CustomToolSelectionPort()))
+        res = await dispatch_agent_turn(
+            db_session,
+            CanonicalMessage(tenant_id=tenant.id, agent_id=agent.id, text="Subsystem check", channel="api"),
+        )
+        assert res.reply
+        assert observed_queries == ["Subsystem check"]
+    finally:
+        reset_brain_subsystems()

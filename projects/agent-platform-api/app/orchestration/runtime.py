@@ -7,11 +7,7 @@ from uuid import UUID
 from app.contacts.service import upsert_contact
 from app.core.cache import faq_cache
 from app.core.guardrails import check_prompt_injection
-from app.customers.service import (
-    build_customer_memory_prompt,
-    get_or_create_customer_profile,
-    update_customer_memories,
-)
+from app.customers.service import get_or_create_customer_profile
 from app.database.models import (
     Agent,
     AgentKnowledgeBase,
@@ -21,19 +17,16 @@ from app.database.models import (
     TenantUsageQuota,
 )
 from app.llm.base import ChatMessage
-from app.llm.factory import resolve_llm_with_failover
 from app.orchestration.contracts import CanonicalMessage, CanonicalResponse, QuotaExceededError
 from app.orchestration.planner import classify_intent_route
-from app.rag.pipeline import run_rag_pipeline
+from app.orchestration.subsystems import get_brain_subsystems
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 from app.realtime.ws_manager import realtime_hub
-from app.tools.discovery import _tokenize, discover_relevant_tools, infer_intent_groups, search_tools_catalog
+from app.tools.discovery import _tokenize, infer_intent_groups, search_tools_catalog
 from app.tools.policy import requires_tool_confirmation
-from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
-from app.workflows.conversational_flow import advance_conversation_flow
 
 # Customizable fallback message when a Global/Superadmin LLM key fails.
 # Tenant BYOK models show the direct LLM provider error message instead.
@@ -470,18 +463,19 @@ async def _run_agent_turn_impl(
             blocked_by_guardrail=True,
         )
 
+    subsystems = get_brain_subsystems()
     role_limits = dict(role_row.limits_json or {}) if role_row else {"can_modify_rag": False, "can_delete_records": False}
     role_display_name = role_row.display_name if role_row else user_role.replace("_", " ").title()
 
     # Collect dynamic tools (Plugins + OpenAPI + MCP) strictly capped by TenantRole limits
-    tool_bindings = await collect_agent_tools(
+    tool_bindings = await subsystems.tool_selection.collect_tools(
         db,
         tenant_id=msg.tenant_id,
         agent_id=agent.id,
         audience_role=user_role,
         role_limits=role_limits,
     )
-    tool_specs = discover_relevant_tools(
+    tool_specs = subsystems.tool_selection.select_tools(
         msg.text,
         tool_bindings,
         top_k=7,
@@ -573,24 +567,17 @@ async def _run_agent_turn_impl(
         ChatMessage(role="system", content=TRUTH_PRECEDENCE_INSTRUCTION),
     ]
 
-    mem_prompt = build_customer_memory_prompt(customer_profile)
+    mem_prompt = subsystems.context_memory.build_customer_prompt(customer_profile)
     if mem_prompt:
         llm_messages.append(ChatMessage(role="system", content=mem_prompt))
 
-    from app.orchestration.working_memory import (
-        format_working_memory_prompt,
-        load_conversation_working_memory,
-        merge_working_memory,
-        save_conversation_working_memory,
-    )
-
-    working_mem = await load_conversation_working_memory(db, conversation_id=conversation.id)
-    wm_prompt = format_working_memory_prompt(working_mem)
+    working_mem = await subsystems.context_memory.load_working_memory(db, conversation_id=conversation.id)
+    wm_prompt = subsystems.context_memory.format_working_memory(working_mem)
     if wm_prompt:
         llm_messages.append(ChatMessage(role="system", content=wm_prompt))
 
     # Advance stateful role-scoped Conversation Flow (persists FlowRun node & state)
-    flow_ctx = await advance_conversation_flow(
+    flow_ctx = await subsystems.workflow.advance_flow(
         db,
         tenant_id=msg.tenant_id,
         agent_id=agent.id,
@@ -630,7 +617,7 @@ async def _run_agent_turn_impl(
     kb_res = await db.execute(kb_stmt)
     kb_ids = list(kb_res.scalars().all())
     history_user_texts = [h.content for h in history if h.role == "user"]
-    rag_res = await run_rag_pipeline(
+    rag_res = await subsystems.knowledge.retrieve(
         db,
         tenant_id=msg.tenant_id,
         knowledge_base_ids=kb_ids,
@@ -652,7 +639,7 @@ async def _run_agent_turn_impl(
         )
     )
 
-    from app.autopilot.capability_resolver import check_honesty_violation, extract_successful_live_tools
+    from app.autopilot.capability_resolver import extract_successful_live_tools  # noqa: F401
     from app.database.models import CapabilityMatrixEntry, Tenant
     from app.orchestration.context import build_layered_context
 
@@ -754,7 +741,7 @@ async def _run_agent_turn_impl(
     model_tier = "fast" if word_count <= ((sched_cfg.short_query_max_words if sched_cfg else 15) or 15) else "deep"
 
     started = time.perf_counter()
-    llm_chain = await resolve_llm_with_failover(
+    llm_chain = await subsystems.reasoning.resolve_models(
         db,
         primary_model_config_id=chosen_model_id,
         fallback_model_ids=list(getattr(sched_cfg, "fallback_model_ids_json", None) or []),
@@ -944,7 +931,7 @@ async def _run_agent_turn_impl(
                         actions_performed.append({"tool_name": tc.name, "status": "awaiting_confirmation"})
                     else:
                         try:
-                            tool_out = await execute_unified_tool(
+                            tool_out = await subsystems.tool_execution.execute(
                                 db,
                                 tenant_id=msg.tenant_id,
                                 agent_id=agent.id,
@@ -995,12 +982,11 @@ async def _run_agent_turn_impl(
             final_reply = "I have processed your request and escalated any remaining steps to our team so nothing is missed."
 
     if capability_matrix_rows and not llm_error_occurred:
-        live_tools_executed = extract_successful_live_tools(actions_performed)
-        violated, safe_reply = check_honesty_violation(
+        violated, safe_reply = subsystems.response_guard.check_response(
             reply=final_reply,
             user_text=msg.text,
             entries=capability_matrix_rows,
-            live_tools_executed=live_tools_executed,
+            actions_performed=actions_performed,
         )
         if violated and safe_reply:
             final_reply = safe_reply
@@ -1064,37 +1050,16 @@ async def _run_agent_turn_impl(
         },
     )
     db.add(assistant_msg)
-    update_customer_memories(
-        customer_profile, user_text=msg.text, assistant_reply=final_reply
-    )
-    # Persist structured per-conversation Working Memory (slots, active quote/lead, campaign_code)
-    from app.orchestration.planner import extract_entities_from_text
-
-    extracted_slots = extract_entities_from_text(msg.text)
-    quote_id_found: str | None = None
-    quote_num_found: str | None = None
-    lead_id_found: str | None = None
-    for act in actions_performed:
-        ares = act.get("result")
-        if isinstance(ares, dict):
-            if ares.get("quote_number"):
-                quote_num_found = str(ares["quote_number"])
-                quote_id_found = str(ares.get("id") or ares.get("quotation_id") or "") or quote_id_found
-            if ares.get("lead_id") or ares.get("lead_record_id"):
-                lead_id_found = str(ares.get("lead_id") or ares.get("lead_record_id"))
-    updated_wm = merge_working_memory(
-        working_mem,
-        slots=extracted_slots,
-        active_lead_id=lead_id_found,
-        active_quotation_id=quote_id_found,
-        active_quote_number=quote_num_found,
-        campaign_code=str((msg.metadata or {}).get("campaign_code") or "") or None,
-    )
-    await save_conversation_working_memory(
+    await subsystems.context_memory.save_turn_memory(
         db,
         tenant_id=msg.tenant_id,
         conversation_id=conversation.id,
-        memory=updated_wm,
+        customer_profile=customer_profile,
+        working_mem=working_mem,
+        user_text=msg.text,
+        assistant_reply=final_reply,
+        actions_performed=actions_performed,
+        campaign_code=str((msg.metadata or {}).get("campaign_code") or "") or None,
     )
     if quota is not None:
         quota.tokens_used += total_in + total_out
