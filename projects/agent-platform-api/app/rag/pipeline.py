@@ -3,7 +3,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
-from app.rag.retriever import RetrievedChunk, hybrid_search
+from app.rag.contracts import RetrievedChunk, get_vector_retriever
+from app.rag.retriever import hybrid_search
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -81,13 +82,23 @@ async def run_rag_pipeline(
             low_confidence=False,
         )
 
-    hits = await hybrid_search(
-        db,
-        tenant_id=tenant_id,
-        knowledge_base_ids=knowledge_base_ids,
-        query=rewritten,
-        top_k=cfg.top_k,
-    )
+    retriever = get_vector_retriever()
+    if retriever is not None:
+        hits = await retriever.search(
+            db,
+            tenant_id=tenant_id,
+            knowledge_base_ids=knowledge_base_ids,
+            query=rewritten,
+            top_k=cfg.top_k,
+        )
+    else:
+        hits = await hybrid_search(
+            db,
+            tenant_id=tenant_id,
+            knowledge_base_ids=knowledge_base_ids,
+            query=rewritten,
+            top_k=cfg.top_k,
+        )
 
     if not hits:
         return RagPipelineResult(

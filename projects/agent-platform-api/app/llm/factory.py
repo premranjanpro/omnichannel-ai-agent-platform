@@ -1,11 +1,14 @@
+from collections.abc import Callable
 from uuid import UUID
 
 from app.core.config import get_settings
 from app.core.vault import decrypt_secret_dict
 from app.database.models import AIModelConfig, SecretVaultEntry
+from app.llm.anthropic_adapter import AnthropicProvider
 from app.llm.base import LLMProvider
 from app.llm.mock_adapter import MockLLMProvider
 from app.llm.openai_compatible_adapter import OpenAICompatibleProvider
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 DEFAULT_BASE_URLS = {
@@ -18,6 +21,55 @@ DEFAULT_BASE_URLS = {
     "vllm": "http://localhost:8008/v1",
 }
 
+LLMProviderBuilder = Callable[[str, str, str], LLMProvider]
+_LLM_PROVIDER_REGISTRY: dict[str, LLMProviderBuilder] = {}
+
+
+def _build_mock_provider(_name: str, _api_key: str, _base_url: str) -> LLMProvider:
+    return MockLLMProvider()
+
+
+def _build_openai_compatible_provider(name: str, api_key: str, base_url: str) -> LLMProvider:
+    return OpenAICompatibleProvider(provider_name=name, api_key=api_key, base_url=base_url)
+
+
+def _build_anthropic_provider(_name: str, api_key: str, base_url: str) -> LLMProvider:
+    if not api_key:
+        raise ValueError("API key is required for provider 'anthropic'")
+    return AnthropicProvider(api_key=api_key, base_url=base_url or DEFAULT_BASE_URLS["anthropic"])
+
+
+def _init_default_llm_providers() -> None:
+    if _LLM_PROVIDER_REGISTRY:
+        return
+    _LLM_PROVIDER_REGISTRY["mock"] = _build_mock_provider
+    _LLM_PROVIDER_REGISTRY["anthropic"] = _build_anthropic_provider
+    for name in ("openai", "groq", "openrouter", "gemini", "ollama", "vllm", "local", "custom"):
+        _LLM_PROVIDER_REGISTRY[name] = _build_openai_compatible_provider
+
+
+def register_llm_provider(provider_name: str, builder: LLMProviderBuilder) -> None:
+    """Register or replace an LLM provider adapter builder by provider name."""
+    _init_default_llm_providers()
+    _LLM_PROVIDER_REGISTRY[provider_name.strip().lower()] = builder
+
+
+def unregister_llm_provider(provider_name: str) -> None:
+    """Remove a registered LLM provider adapter."""
+    _init_default_llm_providers()
+    _LLM_PROVIDER_REGISTRY.pop(provider_name.strip().lower(), None)
+
+
+def list_llm_providers() -> list[str]:
+    _init_default_llm_providers()
+    return sorted(_LLM_PROVIDER_REGISTRY.keys())
+
+
+def reset_llm_providers() -> None:
+    """Reset the LLM provider registry to built-in defaults (useful in tests)."""
+    _LLM_PROVIDER_REGISTRY.clear()
+    _init_default_llm_providers()
+
 
 def get_llm_provider(
     provider_name: str | None = None,
@@ -25,26 +77,69 @@ def get_llm_provider(
     api_key_override: str | None = None,
     base_url_override: str | None = None,
 ) -> LLMProvider:
-    """Resolve an LLMProvider instance from explicit config or environment settings."""
+    """Resolve an LLMProvider instance from the provider registry or environment settings."""
+    _init_default_llm_providers()
     settings = get_settings()
     selected = (provider_name or settings.llm_provider or "mock").strip().lower()
 
-    if selected == "mock":
-        return MockLLMProvider()
+    builder = _LLM_PROVIDER_REGISTRY.get(selected)
+    if selected == "mock" and builder is not None:
+        return builder(selected, "", "")
 
     base_url = (base_url_override or "").strip() or settings.llm_base_url or DEFAULT_BASE_URLS.get(selected, "")
     api_key = api_key_override if api_key_override is not None else settings.llm_api_key
 
-    if not base_url:
-        raise ValueError(f"Unsupported LLM provider '{selected}' without base_url")
-    if selected not in {"ollama", "vllm", "local", "custom"} and not api_key:
-        raise ValueError(f"API key is required for provider '{selected}'")
+    if builder is None:
+        raise ValueError(f"Unsupported LLM provider '{selected}'")
 
-    return OpenAICompatibleProvider(
-        provider_name=selected,
-        api_key=api_key,
-        base_url=base_url,
+    if selected != "mock":
+        if not base_url and builder is _build_openai_compatible_provider:
+            raise ValueError(f"Unsupported LLM provider '{selected}' without base_url")
+        if (
+            selected not in {"ollama", "vllm", "local", "custom"}
+            and not api_key
+            and builder is _build_openai_compatible_provider
+        ):
+            raise ValueError(f"API key is required for provider '{selected}'")
+
+    return builder(selected, api_key or "", base_url)
+
+
+async def get_default_public_global_model(db: AsyncSession) -> AIModelConfig | None:
+    """Return the Superadmin's default active+public global model (or latest active+public)."""
+    res = await db.execute(
+        select(AIModelConfig)
+        .where(
+            AIModelConfig.tenant_id.is_(None),
+            AIModelConfig.is_active.is_(True),
+            AIModelConfig.is_public.is_(True),
+        )
+        .order_by(desc(AIModelConfig.is_default), desc(AIModelConfig.created_at))
+        .limit(1)
     )
+    return res.scalar_one_or_none()
+
+
+async def get_preferred_model_for_tenant(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID | None,
+) -> AIModelConfig | None:
+    """Prefer the tenant's active BYOK default model, falling back to the global public default."""
+    if tenant_id is not None:
+        tenant_res = await db.execute(
+            select(AIModelConfig)
+            .where(
+                AIModelConfig.tenant_id == tenant_id,
+                AIModelConfig.is_active.is_(True),
+            )
+            .order_by(desc(AIModelConfig.is_default), desc(AIModelConfig.created_at))
+            .limit(1)
+        )
+        tenant_model = tenant_res.scalar_one_or_none()
+        if tenant_model is not None:
+            return tenant_model
+    return await get_default_public_global_model(db)
 
 
 async def resolve_llm_from_config(
@@ -125,8 +220,6 @@ async def resolve_llm_with_failover(
         await _try_append_config(fid)
 
     if include_superadmin_default:
-        from app.models_registry.router import get_default_public_global_model
-
         default_global = await get_default_public_global_model(db)
         if default_global is not None:
             await _try_append_config(default_global.id)

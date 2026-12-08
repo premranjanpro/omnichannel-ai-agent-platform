@@ -29,9 +29,13 @@ class MockLLMProvider(LLMProvider):
             raw = tool_msgs[-1]
             try:
                 parsed = json.loads(raw)
+                if isinstance(parsed, dict) and isinstance(parsed.get("untrusted_tool_output"), dict):
+                    parsed = parsed["untrusted_tool_output"]
                 reaction = str(parsed.get("ai_reaction_instruction") or "").strip()
                 res_data = parsed.get("result")
-                if isinstance(res_data, dict):
+                if res_data is None and isinstance(parsed, dict):
+                    res_data = {k: v for k, v in parsed.items() if k not in {"ai_reaction_instruction", "security_note"}}
+                if isinstance(res_data, dict) and res_data:
                     summary = ", ".join(f"{k}: {v}" for k, v in list(res_data.items())[:6])
                     if reaction:
                         return f"{reaction} ({summary})"

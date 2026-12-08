@@ -62,7 +62,7 @@ def test_ssrf_resolve_and_pin_url() -> None:
     with pytest.raises(SSRFBlockedError):
         resolve_and_pin_url("http://169.254.169.254/latest/meta-data")
     # Public hostname resolving to a private IP is blocked
-    with patch("app.tools.ssrf.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.0.0.5", 443))]):
+    with patch("app.core.ssrf.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("10.0.0.5", 443))]):
         with pytest.raises(SSRFBlockedError, match="disallowed IP"):
             resolve_and_pin_url("https://rebind.example.com/hook")
 

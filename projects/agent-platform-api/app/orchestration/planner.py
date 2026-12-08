@@ -29,6 +29,7 @@ _FROM_TO_RE = re.compile(
 )
 _DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4}|today|tomorrow)\b", re.IGNORECASE)
 _PASSENGERS_RE = re.compile(r"\b(\d{1,2})\s*(?:passengers?|pax|people|persons?|guests?|seats?|units?|qty|items?)\b", re.IGNORECASE)
+_VEHICLE_TYPE_RE = re.compile(r"\b(sedan|suv|hatchback|innova|tempo|mini|prime|luxury)\b", re.IGNORECASE)
 _PHONE_RE = re.compile(r"(?:\+?\d[\d\-\s]{8,14}\d)")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
@@ -94,6 +95,13 @@ def extract_entities_from_text(
         entities.setdefault("passengers", pax)
         entities.setdefault("guests", pax)
         entities.setdefault("seats", pax)
+
+    m_veh = _VEHICLE_TYPE_RE.search(raw)
+    if m_veh:
+        veh = m_veh.group(1).lower()
+        entities.setdefault("vehicle_type", veh)
+        entities.setdefault("cab_type", veh)
+        entities.setdefault("car_type", veh)
 
     for k, v in _extract_domain_adapter_slots(raw, entities.get("domain_adapter")).items():
         entities.setdefault(k, v)

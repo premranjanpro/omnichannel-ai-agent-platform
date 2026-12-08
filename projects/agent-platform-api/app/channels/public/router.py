@@ -3,6 +3,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import jwt
+from app.channels.contracts import build_ui_cards as _build_ui_cards
 from app.channels.public.customer_auth import (
     create_customer_token,
     customer_otp_store,
@@ -26,7 +27,8 @@ from app.database.models import (
     VoiceChannel,
 )
 from app.database.session import get_db, set_tenant_rls_context
-from app.orchestration.runtime import CanonicalMessage, QuotaExceededError, run_agent_turn
+from app.orchestration.contracts import CanonicalMessage, QuotaExceededError
+from app.orchestration.interfaces import dispatch_agent_turn
 from app.realtime.ws_manager import realtime_hub
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -85,51 +87,6 @@ async def _resolve_public_agent(db: AsyncSession, public_slug: str) -> tuple[Age
     return agent, tenant
 
 
-def _build_ui_cards(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    cards: list[dict[str, Any]] = []
-    for act in actions:
-        plugin_id = act.get("plugin_id")
-        tool_name = act.get("tool_name")
-        res = act.get("result") or {}
-        if plugin_id == "google-calendar" and isinstance(res, dict) and res.get("event_id"):
-            cards.append(
-                {
-                    "type": "calendar_event",
-                    "title": res.get("summary") or f"Calendar ({tool_name})",
-                    "status": res.get("status", "confirmed"),
-                    "event_id": res.get("event_id"),
-                    "link": res.get("html_link"),
-                }
-            )
-        elif plugin_id == "razorpay-payments" and isinstance(res, dict) and res.get("short_url"):
-            cards.append(
-                {
-                    "type": "payment_link",
-                    "title": f"Pay INR {res.get('amount_inr')}",
-                    "status": res.get("status", "created"),
-                    "link": res.get("short_url"),
-                }
-            )
-        elif isinstance(res, dict) and res.get("quote_number"):
-            cards.append(
-                {
-                    "type": "quotation",
-                    "title": f"Quote {res.get('quote_number')} (INR {int(res.get('total_minor', 0)) / 100.0:,.2f})",
-                    "status": str(res.get("status", "quoted")),
-                    "link": res.get("payment_url") or "",
-                    "pdf_url": res.get("pdf_url") or "",
-                }
-            )
-        elif isinstance(res, dict) and res.get("invoice_number"):
-            cards.append(
-                {
-                    "type": "invoice",
-                    "title": f"Invoice {res.get('invoice_number')}",
-                    "status": str(res.get("status", "paid")),
-                    "pdf_url": res.get("pdf_url") or "",
-                }
-            )
-    return cards
 
 
 def _build_ui_blocks(actions: list[dict[str, Any]], user_message: str) -> list[dict[str, Any]]:
@@ -518,7 +475,7 @@ async def public_chat(
     if clean_camp:
         metadata["campaign_code"] = clean_camp
     try:
-        res = await run_agent_turn(
+        res = await dispatch_agent_turn(
             db,
             CanonicalMessage(
                 tenant_id=tenant.id,
@@ -964,7 +921,7 @@ async def public_voice_call_turn(
 ) -> dict[str, Any]:
     """Process one spoken user turn during a public web voice call."""
     agent, tenant = await _resolve_public_agent(db, public_slug)
-    res = await run_agent_turn(
+    res = await dispatch_agent_turn(
         db,
         CanonicalMessage(
             tenant_id=tenant.id,

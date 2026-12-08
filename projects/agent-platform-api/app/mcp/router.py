@@ -4,6 +4,7 @@ from uuid import UUID
 from app.auth.deps import AuthContext, require_tenant
 from app.core.config import get_settings
 from app.core.rbac import require_action
+from app.core.ssrf import SSRFBlockedError, validate_outbound_url
 from app.core.vault import encrypt_secret_dict
 from app.database.models import McpConnection, McpExecutionLog, SecretVaultEntry
 from app.database.session import get_db
@@ -12,7 +13,6 @@ from app.mcp.hub import (
     invoke_mcp_with_governance,
     refresh_mcp_connection,
 )
-from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select

@@ -509,7 +509,7 @@ async def ingest_website_url(
     import re
 
     import httpx
-    from app.tools.ssrf import SSRFBlockedError, validate_outbound_url
+    from app.core.ssrf import SSRFBlockedError, validate_outbound_url
 
     assert auth.tenant is not None
     kb_res = await db.execute(

@@ -4,6 +4,8 @@ from typing import Any
 from uuid import UUID
 
 from app.database.models import Flow, FlowRun
+from app.workflows.evaluator import eval_condition as _shared_eval_condition
+from app.workflows.evaluator import pick_next_node as _pick_next_node
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
@@ -52,20 +54,7 @@ def register_flow_node(node_type: str):
 
 
 def _eval_condition(state: dict[str, Any], cfg: dict[str, Any], user_message: str) -> bool:
-    var_name = str(cfg.get("variable", "last_message"))
-    op = str(cfg.get("operator", "contains"))
-    expected = str(cfg.get("value", ""))
-    actual = user_message if var_name == "last_message" else state.get(var_name, "")
-    if op == "equals":
-        return str(actual).strip().lower() == expected.strip().lower()
-    if op == "contains":
-        return expected.strip().lower() in str(actual or "").lower()
-    if op == "gt":
-        try:
-            return float(actual) > float(expected)
-        except (TypeError, ValueError):
-            return False
-    return bool(actual)
+    return _shared_eval_condition(state, cfg, user_message=user_message, default_var="last_message")
 
 
 @register_flow_node("trigger")
@@ -142,17 +131,7 @@ async def _handle_end(
     return FlowNodeOutcome(status="complete", prompt_hint=f"Final Step: {label}")
 
 
-def _pick_next_node(
-    edges: list[dict[str, Any]], current_id: str, edge_label: str | None
-) -> str | None:
-    outgoing = [e for e in edges if e.get("source") == current_id]
-    if not outgoing:
-        return None
-    if edge_label:
-        for e in outgoing:
-            if str(e.get("label", "")).strip().lower() == edge_label.lower():
-                return e.get("target")
-    return outgoing[0].get("target")
+# _pick_next_node imported from app.workflows.evaluator
 
 
 async def advance_conversation_flow(

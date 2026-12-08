@@ -7,7 +7,7 @@ from uuid import UUID
 from app.billing_cost.ledger import get_today_cost_inr, record_cost_entry
 from app.database.models import Tenant
 from app.llm.base import ChatMessage, LLMProvider
-from app.llm.factory import resolve_llm_with_failover
+from app.llm.factory import get_preferred_model_for_tenant, resolve_llm_with_failover
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -90,8 +90,6 @@ async def generate_structured(
 
     resolved_model_config_id = model_config_id
     if resolved_model_config_id is None and providers_override is None:
-        from app.models_registry.router import get_preferred_model_for_tenant
-
         preferred = await get_preferred_model_for_tenant(db, tenant_id=tenant_id)
         if preferred is not None:
             resolved_model_config_id = preferred.id

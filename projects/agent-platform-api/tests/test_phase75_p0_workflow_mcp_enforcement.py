@@ -87,7 +87,7 @@ async def test_mcp_agent_allowlist_role_and_tenant_boundary_enforcement(monkeypa
         )
         return {"ok": True}
 
-    monkeypatch.setattr("app.tools.unified_registry.invoke_mcp_with_governance", fake_invoke)
+    monkeypatch.setattr("app.mcp.tool_provider.invoke_mcp_with_governance", fake_invoke)
 
     async with test_session_factory() as db:
         t1 = Tenant(name="McpT1", slug=f"mcpt1-{uuid4().hex[:6]}", industry="cab", status="active")

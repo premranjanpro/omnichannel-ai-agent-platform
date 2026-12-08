@@ -23,7 +23,8 @@ from app.database.models import (
     VoiceChannel,
 )
 from app.database.session import get_db, set_tenant_rls_context
-from app.orchestration.runtime import CanonicalMessage, run_agent_turn
+from app.orchestration.contracts import CanonicalMessage
+from app.orchestration.interfaces import dispatch_agent_turn
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
@@ -393,7 +394,7 @@ async def voice_call_turn(
             detail=f"Cannot process turn for call in terminal/transferred state '{call.status}'",
         )
 
-    ai_res = await run_agent_turn(
+    ai_res = await dispatch_agent_turn(
         db,
         CanonicalMessage(
             tenant_id=tenant.id,

@@ -28,12 +28,6 @@ from app.database.models import (
     ToolExecution,
 )
 from app.database.session import set_tenant_rls_context
-from app.domains.registry import DOMAIN_ADAPTERS
-from app.email.dispatcher import dispatch_tenant_email
-from app.growth.service import publish_campaign_to_social
-from app.payments.service import create_dynamic_payment_link
-from app.rag.pipeline import RagPipelineConfig, run_rag_pipeline, sanitize_retrieved_content
-from app.tools.commerce_tools import execute_commerce_tool
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -211,6 +205,8 @@ async def read_mcp_resource(db: AsyncSession, ctx: McpTenantContext, uri: str) -
         }
 
     if uri == "business://records/schema":
+        from app.domains.registry import DOMAIN_ADAPTERS
+
         return {
             "common_table": "lead_records",
             "workflow_stages": [
@@ -476,6 +472,8 @@ async def call_mcp_tool(
     tid = ctx.tenant.id
 
     if tool_name == "search_knowledge":
+        from app.rag.pipeline import RagPipelineConfig, run_rag_pipeline, sanitize_retrieved_content
+
         _require_scope(ctx, "read")
         kbs = (await db.execute(select(KnowledgeBase).where(KnowledgeBase.tenant_id == tid))).scalars().all()
         if not kbs:
@@ -502,6 +500,8 @@ async def call_mcp_tool(
         }
 
     if tool_name == "get_catalog_and_rules":
+        from app.tools.commerce_tools import execute_commerce_tool
+
         _require_scope(ctx, "read")
         cat_res = await execute_commerce_tool(
             db,
@@ -518,10 +518,14 @@ async def call_mcp_tool(
         return {"catalog": cat_res, "rules": rule_res}
 
     if tool_name == "calculate_math":
+        from app.tools.commerce_tools import execute_commerce_tool
+
         _require_scope(ctx, "read")
         return await execute_commerce_tool(db, tenant_id=tid, tool_name="calculate_math", arguments=args)
 
     if tool_name == "query_records":
+        from app.tools.commerce_tools import execute_commerce_tool
+
         _require_scope(ctx, "read")
         return await execute_commerce_tool(db, tenant_id=tid, tool_name="query_business_records", arguments=args)
 
@@ -553,6 +557,8 @@ async def call_mcp_tool(
         return {"id": str(lead.id), "workflow_stage": lead.workflow_stage, "status": "saved"}
 
     if tool_name == "create_and_send_quotation":
+        from app.tools.commerce_tools import execute_commerce_tool
+
         _require_scope(ctx, "write")
         return await execute_commerce_tool(
             db,
@@ -562,6 +568,8 @@ async def call_mcp_tool(
         )
 
     if tool_name == "create_payment_link":
+        from app.payments.service import create_dynamic_payment_link
+
         _require_scope(ctx, "write")
         plink = await create_dynamic_payment_link(
             db,
@@ -733,6 +741,8 @@ async def call_mcp_tool(
         }
 
     if tool_name == "send_business_email":
+        from app.email.dispatcher import dispatch_tenant_email
+
         _require_scope(ctx, "write")
         return await dispatch_tenant_email(
             db,
@@ -743,6 +753,8 @@ async def call_mcp_tool(
         )
 
     if tool_name == "publish_social_campaign":
+        from app.growth.service import publish_campaign_to_social
+
         _require_scope(ctx, "write")
         camp = await db.get(GrowthCampaignLink, UUID(str(args["campaign_id"])))
         if camp is None or camp.tenant_id != tid:

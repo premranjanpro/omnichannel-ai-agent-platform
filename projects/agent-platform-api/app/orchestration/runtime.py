@@ -1,7 +1,6 @@
 import json
 import logging
 import time
-from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
@@ -23,6 +22,7 @@ from app.database.models import (
 )
 from app.llm.base import ChatMessage
 from app.llm.factory import resolve_llm_with_failover
+from app.orchestration.contracts import CanonicalMessage, CanonicalResponse, QuotaExceededError
 from app.orchestration.planner import classify_intent_route
 from app.rag.pipeline import run_rag_pipeline
 from sqlalchemy import select
@@ -72,37 +72,7 @@ def _extract_llm_provider_error(exc: Exception) -> str:
     return str(exc)[:500]
 
 
-@dataclass
-class CanonicalMessage:
-    tenant_id: UUID
-    agent_id: UUID
-    text: str
-    channel: str = "api"
-    external_user_id: str | None = None
-    conversation_id: UUID | None = None
-    reply_to_message_id: UUID | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
-
-
-@dataclass
-class CanonicalResponse:
-    conversation_id: UUID
-    message_id: UUID
-    reply: str
-    channel: str
-    provider: str
-    model: str
-    input_tokens: int
-    output_tokens: int
-    latency_ms: int
-    citations: list[dict[str, Any]] = field(default_factory=list)
-    actions_performed: list[dict[str, Any]] = field(default_factory=list)
-    paused_for_human: bool = False
-    cache_hit: bool = False
-    blocked_by_guardrail: bool = False
-    rag_confidence: float = 0.0
-    rag_low_confidence: bool = False
-    flow_state: dict[str, Any] = field(default_factory=dict)
+# CanonicalMessage, CanonicalResponse, and QuotaExceededError live in app.orchestration.contracts
 
 
 async def _handle_dag_turn(
@@ -288,8 +258,7 @@ async def _handle_dag_turn(
     return False, ""
 
 
-class QuotaExceededError(ValueError):
-    """Raised when a tenant exceeds its configured token quota."""
+# QuotaExceededError imported from app.orchestration.contracts
 
 
 async def run_agent_turn(

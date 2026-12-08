@@ -1,4 +1,3 @@
-import re
 import time
 from typing import Any
 from uuid import UUID, uuid4
@@ -13,19 +12,34 @@ from app.database.models import (
     Flow,
     FlowRun,
 )
-from app.email.service import create_email_draft_with_approval
-from app.orchestration.runtime import CanonicalMessage, run_agent_turn
+from app.orchestration.contracts import CanonicalMessage
+from app.orchestration.interfaces import dispatch_agent_turn
 from app.tools.executor import execute_api_tool
 from app.tools.policy import (
     compute_approval_payload_hash,
     evaluate_tool_policy,
     requires_tool_confirmation,
 )
+from app.workflows.evaluator import (
+    eval_condition as _eval_condition,
+)
+from app.workflows.evaluator import (
+    interpolate_value as _interpolate,
+)
+from app.workflows.evaluator import (
+    lookup_path as _lookup_path,
+)
+from app.workflows.evaluator import (
+    pick_next_node as _next_node_id,
+)
+from app.workflows.evaluator import (
+    resolve_condition_spec as _resolve_condition_spec,
+)
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-_TEMPLATE_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}")
+# Condition evaluation, interpolation, and edge routing live in app.workflows.evaluator
 SUPPORTED_NODE_TYPES = {
     "trigger",
     "ask_input",
@@ -37,122 +51,6 @@ SUPPORTED_NODE_TYPES = {
     "end",
 }
 _RETRYABLE_TOOL_STATUSES = {"error", "timeout", "http_error"}
-
-
-def _lookup_path(state: dict[str, Any], dotted: str) -> Any:
-    cur: Any = state
-    for part in dotted.split("."):
-        if isinstance(cur, dict) and part in cur:
-            cur = cur[part]
-        else:
-            return ""
-    return cur
-
-
-def _interpolate(val: Any, state: dict[str, Any]) -> Any:
-    if isinstance(val, str):
-        full_match = _TEMPLATE_RE.fullmatch(val.strip())
-        if full_match:
-            resolved = _lookup_path(state, full_match.group(1))
-            return resolved if resolved != "" else val
-        return _TEMPLATE_RE.sub(lambda m: str(_lookup_path(state, m.group(1))), val)
-    if isinstance(val, dict):
-        return {k: _interpolate(v, state) for k, v in val.items()}
-    if isinstance(val, list):
-        return [_interpolate(v, state) for v in val]
-    return val
-
-
-_EXPR_RE = re.compile(
-    r"^\s*([a-zA-Z0-9_.]+)\s*(==|!=|>=|<=|>|<|contains|in)\s*(.+?)\s*$"
-)
-
-
-def _strip_literal(raw: str) -> Any:
-    s = raw.strip()
-    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
-        return s[1:-1]
-    low = s.lower()
-    if low == "true":
-        return True
-    if low == "false":
-        return False
-    try:
-        return float(s) if "." in s else int(s)
-    except ValueError:
-        return s
-
-
-def _resolve_condition_spec(cfg: dict[str, Any]) -> tuple[str, str, Any]:
-    var_name = str(cfg.get("variable") or "").strip()
-    op = str(cfg.get("operator") or "").strip().lower()
-    expected = cfg.get("value")
-    if not var_name and cfg.get("conditionExpr"):
-        m = _EXPR_RE.match(str(cfg["conditionExpr"]))
-        if m:
-            var_name = m.group(1)
-            op = m.group(2).lower()
-            expected = _strip_literal(m.group(3))
-        else:
-            var_name = str(cfg["conditionExpr"]).strip()
-            op = op or "truthy"
-    return var_name, (op or "equals"), expected
-
-
-def _eval_condition(state: dict[str, Any], cfg: dict[str, Any]) -> bool:
-    var_name, op, expected = _resolve_condition_spec(cfg)
-    actual = _lookup_path(state, var_name) if "." in var_name else state.get(var_name)
-    op_map = {
-        "==": "equals",
-        "eq": "equals",
-        "!=": "neq",
-        "not_equals": "neq",
-        ">": "gt",
-        ">=": "gte",
-        "<": "lt",
-        "<=": "lte",
-    }
-    norm_op = op_map.get(op, op)
-    if norm_op == "equals":
-        return str(actual).lower() == str(expected).lower()
-    if norm_op == "neq":
-        return str(actual).lower() != str(expected).lower()
-    if norm_op == "contains":
-        return str(expected).lower() in str(actual or "").lower()
-    if norm_op == "in":
-        items = [x.strip().lower() for x in str(expected or "").split(",") if x.strip()]
-        return str(actual or "").strip().lower() in items
-    if norm_op in {"gt", "gte", "lt", "lte"}:
-        try:
-            a_num = float(actual)
-            e_num = float(expected)
-        except (TypeError, ValueError):
-            return False
-        if norm_op == "gt":
-            return a_num > e_num
-        if norm_op == "gte":
-            return a_num >= e_num
-        if norm_op == "lt":
-            return a_num < e_num
-        return a_num <= e_num
-    if norm_op == "not_empty":
-        return actual is not None and str(actual).strip() != ""
-    if norm_op == "empty":
-        return actual is None or str(actual).strip() == ""
-    return bool(actual)
-
-
-def _next_node_id(edges: list[dict[str, Any]], current_id: str, next_edge_label: str | None) -> str | None:
-    outgoing = [e for e in edges if e.get("source") == current_id]
-    if not outgoing:
-        return None
-    if next_edge_label is not None:
-        matched_edge = next(
-            (e for e in outgoing if str(e.get("label", "")).lower() == next_edge_label),
-            outgoing[0],
-        )
-        return matched_edge.get("target")
-    return outgoing[0].get("target")
 
 
 def validate_flow_graph(
@@ -461,7 +359,7 @@ async def _run_from_node(
                     state,
                 )
             )
-            res = await run_agent_turn(
+            res = await dispatch_agent_turn(
                 db,
                 CanonicalMessage(
                     tenant_id=flow.tenant_id,
@@ -545,127 +443,167 @@ async def _run_from_node(
                 row = t_res.first()
 
             if row is None:
-                # Try resolving as an approved MCP tool from the tenant's federated MCP catalog
-                from app.database.models import McpConnection
-                from app.mcp.hub import get_federated_mcp_catalog, invoke_mcp_with_governance
+                # Resolve via the unified ToolExecutionService contract (MCP, Plugin, Builtin, or custom ToolProviders)
+                from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
 
-                clean_mcp_name = tool_name.split(":", 1)[1] if tool_name.startswith("mcp:") else tool_name
-                mcp_catalog = await get_federated_mcp_catalog(db, tenant_id=flow.tenant_id)
-                mcp_item = next(
+                clean_tool_name = tool_name.split(":", 1)[1] if tool_name.startswith("mcp:") else tool_name
+                all_bindings = (
+                    await collect_agent_tools(
+                        db,
+                        tenant_id=flow.tenant_id,
+                        agent_id=flow.agent_id,
+                        audience_role=flow.audience_role or "all",
+                        respect_agent_allowlist=False,
+                    )
+                    if flow.tenant_id and flow.agent_id
+                    else {}
+                )
+                matched_binding = next(
                     (
-                        it
-                        for it in (mcp_catalog.get("tools") or [])
-                        if it.get("status") == "approved"
+                        b
+                        for b_key, b in all_bindings.items()
+                        if (not tool_source or b.kind == tool_source)
                         and (
-                            it.get("fq_name") == tool_name
-                            or it.get("fq_name") == clean_mcp_name
-                            or it.get("name") == tool_name
-                            or it.get("name") == clean_mcp_name
+                            b_key == tool_name
+                            or b_key == clean_tool_name
+                            or b.raw_tool_name == tool_name
+                            or b.raw_tool_name == clean_tool_name
                         )
                     ),
                     None,
                 )
-                if mcp_item is not None:
-                    mcp_conn = await db.get(McpConnection, UUID(str(mcp_item["server_id"])))
-                    if mcp_conn is not None and mcp_conn.tenant_id == flow.tenant_id:
-                        mcp_confirmed = bool(state.get("approval_request_id"))
-                        mcp_res = await invoke_mcp_with_governance(
-                            db,
-                            conn=mcp_conn,
-                            kind="tool",
-                            target_name=str(mcp_item["name"]),
-                            arguments=args if isinstance(args, dict) else {},
-                            confirmed=mcp_confirmed,
-                            caller_tenant_id=flow.tenant_id,
+                if matched_binding is not None:
+                    is_confirmed = bool(state.get("approval_request_id"))
+                    tool_out = await execute_unified_tool(
+                        db,
+                        tenant_id=flow.tenant_id,
+                        agent_id=flow.agent_id,
+                        conversation_id=run.conversation_id,
+                        binding=matched_binding,
+                        arguments=args if isinstance(args, dict) else {},
+                        caller_role=flow.audience_role or "operator",
+                        server_approved=is_confirmed,
+                        idempotency_key=f"flow:{run.id}:{current_id}",
+                        transport=transport,
+                        respect_agent_allowlist=False,
+                    )
+                    if isinstance(tool_out, dict) and tool_out.get("confirmation_required"):
+                        p_hash = compute_approval_payload_hash(matched_binding.raw_tool_name, args)
+                        appr = ApprovalRequest(
+                            tenant_id=flow.tenant_id,
+                            agent_id=flow.agent_id,
+                            conversation_id=run.conversation_id,
+                            flow_run_id=run.id,
+                            action_type="tool_call",
+                            payload_json={
+                                "tool_name": matched_binding.raw_tool_name,
+                                "arguments": args,
+                                "node_id": current_id,
+                            },
+                            payload_hash=p_hash,
+                            idempotency_key=f"flow-tool:{run.id}:{current_id}:{uuid4().hex[:8]}",
+                            status="pending",
                         )
-                        if mcp_res.get("confirmation_required"):
-                            p_hash = compute_approval_payload_hash(str(mcp_item["name"]), args)
-                            appr = ApprovalRequest(
-                                tenant_id=flow.tenant_id,
-                                flow_run_id=run.id,
-                                tool_name=str(mcp_item["name"]),
-                                arguments_json=args,
-                                payload_hash=p_hash,
-                                status="pending",
-                            )
-                            db.add(appr)
-                            await db.flush()
-                            state["approval_request_id"] = str(appr.id)
-                            trace.append(
-                                {
-                                    "node_id": current_id,
-                                    "type": "call_tool",
-                                    "tool_name": str(mcp_item["name"]),
-                                    "tool_source": "mcp",
-                                    "approval_request_id": str(appr.id),
-                                    "status": "waiting_approval",
-                                }
-                            )
-                            return await _pause_for_status(
-                                db,
-                                run=run,
-                                status_value="waiting_approval",
-                                current_id=current_id,
-                                state=state,
-                                trace=trace,
-                            )
-
-                        is_mcp_err = bool(mcp_res.get("is_error"))
-                        mcp_data = mcp_res.get("structuredContent") or mcp_res.get("result") or mcp_res
-                        state["last_tool_result"] = mcp_data
-                        if cfg.get("save_as"):
-                            state[str(cfg["save_as"])] = mcp_data
+                        db.add(appr)
+                        await db.flush()
+                        state["approval_request_id"] = str(appr.id)
                         trace.append(
                             {
                                 "node_id": current_id,
                                 "type": "call_tool",
-                                "tool_name": str(mcp_item["name"]),
-                                "tool_source": "mcp",
-                                "status": "error" if is_mcp_err else "success",
-                                "attempts": 1,
-                                "duration_ms": int((time.perf_counter() - step_t0) * 1000),
-                                "output_preview": str(mcp_data)[:160],
-                                **({"error": str(mcp_res.get("error") or "MCP call failed")} if is_mcp_err else {}),
+                                "tool_name": matched_binding.raw_tool_name,
+                                "tool_source": matched_binding.kind,
+                                "approval_request_id": str(appr.id),
+                                "status": "waiting_approval",
                             }
                         )
-                        if not is_mcp_err:
-                            current_id = _next_node_id(edges, current_id, next_edge_label)
-                            run.current_node_id = current_id
-                            run.state_json = dict(state)
-                            run.steps_trace_json = list(trace)
-                            flag_modified(run, "state_json")
-                            flag_modified(run, "steps_trace_json")
-                            continue
-                        error_edge = next(
-                            (
-                                e
-                                for e in edges
-                                if e.get("source") == current_id and str(e.get("label", "")).lower() == "error"
-                            ),
-                            None,
-                        )
-                        if error_edge is not None and cfg.get("on_error") == "branch":
-                            next_edge_label = "error"
-                            current_id = _next_node_id(edges, current_id, next_edge_label)
-                            run.current_node_id = current_id
-                            run.state_json = dict(state)
-                            run.steps_trace_json = list(trace)
-                            flag_modified(run, "state_json")
-                            flag_modified(run, "steps_trace_json")
-                            continue
-                        await _run_compensation_tools(
+                        return await _pause_for_status(
                             db,
-                            flow=flow,
                             run=run,
+                            status_value="waiting_approval",
                             current_id=current_id,
                             state=state,
                             trace=trace,
-                            cfg=cfg,
-                            transport=transport,
                         )
-                        run.status = "failed"
+
+                    inner_res = tool_out.get("result") if isinstance(tool_out, dict) else tool_out
+                    is_tool_err = bool(
+                        isinstance(tool_out, dict)
+                        and (
+                            tool_out.get("is_error")
+                            or tool_out.get("error")
+                            or (isinstance(inner_res, dict) and inner_res.get("is_error"))
+                        )
+                    )
+                    tool_data = (
+                        inner_res.get("structuredContent") or inner_res.get("result") or inner_res
+                        if isinstance(inner_res, dict)
+                        else (inner_res if inner_res is not None else tool_out)
+                    )
+                    state["last_tool_result"] = tool_data
+                    if cfg.get("save_as"):
+                        state[str(cfg["save_as"])] = tool_data
+                    trace.append(
+                        {
+                            "node_id": current_id,
+                            "type": "call_tool",
+                            "tool_name": matched_binding.raw_tool_name,
+                            "tool_source": matched_binding.kind,
+                            "status": "error" if is_tool_err else "success",
+                            "attempts": 1,
+                            "duration_ms": int((time.perf_counter() - step_t0) * 1000),
+                            "output_preview": str(tool_data)[:160],
+                            **(
+                                {
+                                    "error": str(
+                                        (tool_out.get("error") if isinstance(tool_out, dict) else None)
+                                        or (inner_res.get("error") if isinstance(inner_res, dict) else None)
+                                        or "Tool execution failed"
+                                    )
+                                }
+                                if is_tool_err
+                                else {}
+                            ),
+                        }
+                    )
+                    if not is_tool_err:
+                        current_id = _next_node_id(edges, current_id, next_edge_label)
                         run.current_node_id = current_id
-                        break
+                        run.state_json = dict(state)
+                        run.steps_trace_json = list(trace)
+                        flag_modified(run, "state_json")
+                        flag_modified(run, "steps_trace_json")
+                        continue
+                    error_edge = next(
+                        (
+                            e
+                            for e in edges
+                            if e.get("source") == current_id and str(e.get("label", "")).lower() == "error"
+                        ),
+                        None,
+                    )
+                    if error_edge is not None and cfg.get("on_error") == "branch":
+                        next_edge_label = "error"
+                        current_id = _next_node_id(edges, current_id, next_edge_label)
+                        run.current_node_id = current_id
+                        run.state_json = dict(state)
+                        run.steps_trace_json = list(trace)
+                        flag_modified(run, "state_json")
+                        flag_modified(run, "steps_trace_json")
+                        continue
+                    await _run_compensation_tools(
+                        db,
+                        flow=flow,
+                        run=run,
+                        current_id=current_id,
+                        state=state,
+                        trace=trace,
+                        cfg=cfg,
+                        transport=transport,
+                    )
+                    run.status = "failed"
+                    run.current_node_id = current_id
+                    break
 
                 trace.append(
                     {
@@ -882,6 +820,8 @@ async def _run_from_node(
                     break
 
         elif node_type == "approval_action":
+            from app.email.service import create_email_draft_with_approval
+
             to_email = str(_interpolate(cfg.get("to_email") or state.get("to_email") or "parent@example.com", state))
             subject = str(_interpolate(cfg.get("subject") or "Update from AI Agent", state))
             body = str(_interpolate(cfg.get("body") or state.get("last_reply") or "Automated draft", state))

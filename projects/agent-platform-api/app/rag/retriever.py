@@ -1,10 +1,10 @@
 import math
 import re
-from dataclasses import dataclass
 from uuid import UUID
 
 from app.database.models import Document, DocumentChunk, KnowledgeBase
 from app.embeddings.factory import get_embedding_provider
+from app.rag.contracts import RetrievedChunk, VectorRetriever, register_vector_retriever
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,18 +31,7 @@ def _content_terms(tokens: list[str]) -> set[str]:
     return meaningful if meaningful else set(tokens)
 
 
-@dataclass
-class RetrievedChunk:
-    chunk_id: UUID
-    document_id: UUID
-    knowledge_base_id: UUID
-    filename: str
-    page_number: int
-    chunk_index: int
-    content: str
-    lexical_score: float
-    semantic_score: float
-    hybrid_score: float
+# RetrievedChunk is imported from app.rag.contracts
 
 
 def _tokenize(text: str) -> list[str]:
@@ -366,3 +355,35 @@ def rerank_chunks(query: str, chunks: list[RetrievedChunk]) -> list[RetrievedChu
         return (round(ch.hybrid_score + phrase_boost + 0.15 * overlap, 6), ch.hybrid_score)
 
     return sorted(chunks, key=_score, reverse=True)
+
+
+class HybridPgVectorRetriever(VectorRetriever):
+    """Default SQL/pgvector + BM25 hybrid retriever adapter."""
+
+    retriever_name = "hybrid_pgvector"
+
+    async def search(
+        self,
+        db: AsyncSession,
+        *,
+        tenant_id: UUID,
+        knowledge_base_ids: list[UUID],
+        query: str,
+        top_k: int = 4,
+        min_score: float = 0.01,
+        document_ids: list[UUID] | None = None,
+        allowed_roles: list[str] | None = None,
+    ) -> list[RetrievedChunk]:
+        return await hybrid_search(
+            db,
+            tenant_id=tenant_id,
+            knowledge_base_ids=knowledge_base_ids,
+            query=query,
+            top_k=top_k,
+            min_score=min_score,
+            document_ids=document_ids,
+            allowed_roles=allowed_roles,
+        )
+
+
+register_vector_retriever("default", HybridPgVectorRetriever())

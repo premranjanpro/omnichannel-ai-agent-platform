@@ -29,7 +29,8 @@ from app.database.models import (
     WhatsAppTemplate,
 )
 from app.database.session import get_db, set_tenant_rls_context
-from app.orchestration.runtime import CanonicalMessage, run_agent_turn
+from app.orchestration.contracts import CanonicalMessage
+from app.orchestration.interfaces import dispatch_agent_turn
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -823,7 +824,7 @@ async def receive_whatsapp_webhook(
                     wa_session.last_inbound_at = now
                 await db.flush()
 
-                ai_res = await run_agent_turn(
+                ai_res = await dispatch_agent_turn(
                     db,
                     CanonicalMessage(
                         tenant_id=tenant.id,

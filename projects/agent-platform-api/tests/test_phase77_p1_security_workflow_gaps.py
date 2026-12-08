@@ -38,7 +38,7 @@ async def test_mcp_and_plugin_deny_by_default_when_allowlist_absent_or_empty(
     async def fake_invoke(db, *, conn, kind, target_name, arguments=None, confirmed=False, caller_role=None, caller_tenant_id=None):
         return {"ok": True}
 
-    monkeypatch.setattr("app.tools.unified_registry.invoke_mcp_with_governance", fake_invoke)
+    monkeypatch.setattr("app.mcp.tool_provider.invoke_mcp_with_governance", fake_invoke)
 
     async with test_session_factory() as db:
         t = Tenant(name="StrictT", slug=f"strict-{uuid4().hex[:6]}", industry="cab", status="active")

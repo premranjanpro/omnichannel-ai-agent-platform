@@ -5,6 +5,7 @@ from uuid import UUID
 
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.redaction import redact_summary
+from app.core.ssrf import validate_outbound_url
 from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
 from app.database.models import McpConnection, McpExecutionLog, SecretVaultEntry
 from app.incidents.service import report_incident, resolve_incident_by_key
@@ -14,7 +15,6 @@ from app.mcp.client import (
     read_mcp_resource,
     render_mcp_prompt,
 )
-from app.tools.ssrf import validate_outbound_url
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 

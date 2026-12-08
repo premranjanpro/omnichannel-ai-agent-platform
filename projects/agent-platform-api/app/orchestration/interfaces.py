@@ -11,13 +11,14 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
+from app.orchestration.contracts import CanonicalMessage, CanonicalResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class AgentBrainRunner(Protocol):
     """Protocol implemented by any pluggable Agent Brain execution engine."""
 
-    async def __call__(self, db: AsyncSession, msg: Any) -> Any: ...
+    async def __call__(self, db: AsyncSession, msg: CanonicalMessage) -> CanonicalResponse: ...
 
 
 class ToolSelectorFn(Protocol):
