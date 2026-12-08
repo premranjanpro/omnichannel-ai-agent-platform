@@ -13,7 +13,21 @@ def _hmac_hex(raw: bytes, secret: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_dual_scope_multi_gateway_wallets_and_ai_links(client, test_session_factory) -> None:
+async def test_dual_scope_multi_gateway_wallets_and_ai_links(client, test_session_factory, monkeypatch) -> None:
+    import httpx
+
+    def _mock_gw_http(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "stripe" in url:
+            return httpx.Response(200, json={"id": "cs_test_27", "url": "https://stripe.test/pay"})
+        if "cashfree" in url:
+            return httpx.Response(200, json={"cf_order_id": "cf_test_27", "payment_link": "https://cf.test/pay"})
+        return httpx.Response(200, json={"id": "plink_test_27", "short_url": "https://rzp.test/pay"})
+
+    monkeypatch.setattr(
+        "app.payments.adapters._http_client",
+        lambda _transport=None: httpx.Client(timeout=12.0, transport=httpx.MockTransport(_mock_gw_http)),
+    )
     settings = get_settings()
 
     # 1. Superadmin login + configure 2 Platform Gateways (Test & Live)

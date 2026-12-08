@@ -20,6 +20,7 @@ from app.payments.adapters import (
     create_gateway_order,
     verify_gateway_signature,
 )
+from app.payments.contracts import PaymentGatewayError
 from app.payments.service import (
     create_dynamic_payment_link,
     credit_wallet,
@@ -351,18 +352,24 @@ async def initiate_checkout_payment(
     vault = await db.get(SecretVaultEntry, gw.vault_entry_id)
     creds = decrypt_secret_dict(vault.encrypted_blob) if vault else {}
 
-    order_info = create_gateway_order(
-        provider=gw.provider,
-        mode=gw.mode,
-        amount_minor=link.amount_minor,
-        currency=link.currency,
-        short_code=link.short_code,
-        credentials=creds,
-        description=link.description,
-        payer_name=link.payer_name,
-        payer_email=link.payer_email,
-        payer_phone=link.payer_phone,
-    )
+    try:
+        order_info = create_gateway_order(
+            provider=gw.provider,
+            mode=gw.mode,
+            amount_minor=link.amount_minor,
+            currency=link.currency,
+            short_code=link.short_code,
+            credentials=creds,
+            description=link.description,
+            payer_name=link.payer_name,
+            payer_email=link.payer_email,
+            payer_phone=link.payer_phone,
+        )
+    except PaymentGatewayError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Payment gateway '{gw.provider}' failed: {exc}",
+        ) from exc
     tx = PaymentTransaction(
         payment_link_id=link.id,
         gateway_config_id=gw.id,

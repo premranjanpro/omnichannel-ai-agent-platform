@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     app_host: str = "0.0.0.0"
     app_port: int = 8000
     cors_origins: str = "http://localhost:3000,http://localhost:5173,http://localhost:5174"
+    public_web_url: str = "http://localhost:5174"
 
     database_url: str = (
         "postgresql+psycopg://ai_agent:CHANGE_ME_LOCAL_ONLY@localhost:5432/ai_agent_platform"

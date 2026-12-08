@@ -974,3 +974,118 @@ async def test_10_brain_subsystem_ports_independently_replaceable(db_session) ->
         assert observed_queries == ["Subsystem check"]
     finally:
         reset_brain_subsystems()
+
+
+def test_11_payment_adapters_all_providers_no_silent_fallback_and_mock_explicit() -> None:
+    import base64
+
+    from app.payments.adapters import create_gateway_order
+    from app.payments.contracts import PaymentGatewayError, get_payment_provider, list_payment_providers
+
+    for name in ("mock", "razorpay", "stripe", "cashfree", "phonepe", "payu", "paypal"):
+        assert name in list_payment_providers()
+
+    # 1. Explicit mock is clearly identified as mock
+    mock_res = create_gateway_order(
+        provider="cashfree",
+        mode="test",
+        amount_minor=50000,
+        currency="INR",
+        short_code="sc1",
+        credentials={"api_key": "mock_key"},
+    )
+    assert mock_res["provider"] == "mock"
+    assert mock_res["is_mock"] == "True"
+    assert mock_res["provider_order_id"].startswith("mock_ord_")
+
+    # 2. Failed real gateway call MUST raise PaymentGatewayError (no silent synthetic fallback)
+    def _fail_transport(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": "gateway down"})
+
+    for prov, creds in (
+        ("razorpay", {"api_key": "rzp_live_123", "api_secret": "sec_123"}),
+        ("stripe", {"api_key": "sk_live_123"}),
+        ("cashfree", {"api_key": "cf_live_123", "api_secret": "cf_sec_123"}),
+        ("phonepe", {"api_key": "MERCHANT1", "api_secret": "salt_123"}),
+        ("payu", {"api_key": "payu_key_1", "api_secret": "payu_salt_1"}),
+        ("paypal", {"api_key": "pp_cid_1", "api_secret": "pp_sec_1"}),
+    ):
+        with pytest.raises(PaymentGatewayError):
+            create_gateway_order(
+                provider=prov,
+                mode="test",
+                amount_minor=25000,
+                currency="INR",
+                short_code="sc_fail",
+                credentials=creds,
+                transport=httpx.MockTransport(_fail_transport),
+            )
+
+    # 3. Cashfree, PhonePe, PayU, PayPal, Stripe, Razorpay real HTTP paths + verify/fetch/refund
+    def _ok_transport(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "cashfree" in url:
+            if request.method == "POST" and url.endswith("/orders"):
+                assert request.headers.get("x-idempotency-key") == "idem-cf-1"
+                return httpx.Response(200, json={"cf_order_id": "cf_123", "payment_link": "https://cf.test/pay"})
+            if request.method == "GET":
+                return httpx.Response(200, json={"order_status": "PAID", "order_amount": 250.0, "order_currency": "INR"})
+            return httpx.Response(200, json={"cf_refund_id": "cf_rf_1", "refund_status": "SUCCESS"})
+        if "phonepe" in url:
+            if request.method == "POST" and url.endswith("/pg/v1/pay"):
+                body = json.loads(request.content)
+                decoded = json.loads(base64.b64decode(body["request"]).decode())
+                assert decoded["merchantTransactionId"] == "idem-pp-1"
+                return httpx.Response(
+                    200,
+                    json={"success": True, "data": {"instrumentResponse": {"redirectInfo": {"url": "https://pp.test/pay"}}}},
+                )
+            if request.method == "GET":
+                return httpx.Response(200, json={"code": "PAYMENT_SUCCESS", "data": {"amount": 25000}})
+            return httpx.Response(200, json={"code": "PAYMENT_SUCCESS"})
+        if "payu" in url:
+            if "_payment" in url:
+                return httpx.Response(302, headers={"location": "https://payu.test/checkout"})
+            return httpx.Response(200, json={"status": 1, "transaction_details": {"idem-payu-1": {"status": "success"}}})
+        if "paypal" in url:
+            if request.method == "POST" and url.endswith("/v2/checkout/orders"):
+                assert request.headers.get("PayPal-Request-Id") == "idem-ppl-1"
+                return httpx.Response(201, json={"id": "PPL-99", "links": [{"rel": "approve", "href": "https://paypal.test/approve"}]})
+            if request.method == "GET":
+                return httpx.Response(200, json={"status": "COMPLETED"})
+            return httpx.Response(201, json={"id": "PPL-RF-1", "status": "COMPLETED"})
+        if "stripe" in url:
+            if request.method == "POST" and url.endswith("/checkout/sessions"):
+                assert request.headers.get("Idempotency-Key") == "idem-st-1"
+                return httpx.Response(200, json={"id": "cs_123", "url": "https://stripe.test/pay"})
+            if request.method == "GET":
+                return httpx.Response(200, json={"payment_status": "paid", "amount_total": 25000, "currency": "inr"})
+            return httpx.Response(200, json={"id": "re_123", "status": "succeeded"})
+        return httpx.Response(200, json={"id": "plink_123", "short_url": "https://rzp.test/pay"})
+
+    transport = httpx.MockTransport(_ok_transport)
+    for prov, creds, idem in (
+        ("cashfree", {"api_key": "cf_live_1", "api_secret": "cf_sec_1"}, "idem-cf-1"),
+        ("phonepe", {"api_key": "M1", "api_secret": "salt1"}, "idem-pp-1"),
+        ("payu", {"api_key": "k1", "api_secret": "s1"}, "idem-payu-1"),
+        ("paypal", {"api_key": "cid1", "api_secret": "sec1"}, "idem-ppl-1"),
+        ("stripe", {"api_key": "sk_live_1"}, "idem-st-1"),
+    ):
+        out = create_gateway_order(
+            provider=prov,
+            mode="test",
+            amount_minor=25000,
+            currency="INR",
+            short_code="sc_ok",
+            credentials=creds,
+            idempotency_key=idem,
+            transport=transport,
+        )
+        assert out["is_mock"] == "False"
+        assert out["checkout_url"].startswith("https://")
+        adapter = get_payment_provider(prov)
+        assert adapter is not None
+        ver = adapter.verify_payment(out["provider_order_id"], mode="test", credentials=creds, order_id=out["provider_order_id"], transport=transport)
+        assert ver.verified is True
+        ref = adapter.refund(out["provider_order_id"], mode="test", credentials=creds, amount_minor=10000, transport=transport)
+        assert ref.refund_id
