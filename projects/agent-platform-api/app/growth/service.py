@@ -435,7 +435,7 @@ async def ingest_meta_lead_ad_webhook(
                     "message": followup_text,
                     "feedback_due_at": feedback_due_at,
                 },
-                status="pending",
+                status="PENDING",
             )
         )
         followup_queued = True

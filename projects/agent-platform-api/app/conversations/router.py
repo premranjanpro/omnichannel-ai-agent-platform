@@ -151,6 +151,7 @@ async def _load_agent_and_conversation(
         .where(
             Message.conversation_id == conversation.id,
             Message.tenant_id == tenant_id,
+            Message.content != "__working_memory__",
         )
         .order_by(Message.created_at)
     )
@@ -504,7 +505,11 @@ async def list_conversation_messages(
 
     msg_res = await db.execute(
         select(Message)
-        .where(Message.conversation_id == conversation_id, Message.tenant_id == auth.tenant.id)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.tenant_id == auth.tenant.id,
+            Message.content != "__working_memory__",
+        )
         .order_by(Message.created_at)
     )
     return [

@@ -847,6 +847,7 @@ async def get_public_chat_history(
         .where(
             Message.tenant_id == tenant.id,
             Message.conversation_id == target_conv_id,
+            Message.content != "__working_memory__",
         )
         .order_by(desc(Message.created_at))
     )

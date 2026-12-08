@@ -1125,7 +1125,7 @@ async def create_quotation_endpoint(
     )
     if result.get("blocked"):
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={"message": "Blocked by business rules", "reasons": result.get("block_reasons", [])},
         )
     return result

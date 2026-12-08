@@ -126,13 +126,19 @@ async def _agent_scheduler_loop() -> None:
                             await wake_agent(session, agent=ag, trigger_type="routine", task_text=rt.task_prompt)
                             rt.last_run_at = datetime.now(UTC)
                             await session.commit()
-                # 4. Drain durable channel outbox, recover stuck workflows & prune old logs
+                # 4. Drain durable channel outbox, recover stuck workflows, run autonomous jobs & prune logs
                 from app.channels.outbox import process_outbox_batch
                 from app.core.redaction import prune_old_execution_logs
+                from app.orchestration.autonomous_jobs import (
+                    process_due_followups_and_feedback,
+                    reopen_expired_broadcast_offers,
+                )
                 from app.workflows.recovery import recover_stuck_workflow_runs
 
                 await process_outbox_batch(session, limit=25)
                 await recover_stuck_workflow_runs(session, limit=10)
+                await reopen_expired_broadcast_offers(session, limit=25)
+                await process_due_followups_and_feedback(session, limit=25)
                 await prune_old_execution_logs(session, retention_days=30)
         except asyncio.CancelledError:
             break

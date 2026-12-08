@@ -66,7 +66,14 @@ A **Multi-Tenant, Multi-Industry AI Commerce, Operations, Growth & MCP Platform*
 - **15-Scenario Automated Test Lab (`POST .../test-lab/run`)**: Repeatable regression suite verifying catalog, GST, EMI, commission split, domain slot validation, rules, discount approval gate, RAG prompt-injection fence, Truth Precedence, loop guard, webhook idempotency, RBAC, handoff resume, version immutability, and MCP v2 scopes.
 - **Unified Operations Timeline & 1-Click Version Rollback**: Single chronological trace (`Conversation -> AgentExecutionRun -> ToolExecution -> Quotation -> PaymentTransaction -> BusinessInvoice -> EmailDeliveryLog`) + 1-click rollback to any immutable `AgentVersion` snapshot (`ReadinessAndOpsPanel.tsx`).
 
-### H. Omnichannel, Swagger Engine, RAG & Platform Operations (Core Foundation)
+### H. Modular Plug-and-Play Architecture & Autonomous Event Loops (Connected Brain v1.1)
+- **Pluggable Brain, Tool-Selector & Event-Hook Registries (`app/orchestration/interfaces.py`)**: Swap or add new Agent Brains (`register_brain_engine`), custom Tool Selectors (`register_tool_selector`), or async Domain Event subscribers (`register_event_hook("payment.settled", ...)`) without touching routers, DB schemas, or MCP servers.
+- **Structured Per-Conversation Working Memory (`app/orchestration/working_memory.py`)**: Persists `collected_slots`, `active_lead_id`, `active_quotation_id`, `active_quote_number`, and `campaign_code` across 15+ turns and injects them into any Brain's prompt.
+- **Pluggable Workflow Action Registry (`app/workflows/action_registry.py`)**: Visual Flow Builder `call_tool` nodes natively execute `commerce:*` (Catalog, Rules, GST/EMI Math, Quotations), `growth:dispatch_broadcast`, `growth:publish_social`, OpenAPI tools, and federated External MCP tools.
+- **MCP v2 Full Operational Control (15 Universal Tools)**: Added `trigger_workflow`, `dispatch_broadcast_offer`, and `resolve_handoff` alongside the 12 core commerce/API tools.
+- **Autonomous Background Workers (`app/orchestration/autonomous_jobs.py`)**: Scheduler automatically reopens expired `BroadcastOffer` locks (`locked_pending_fee` → `sent`), queues idempotent 3-day post-delivery feedback & `follow_up_at` nudges into `ChannelOutbox`, and fires `on_payment_settled` tenant workflows.
+
+### I. Omnichannel, Swagger Engine, RAG & Platform Operations (Core Foundation)
 - **Dynamic Swagger/OpenAPI-to-Tool Engine**: URL/JSON/YAML import, encrypted vault auth, SSRF protection, top-K tool discovery, approval workflow.
 - **Hybrid RAG Pipeline**: BM25 + pgvector semantic search, calibrated confidence gate, inline citations, role-scoped KBs.
 - **Omnichannel**: Public Web Chat (`:5174`), WhatsApp Cloud API + Templates + Campaigns, LiveKit Voice AI, Live Inbox with Human Takeover, Smart Anti-Fatigue Post-Chat CSAT Feedback, AI Copilot Drawer, Self-Healing Incident Center, and Superadmin Console.

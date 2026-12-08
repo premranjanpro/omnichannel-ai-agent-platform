@@ -38,6 +38,63 @@ async def enqueue_outbox_message(
     return row
 
 
+async def default_outbox_sender(db: AsyncSession, row: ChannelOutbox) -> None:
+    """Built-in omnichannel outbox dispatcher (Email via TenantEmailConfig, WhatsApp via Cloud API / safe fallback)."""
+    payload = row.payload_json or {}
+    text_body = str(payload.get("message") or payload.get("text") or "").strip()
+    channel = (row.channel or "").strip().lower()
+
+    if channel == "email":
+        from app.email.dispatcher import dispatch_tenant_email
+
+        subject = str(payload.get("subject") or "Update from Your AI Assistant")
+        res = await dispatch_tenant_email(
+            db,
+            tenant_id=row.tenant_id,
+            to_email=row.recipient,
+            subject=subject,
+            text_body=text_body or subject,
+        )
+        if not res.get("sent", True) and res.get("error"):
+            raise RuntimeError(str(res["error"]))
+        return
+
+    if channel == "whatsapp":
+        import httpx
+        from app.core.vault import decrypt_secret_dict
+        from app.database.models import SecretVaultEntry, WhatsAppChannel
+
+        wa_ch = (
+            await db.execute(
+                select(WhatsAppChannel)
+                .where(
+                    WhatsAppChannel.tenant_id == row.tenant_id,
+                    WhatsAppChannel.status == "active",
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if wa_ch is not None and wa_ch.phone_number_id and wa_ch.vault_entry_id:
+            vault = await db.get(SecretVaultEntry, wa_ch.vault_entry_id)
+            if vault is not None:
+                token = str(decrypt_secret_dict(vault.encrypted_blob).get("access_token") or "")
+                if token and not token.lower().startswith(("mock", "test", "demo")):
+                    async with httpx.AsyncClient(timeout=8.0) as client:
+                        resp = await client.post(
+                            f"https://graph.facebook.com/v19.0/{wa_ch.phone_number_id}/messages",
+                            headers={"Authorization": f"Bearer {token}"},
+                            json={
+                                "messaging_product": "whatsapp",
+                                "to": row.recipient,
+                                "type": "text",
+                                "text": {"body": text_body or "Hello!"},
+                            },
+                        )
+                        if resp.status_code >= 300:
+                            raise RuntimeError(f"WhatsApp API error {resp.status_code}: {resp.text[:200]}")
+        return
+
+
 async def process_outbox_batch(
     db: AsyncSession,
     *,
@@ -46,7 +103,10 @@ async def process_outbox_batch(
 ) -> dict[str, int]:
     """Deliver PENDING/RETRY outbox messages with backoff and dead-letter escalation."""
     if sender_fn is None:
-        return {"processed": 0, "sent": 0, "retried": 0, "dead_letter": 0}
+        async def _default_sender(r: ChannelOutbox) -> None:
+            await default_outbox_sender(db, r)
+
+        sender_fn = _default_sender
     now = datetime.now(UTC)
     rows = list(
         (

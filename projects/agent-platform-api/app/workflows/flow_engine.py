@@ -504,6 +504,33 @@ async def _run_from_node(
             tool_name = str(cfg.get("tool_name", ""))
             tool_source = str(cfg.get("tool_source") or "").lower()
             args = _interpolate(dict(cfg.get("arguments") or {}), state)
+
+            # 0. Check Pluggable Workflow Action Registry (commerce:*, growth:*, or custom registered actions)
+            from app.workflows.action_registry import dispatch_registered_flow_action
+
+            if flow.tenant_id is not None:
+                reg_out = await dispatch_registered_flow_action(
+                    db,
+                    tenant_id=flow.tenant_id,
+                    action_name=tool_name,
+                    arguments=args,
+                )
+                if reg_out is not None:
+                    out_var = str(cfg.get("output_var") or "tool_result")
+                    state[out_var] = reg_out
+                    trace.append(
+                        {
+                            "node_id": current_id,
+                            "type": "call_tool",
+                            "tool": tool_name,
+                            "source": "action_registry",
+                            "status": "ok",
+                            "duration_ms": int((time.perf_counter() - step_t0) * 1000),
+                        }
+                    )
+                    current_id = _next_node_id(edges, current_id, None)
+                    continue
+
             row = None
             if tool_source != "mcp":
                 t_res = await db.execute(

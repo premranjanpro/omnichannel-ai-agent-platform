@@ -420,6 +420,48 @@ MCP_V2_TOOLS: list[dict[str, Any]] = [
             "required": ["campaign_id"],
         },
     },
+    {
+        "name": "trigger_workflow",
+        "description": "Execute an active tenant visual Flow/Workflow by flow_id or flow_name with initial input state.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "flow_id": {"type": "string", "default": ""},
+                "flow_name": {"type": "string", "default": ""},
+                "input_state": {"type": "object", "default": {}},
+            },
+        },
+    },
+    {
+        "name": "dispatch_broadcast_offer",
+        "description": "Broadcast a masked job/booking offer for a LeadRecord to multiple partners/drivers with atomic claim-lock.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lead_record_id": {"type": "string"},
+                "title": {"type": "string"},
+                "summary_masked": {"type": "string", "default": ""},
+                "customer_payout_minor": {"type": "integer", "default": 0},
+                "claim_fee_minor": {"type": "integer", "default": 0},
+                "currency": {"type": "string", "default": "INR"},
+                "targets": {"type": "array", "items": {"type": "object"}},
+            },
+            "required": ["lead_record_id", "title", "targets"],
+        },
+    },
+    {
+        "name": "resolve_handoff",
+        "description": "Resolve a human-assigned conversation with a checkpoint summary and resume AI execution.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "conversation_id": {"type": "string"},
+                "resolution_summary": {"type": "string"},
+                "resume_ai": {"type": "boolean", "default": True},
+            },
+            "required": ["conversation_id", "resolution_summary"],
+        },
+    },
 ]
 
 
@@ -710,6 +752,75 @@ async def call_mcp_tool(
             tenant_id=tid,
             campaign=camp,
             custom_caption=str(args.get("custom_caption") or ""),
+        )
+
+    if tool_name == "trigger_workflow":
+        _require_scope(ctx, "write")
+        from app.database.models import Flow
+        from app.workflows.flow_engine import execute_flow_graph
+
+        stmt = select(Flow).where(Flow.tenant_id == tid)
+        if args.get("flow_id"):
+            stmt = stmt.where(Flow.id == UUID(str(args["flow_id"])))
+        elif args.get("flow_name"):
+            stmt = stmt.where(Flow.name == str(args["flow_name"]).strip())
+        else:
+            raise ValueError("Provide flow_id or flow_name")
+        flow_obj = (await db.execute(stmt.limit(1))).scalar_one_or_none()
+        if flow_obj is None:
+            raise LookupError("Workflow/Flow not found for tenant")
+        run = await execute_flow_graph(
+            db,
+            flow=flow_obj,
+            initial_state=dict(args.get("input_state") or {}),
+        )
+        return {
+            "workflow_run_id": str(run.id),
+            "flow_id": str(flow_obj.id),
+            "flow_name": flow_obj.name,
+            "status": run.status,
+            "state": run.state_json,
+        }
+
+    if tool_name == "dispatch_broadcast_offer":
+        _require_scope(ctx, "write")
+        from app.growth.service import dispatch_broadcast_offers
+
+        offers = await dispatch_broadcast_offers(
+            db,
+            tenant_id=tid,
+            lead_record_id=UUID(str(args["lead_record_id"])),
+            targets=list(args.get("targets") or []),
+            title=str(args["title"]),
+            summary_masked=str(args.get("summary_masked") or ""),
+            customer_payout_minor=int(args.get("customer_payout_minor") or 0),
+            claim_fee_minor=int(args.get("claim_fee_minor") or 0),
+            currency=str(args.get("currency") or "INR"),
+        )
+        return {
+            "dispatched": True,
+            "offers_count": len(offers),
+            "offers": [
+                {"id": str(o.id), "target_name": o.target_name, "status": o.status}
+                for o in offers
+            ],
+        }
+
+    if tool_name == "resolve_handoff":
+        _require_scope(ctx, "write")
+        from app.database.models import Conversation
+        from app.orchestration.handoff import resolve_human_handoff
+
+        conv_obj = await db.get(Conversation, UUID(str(args["conversation_id"])))
+        if conv_obj is None or conv_obj.tenant_id != tid:
+            raise LookupError("Conversation not found for tenant")
+        return await resolve_human_handoff(
+            db,
+            tenant_id=tid,
+            conversation=conv_obj,
+            actor_user_id=None,
+            resolution_note=str(args["resolution_summary"]),
+            resume_ai=bool(args.get("resume_ai", True)),
         )
 
     raise KeyError(f"Unknown MCP v2 tool: {tool_name}")

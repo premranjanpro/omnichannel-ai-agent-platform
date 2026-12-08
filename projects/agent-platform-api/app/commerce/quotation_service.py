@@ -574,6 +574,20 @@ async def settle_commerce_payment_for_link(
     )
     inv.pdf_file_id = pdf_file.id
 
+    # Emit modular domain event 'payment.settled' (subscribers e.g. post-payment workflows auto-run)
+    import app.orchestration.autonomous_jobs  # noqa: F401
+    from app.orchestration.interfaces import emit_platform_event
+
+    await emit_platform_event(
+        "payment.settled",
+        db=db,
+        tenant_id=link.tenant_id,
+        lead_id=str(lead.id) if lead else None,
+        quotation_id=str(quote.id) if quote else None,
+        invoice_number=inv_number,
+        amount_minor=int(amount_paid),
+    )
+
     # Update GrowthCampaignLink conversion & revenue funnel attribution if lead came from a campaign
     if lead is not None and isinstance(lead.metadata_json, dict) and lead.metadata_json.get("campaign_code"):
         from app.database.models import GrowthCampaignLink

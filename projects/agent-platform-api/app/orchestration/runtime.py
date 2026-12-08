@@ -574,6 +574,7 @@ async def _run_agent_turn_impl(
             Message.conversation_id == conversation.id,
             Message.tenant_id == msg.tenant_id,
             Message.id != user_msg.id,
+            Message.content != "__working_memory__",
         )
         .order_by(Message.created_at)
     )
@@ -606,6 +607,18 @@ async def _run_agent_turn_impl(
     mem_prompt = build_customer_memory_prompt(customer_profile)
     if mem_prompt:
         llm_messages.append(ChatMessage(role="system", content=mem_prompt))
+
+    from app.orchestration.working_memory import (
+        format_working_memory_prompt,
+        load_conversation_working_memory,
+        merge_working_memory,
+        save_conversation_working_memory,
+    )
+
+    working_mem = await load_conversation_working_memory(db, conversation_id=conversation.id)
+    wm_prompt = format_working_memory_prompt(working_mem)
+    if wm_prompt:
+        llm_messages.append(ChatMessage(role="system", content=wm_prompt))
 
     # Advance stateful role-scoped Conversation Flow (persists FlowRun node & state)
     flow_ctx = await advance_conversation_flow(
@@ -1085,6 +1098,35 @@ async def _run_agent_turn_impl(
     update_customer_memories(
         customer_profile, user_text=msg.text, assistant_reply=final_reply
     )
+    # Persist structured per-conversation Working Memory (slots, active quote/lead, campaign_code)
+    from app.orchestration.planner import extract_entities_from_text
+
+    extracted_slots = extract_entities_from_text(msg.text)
+    quote_id_found: str | None = None
+    quote_num_found: str | None = None
+    lead_id_found: str | None = None
+    for act in actions_performed:
+        ares = act.get("result")
+        if isinstance(ares, dict):
+            if ares.get("quote_number"):
+                quote_num_found = str(ares["quote_number"])
+                quote_id_found = str(ares.get("id") or ares.get("quotation_id") or "") or quote_id_found
+            if ares.get("lead_id") or ares.get("lead_record_id"):
+                lead_id_found = str(ares.get("lead_id") or ares.get("lead_record_id"))
+    updated_wm = merge_working_memory(
+        working_mem,
+        slots=extracted_slots,
+        active_lead_id=lead_id_found,
+        active_quotation_id=quote_id_found,
+        active_quote_number=quote_num_found,
+        campaign_code=str((msg.metadata or {}).get("campaign_code") or "") or None,
+    )
+    await save_conversation_working_memory(
+        db,
+        tenant_id=msg.tenant_id,
+        conversation_id=conversation.id,
+        memory=updated_wm,
+    )
     if quota is not None:
         quota.tokens_used += total_in + total_out
     if msg.channel != "eval" and not citations and not has_external_tools and not llm_error_occurred:
@@ -1125,3 +1167,8 @@ async def _run_agent_turn_impl(
         rag_low_confidence=rag_res.low_confidence,
         flow_state=flow_meta,
     )
+
+
+from app.orchestration.interfaces import register_brain_engine  # noqa: E402
+
+register_brain_engine("default", run_agent_turn)

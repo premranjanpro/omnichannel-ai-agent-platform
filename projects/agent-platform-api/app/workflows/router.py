@@ -87,7 +87,7 @@ async def create_flow(
         allowed_node_types=SUPPORTED_NODE_TYPES | set(FLOW_NODE_HANDLERS.keys()),
     )
     if graph_errors:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="; ".join(graph_errors))
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="; ".join(graph_errors))
 
     flow = Flow(
         tenant_id=auth.tenant.id,
@@ -309,7 +309,7 @@ async def update_flow(
             allowed_node_types=SUPPORTED_NODE_TYPES | set(FLOW_NODE_HANDLERS.keys()),
         )
         if graph_errors:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="; ".join(graph_errors))
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="; ".join(graph_errors))
     flow.version = (flow.version or 1) + 1
     db.add(
         AuditLog(
