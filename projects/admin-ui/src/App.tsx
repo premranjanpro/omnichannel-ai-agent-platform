@@ -1,36 +1,40 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, lazy, Suspense, useEffect, useState } from 'react';
 import AdminCopilotDrawer from './AdminCopilotDrawer';
-import AgentsPage, { StudioAgentItem } from './AgentsPage';
+import type { StudioAgentItem } from './AgentsPage';
 import ApiEventsModal from './ApiEventsModal';
 import { apiRequest } from './api';
-import AutopilotHome from './autopilot/AutopilotHome';
-import BusinessApisPage from './BusinessApisPage';
 import BusinessOnboardingBanner from './BusinessOnboardingBanner';
 import AuthScreen from './components/AuthScreen';
 import { ChangePasswordModal, EmailVerificationBanner, ProfileModal } from './components/AccountModals';
 import TopNavShell from './components/TopNavShell';
-import CustomersPanel, { CustomerProfileItem } from './CustomersPanel';
-import DashboardPanel from './DashboardPanel';
-import EvalsPanel from './EvalsPanel';
-import FlowBuilder from './FlowBuilder';
-import HelpCenterPage from './HelpCenterPage';
-import LiveInbox from './LiveInbox';
-import ApprovalsPage from './pages/ApprovalsPage';
-import CatalogRulesPanel from './CatalogRulesPanel';
-import GrowthSocialPanel from './GrowthSocialPanel';
-import ContactsPage from './pages/ContactsPage';
-import ModelsPage from './pages/ModelsPage';
-import RolesPage from './pages/RolesPage';
-import SuperadminConsolePage from './pages/SuperadminConsolePage';
-import PaymentsPanel from './PaymentsPanel';
+import type { CustomerProfileItem } from './CustomersPanel';
 import { ApiToolItem, MarketplacePluginItem } from './PluginsApisPanel';
-import PluginsPage from './PluginsPage';
-import RagPanel, { RagKBItem } from './RagPanel';
-import ReportsPanel from './ReportsPanel';
-import SettingsPanel from './SettingsPanel';
+import type { RagKBItem } from './RagPanel';
 import SetupCoachBar from './SetupCoachBar';
-import TeamPanel from './TeamPanel';
-import TemplatesPanel from './TemplatesPanel';
+
+const AgentsPage = lazy(() => import('./AgentsPage'));
+const AutopilotHome = lazy(() => import('./autopilot/AutopilotHome'));
+const BusinessApisPage = lazy(() => import('./BusinessApisPage'));
+const CustomersPanel = lazy(() => import('./CustomersPanel'));
+const DashboardPanel = lazy(() => import('./DashboardPanel'));
+const EvalsPanel = lazy(() => import('./EvalsPanel'));
+const FlowBuilder = lazy(() => import('./FlowBuilder'));
+const HelpCenterPage = lazy(() => import('./HelpCenterPage'));
+const LiveInbox = lazy(() => import('./LiveInbox'));
+const ApprovalsPage = lazy(() => import('./pages/ApprovalsPage'));
+const CatalogRulesPanel = lazy(() => import('./CatalogRulesPanel'));
+const GrowthSocialPanel = lazy(() => import('./GrowthSocialPanel'));
+const ContactsPage = lazy(() => import('./pages/ContactsPage'));
+const ModelsPage = lazy(() => import('./pages/ModelsPage'));
+const RolesPage = lazy(() => import('./pages/RolesPage'));
+const SuperadminConsolePage = lazy(() => import('./pages/SuperadminConsolePage'));
+const PaymentsPanel = lazy(() => import('./PaymentsPanel'));
+const PluginsPage = lazy(() => import('./PluginsPage'));
+const RagPanel = lazy(() => import('./RagPanel'));
+const ReportsPanel = lazy(() => import('./ReportsPanel'));
+const SettingsPanel = lazy(() => import('./SettingsPanel'));
+const TeamPanel = lazy(() => import('./TeamPanel'));
+const TemplatesPanel = lazy(() => import('./TemplatesPanel'));
 import {
   AdminLogItem,
   AgentItem,
@@ -426,6 +430,7 @@ export default function App() {
           </div>
         )}
 
+        <Suspense fallback={<div className="card" style={{ padding: 24, textAlign: 'center', color: '#64748b' }}>Loading workspace panel...</div>}>
         {tab === 'superadmin' && me.is_superadmin && (
           <SuperadminConsolePage token={token} sysHealth={sysHealth} tenants={tenants} adminLogs={adminLogs} onRefresh={refresh} onImpersonate={(id) => void impersonateTenant(id)} onNotice={setNotice} />
         )}
@@ -463,6 +468,7 @@ export default function App() {
             <SettingsPanel tenantSlug={me.active_tenant_slug} defaultPublicSlug={agents[0]?.public_slug || 'demo-agent'} brandColor={brandColor} setBrandColor={setBrandColor} brandLogoUrl={brandLogoUrl} setBrandLogoUrl={setBrandLogoUrl} customDomain={customDomain} setCustomDomain={setCustomDomain} onSaveBranding={saveBranding} campName={campName} setCampName={setCampName} campTplId={campTplId} setCampTplId={setCampTplId} campPhones={campPhones} setCampPhones={setCampPhones} waTemplates={waTemplates} campaigns={campaigns} onSendCampaign={sendCampaign} csvFilename={csvFilename} setCsvFilename={setCsvFilename} csvHeaders={csvHeaders} setCsvHeaders={setCsvHeaders} csvRows={csvRows} setCsvRows={setCsvRows} filesList={filesList} onGenerateCsv={generateCsvReport} onGeneratePdf={generatePdfReport} onOpenProfile={() => setShowProfileModal(true)} onOpenPassword={() => setShowPasswordModal(true)} onNavigate={(nextTab) => setTab(nextTab)} />
           </>
         )}
+        </Suspense>
       </main>
 
       <AdminCopilotDrawer token={token} open={showCopilot} onClose={() => setShowCopilot(false)} />

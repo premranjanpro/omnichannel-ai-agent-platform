@@ -254,16 +254,65 @@ async def publish_campaign_to_social(
         external_post_id = f"sim_{ch.platform}_{secrets.token_hex(4)}"
         delivery_mode = "simulated"
 
-        if is_live_token and ch.platform == "facebook" and ch.account_external_id:
+        if is_live_token:
             try:
                 async with httpx.AsyncClient(timeout=8.0) as client:
-                    resp = await client.post(
-                        f"https://graph.facebook.com/v19.0/{ch.account_external_id}/feed",
-                        data={"message": post_payload["caption"], "link": post_payload["cta_url"], "access_token": token},
-                    )
-                    if resp.status_code < 300:
-                        external_post_id = str(resp.json().get("id") or external_post_id)
-                        delivery_mode = "live_api"
+                    if ch.platform == "facebook" and ch.account_external_id:
+                        resp = await client.post(
+                            f"https://graph.facebook.com/v19.0/{ch.account_external_id}/feed",
+                            data={"message": post_payload["caption"], "link": post_payload["cta_url"], "access_token": token},
+                        )
+                        if resp.status_code < 300:
+                            external_post_id = str(resp.json().get("id") or external_post_id)
+                            delivery_mode = "live_api"
+                    elif ch.platform == "instagram" and ch.account_external_id:
+                        media_url = str((ch.metadata_json or {}).get("default_image_url") or "")
+                        if media_url:
+                            c_resp = await client.post(
+                                f"https://graph.facebook.com/v19.0/{ch.account_external_id}/media",
+                                data={"image_url": media_url, "caption": post_payload["caption"], "access_token": token},
+                            )
+                            if c_resp.status_code < 300 and c_resp.json().get("id"):
+                                p_resp = await client.post(
+                                    f"https://graph.facebook.com/v19.0/{ch.account_external_id}/media_publish",
+                                    data={"creation_id": c_resp.json()["id"], "access_token": token},
+                                )
+                                if p_resp.status_code < 300:
+                                    external_post_id = str(p_resp.json().get("id") or external_post_id)
+                                    delivery_mode = "live_api"
+                    elif ch.platform == "linkedin" and ch.account_external_id:
+                        author_urn = (
+                            ch.account_external_id
+                            if ch.account_external_id.startswith("urn:")
+                            else f"urn:li:organization:{ch.account_external_id}"
+                        )
+                        resp = await client.post(
+                            "https://api.linkedin.com/v2/ugcPosts",
+                            headers={"Authorization": f"Bearer {token}", "X-Restli-Protocol-Version": "2.0.0"},
+                            json={
+                                "author": author_urn,
+                                "lifecycleState": "PUBLISHED",
+                                "specificContent": {
+                                    "com.linkedin.ugc.ShareContent": {
+                                        "shareCommentary": {"text": post_payload["caption"]},
+                                        "shareMediaCategory": "NONE",
+                                    }
+                                },
+                                "visibility": {"com.linkedin.ugc.MemberNetworkVisibility": "PUBLIC"},
+                            },
+                        )
+                        if resp.status_code < 300:
+                            external_post_id = str(resp.json().get("id") or external_post_id)
+                            delivery_mode = "live_api"
+                    elif ch.platform == "x":
+                        resp = await client.post(
+                            "https://api.twitter.com/2/tweets",
+                            headers={"Authorization": f"Bearer {token}"},
+                            json={"text": post_payload["caption"][:280]},
+                        )
+                        if resp.status_code < 300:
+                            external_post_id = str((resp.json().get("data") or {}).get("id") or external_post_id)
+                            delivery_mode = "live_api"
             except Exception:
                 delivery_mode = "queued_fallback"
 

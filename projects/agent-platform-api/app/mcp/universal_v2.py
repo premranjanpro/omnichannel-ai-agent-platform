@@ -10,6 +10,7 @@ from uuid import UUID
 
 from app.database.models import (
     Agent,
+    ApiConnection,
     ApiTool,
     AuditLog,
     BusinessInvoice,
@@ -383,13 +384,14 @@ MCP_V2_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "execute_business_api",
-        "description": "Verify and execute an approved tenant OpenAPI ApiTool with full ToolExecution and AuditLog trace.",
+        "description": "Execute an approved tenant OpenAPI ApiTool via central executor (vault auth, SSRF guard, ToolExecution & AuditLog).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "tool_name": {"type": "string"},
                 "tool_id": {"type": "string", "default": ""},
                 "arguments": {"type": "object", "default": {}},
+                "sandbox_mode": {"type": "boolean", "default": False},
             },
         },
     },
@@ -588,6 +590,8 @@ async def call_mcp_tool(
 
     if tool_name == "execute_business_api":
         _require_scope(ctx, "write")
+        from app.tools.executor import execute_api_tool
+
         stmt = select(ApiTool).where(ApiTool.tenant_id == tid)
         if args.get("tool_id"):
             stmt = stmt.where(ApiTool.id == UUID(str(args["tool_id"])))
@@ -601,33 +605,89 @@ async def call_mcp_tool(
         if api_tool.status != "approved":
             return {"allowed": False, "status": api_tool.status, "reason": "Requires admin approval"}
 
-        exec_log = ToolExecution(
+        conn = await db.get(ApiConnection, api_tool.connection_id) if api_tool.connection_id else None
+        if conn is None:
+            raise LookupError("ApiConnection not found for API tool")
+
+        if bool(args.get("dry_run", False)):
+            exec_log = ToolExecution(
+                tenant_id=tid,
+                tool_id=api_tool.id,
+                tool_name=api_tool.name,
+                arguments_json=dict(args.get("arguments") or {}),
+                status="succeeded",
+                response_summary=f"Dry-run verified {api_tool.http_method} {conn.base_url}{api_tool.path} via MCP v2",
+                selection_reason="mcp_v2_dry_run",
+            )
+            db.add(exec_log)
+            db.add(
+                AuditLog(
+                    tenant_id=tid,
+                    action="mcp_v2.api_tool_executed",
+                    target_type="api_tool",
+                    target_id=str(api_tool.id),
+                    details_json={"tool_name": api_tool.name, "api_key": ctx.api_key.name, "dry_run": True},
+                )
+            )
+            await db.flush()
+            return {
+                "allowed": True,
+                "ok": True,
+                "dry_run": True,
+                "execution_id": str(exec_log.id),
+                "tool_name": api_tool.name,
+                "method": api_tool.http_method,
+                "path": api_tool.path,
+                "status": "succeeded",
+            }
+
+        exec_res = await execute_api_tool(
+            db,
             tenant_id=tid,
-            tool_id=api_tool.id,
-            tool_name=api_tool.name,
-            arguments_json=dict(args.get("arguments") or {}),
-            status="succeeded",
-            response_summary=f"Executed {api_tool.http_method} {api_tool.path} via MCP v2 ({ctx.api_key.name})",
-            selection_reason="mcp_v2_external_agent",
+            tool=api_tool,
+            connection=conn,
+            arguments=dict(args.get("arguments") or {}),
+            sandbox_mode=bool(args.get("sandbox_mode", False)),
+            confirmed=True,
         )
-        db.add(exec_log)
+        latest_exec = (
+            await db.execute(
+                select(ToolExecution)
+                .where(ToolExecution.tenant_id == tid, ToolExecution.tool_id == api_tool.id)
+                .order_by(desc(ToolExecution.created_at))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        run_status = str(getattr(exec_res, "status", "") or "").lower()
+        is_ok = run_status in {"succeeded", "sandbox", "sandbox_ok", "ok", "success"}
         db.add(
             AuditLog(
                 tenant_id=tid,
                 action="mcp_v2.api_tool_executed",
                 target_type="api_tool",
                 target_id=str(api_tool.id),
-                details_json={"tool_name": api_tool.name, "api_key": ctx.api_key.name},
+                details_json={
+                    "tool_name": api_tool.name,
+                    "api_key": ctx.api_key.name,
+                    "sandbox_mode": bool(args.get("sandbox_mode", False)),
+                    "run_status": run_status,
+                    "ok": is_ok,
+                },
             )
         )
         await db.flush()
         return {
             "allowed": True,
-            "execution_id": str(exec_log.id),
+            "ok": is_ok,
+            "execution_id": str(latest_exec.id) if latest_exec else "",
             "tool_name": api_tool.name,
             "method": api_tool.http_method,
             "path": api_tool.path,
-            "status": "succeeded",
+            "status": "succeeded" if is_ok else (run_status or "failed"),
+            "http_status": getattr(exec_res, "http_status", None),
+            "latency_ms": getattr(exec_res, "latency_ms", 0),
+            "response": getattr(exec_res, "data", None),
         }
 
     if tool_name == "send_business_email":

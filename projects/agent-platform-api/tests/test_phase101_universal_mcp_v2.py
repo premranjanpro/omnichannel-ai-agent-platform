@@ -167,7 +167,11 @@ async def test_phase5_universal_mcp_v2_resources_tools_and_scope_enforcement(
             "method": "tools/call",
             "params": {
                 "name": "execute_business_api",
-                "arguments": {"tool_name": tool_name, "arguments": {"order_ref": q_out["quote_number"]}},
+                "arguments": {
+                    "tool_name": tool_name,
+                    "arguments": {"order_ref": q_out["quote_number"]},
+                    "dry_run": True,
+                },
             },
         },
     )

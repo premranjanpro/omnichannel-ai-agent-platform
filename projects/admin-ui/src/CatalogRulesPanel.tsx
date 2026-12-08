@@ -755,7 +755,7 @@ export default function CatalogRulesPanel({
                   type="button"
                   className="btn btn-sm btn-primary"
                   onClick={() => {
-                    const endpoint = `${window.location.origin.replace(':5173', ':8000')}/mcp/v2`;
+                    const endpoint = `${API_BASE}/mcp/v2`;
                     const cfg = JSON.stringify(
                       {
                         mcpServers: {
@@ -778,7 +778,7 @@ export default function CatalogRulesPanel({
                 </button>
               </div>
               <div style={{ color: '#475569', lineHeight: 1.45 }}>
-                Endpoint: <code>{window.location.origin.replace(':5173', ':8000')}/mcp/v2</code><br />
+                Endpoint: <code>{API_BASE}/mcp/v2</code><br />
                 Exposes <code>business://brain</code>, <code>business://records/schema</code>, <code>business://analytics/today</code>, and 12 live commerce/API tools.
               </div>
             </div>

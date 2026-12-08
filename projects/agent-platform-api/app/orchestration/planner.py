@@ -28,10 +28,30 @@ _FROM_TO_RE = re.compile(
     re.IGNORECASE,
 )
 _DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4}|today|tomorrow)\b", re.IGNORECASE)
-_PASSENGERS_RE = re.compile(r"\b(\d{1,2})\s*(?:passengers?|pax|people|persons?|guests?|seats?)\b", re.IGNORECASE)
+_PASSENGERS_RE = re.compile(r"\b(\d{1,2})\s*(?:passengers?|pax|people|persons?|guests?|seats?|units?|qty|items?)\b", re.IGNORECASE)
 _PHONE_RE = re.compile(r"(?:\+?\d[\d\-\s]{8,14}\d)")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
-_VEHICLE_RE = re.compile(r"\b(sedan|suv|ertiga|innova|hatchback|mini|prime|tempo|auto)\b", re.IGNORECASE)
+
+
+def _extract_domain_adapter_slots(raw: str, domain_adapter: str | None = None) -> dict[str, Any]:
+    """Extract key:value or known option slots dynamically from app/domains/registry.py (zero hardcoded industry locks)."""
+    from app.domains.registry import DOMAIN_ADAPTERS
+
+    found: dict[str, Any] = {}
+    adapters = (
+        [DOMAIN_ADAPTERS[domain_adapter]]
+        if domain_adapter and domain_adapter in DOMAIN_ADAPTERS
+        else list(DOMAIN_ADAPTERS.values())
+    )
+    for adapter in adapters:
+        req = list(getattr(adapter, "required_slots", ()) or ())
+        opt = list(getattr(adapter, "optional_slots", ()) or ())
+        for slot in req + opt:
+            slot_name = str(slot)
+            m = re.search(rf"\b{re.escape(slot_name)}\s*[:=]\s*([^\n,;]+)", raw, re.IGNORECASE)
+            if m:
+                found.setdefault(slot_name, m.group(1).strip())
+    return found
 
 
 def extract_entities_from_text(
@@ -75,12 +95,8 @@ def extract_entities_from_text(
         entities.setdefault("guests", pax)
         entities.setdefault("seats", pax)
 
-    m_veh = _VEHICLE_RE.search(raw)
-    if m_veh:
-        veh = m_veh.group(1).lower()
-        entities.setdefault("vehicle_type", veh)
-        entities.setdefault("cab_type", veh)
-        entities.setdefault("car_type", veh)
+    for k, v in _extract_domain_adapter_slots(raw, entities.get("domain_adapter")).items():
+        entities.setdefault(k, v)
 
     m_email = _EMAIL_RE.search(raw)
     if m_email:
@@ -397,7 +413,7 @@ def create_dynamic_plan_from_tools(
     schemas = tool_schemas or {}
     booking_agent = next((s for s in specs if "book" in s or "sales" in s), "default")
     payment_agent = next((s for s in specs if "pay" in s or "bill" in s), "default")
-    ops_agent = next((s for s in specs if "ops" in s or "driver" in s or "follow" in s), "default")
+    ops_agent = next((s for s in specs if "ops" in s or "dispatch" in s or "follow" in s), "default")
 
     def _find_tool(*keywords: str) -> str:
         for name in available_tool_names:
@@ -410,7 +426,9 @@ def create_dynamic_plan_from_tools(
                 return name
         return ""
 
-    is_booking = any(k in q for k in ("book", "cab", "appointment", "tour", "ertiga", "sedan", "reserve"))
+    is_booking = any(
+        k in q for k in ("book", "order", "quote", "quotation", "buy", "install", "appointment", "reserve", "schedule")
+    )
     intent = "booking_workflow" if is_booking else "general_assistance"
 
     order = 1

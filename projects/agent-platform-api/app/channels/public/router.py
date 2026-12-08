@@ -41,6 +41,7 @@ class PublicChatRequest(BaseModel):
     session_id: str = Field(default="anon", min_length=1, max_length=120)
     conversation_id: UUID | None = None
     reply_to_message_id: UUID | None = None
+    campaign_code: str | None = Field(default=None, max_length=64)
 
 
 class SendOtpRequest(BaseModel):
@@ -513,6 +514,9 @@ async def public_chat(
     metadata: dict[str, Any] = {"audience_role": resolved_role}
     if verified_customer:
         metadata["verified_customer"] = verified_customer
+    clean_camp = (body.campaign_code or "").strip().lower()
+    if clean_camp:
+        metadata["campaign_code"] = clean_camp
     try:
         res = await run_agent_turn(
             db,
@@ -529,6 +533,52 @@ async def public_chat(
         )
     except QuotaExceededError as exc:
         raise HTTPException(status_code=status.HTTP_402_PAYMENT_REQUIRED, detail=str(exc)) from exc
+
+    # Attribute web chat campaign session -> LeadRecord + GrowthCampaignLink.leads_count (once per conversation)
+    if clean_camp and res.conversation_id:
+        from app.database.models import GrowthCampaignLink, LeadRecord
+
+        camp_obj = (
+            await db.execute(
+                select(GrowthCampaignLink).where(
+                    GrowthCampaignLink.tenant_id == tenant.id,
+                    GrowthCampaignLink.short_code == clean_camp,
+                )
+            )
+        ).scalar_one_or_none()
+        if camp_obj is not None:
+            existing_lead = (
+                await db.execute(
+                    select(LeadRecord).where(
+                        LeadRecord.tenant_id == tenant.id,
+                        LeadRecord.conversation_id == res.conversation_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_lead is None:
+                db.add(
+                    LeadRecord(
+                        tenant_id=tenant.id,
+                        agent_id=agent.id,
+                        conversation_id=res.conversation_id,
+                        customer_name=verified_customer or f"Web Visitor ({body.session_id[:6]})",
+                        contact_info=verified_customer or body.session_id,
+                        source_channel="web_campaign",
+                        domain_adapter="app_sell" if camp_obj.campaign_type == "app_sell" else "commerce",
+                        workflow_stage="new",
+                        status="new",
+                        ai_analysis_summary=f"Entered chat via campaign /go/{clean_camp}: {camp_obj.title}",
+                        metadata_json={"campaign_code": clean_camp, "campaign_id": str(camp_obj.id)},
+                    )
+                )
+                camp_obj.leads_count = int(camp_obj.leads_count or 0) + 1
+                await db.commit()
+            elif not (existing_lead.metadata_json or {}).get("campaign_code"):
+                lm = dict(existing_lead.metadata_json or {})
+                lm["campaign_code"] = clean_camp
+                lm["campaign_id"] = str(camp_obj.id)
+                existing_lead.metadata_json = lm
+                await db.commit()
 
     if not res.paused_for_human and res.reply:
         await realtime_hub.broadcast_to_public(

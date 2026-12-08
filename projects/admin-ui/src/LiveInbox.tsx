@@ -98,6 +98,8 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
   const [learnHandback, setLearnHandback] = useState(true);
   const [learnSaving, setLearnSaving] = useState(false);
   const [learnNotice, setLearnNotice] = useState('');
+  const [resolutionSummary, setResolutionSummary] = useState('');
+  const [resolvingHandoff, setResolvingHandoff] = useState(false);
 
   async function loadConversations() {
     const params = new URLSearchParams();
@@ -176,6 +178,32 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
   const filtered = conversations.filter((c) =>
     channelFilter === 'all' ? true : c.channel === channelFilter
   );
+
+  async function handleResolveAndResume() {
+    if (!activeConv) return;
+    setResolvingHandoff(true);
+    try {
+      await apiRequest(
+        `/api/v1/conversations/${activeConv.id}/resolve-handoff`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            resolution_summary: resolutionSummary.trim() || 'Resolved by human operator in Live Inbox.',
+            resume_ai: true,
+          }),
+        },
+        token
+      );
+      setResolutionSummary('');
+      setLearnNotice('Human Resolution Checkpoint saved — AI cleanly resumed!');
+      await loadConversations();
+      await loadMessages(activeConv.id);
+    } catch (err) {
+      setLearnNotice(err instanceof Error ? err.message : 'Failed to resolve handoff');
+    } finally {
+      setResolvingHandoff(false);
+    }
+  }
 
   async function toggleTakeover() {
     if (!activeConv) return;
@@ -387,8 +415,26 @@ export default function LiveInbox({ token, defaultChannelFilter = 'all' }: LiveI
         </div>
 
         {activeConv?.status === 'human_assigned' && (
-          <div style={{ padding: '6px 14px', background: '#fef3c7', borderBottom: '1px solid #fde68a', fontSize: 12, color: '#92400e', fontWeight: 600 }}>
-            AI auto-replies paused — Human Handoff Active. Reply below or click &quot;Save Fix → KB &amp; Eval&quot; when resolved.
+          <div style={{ padding: '8px 14px', background: '#fef3c7', borderBottom: '1px solid #fde68a', fontSize: 12, color: '#92400e', display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between' }}>
+            <span style={{ fontWeight: 600 }}>
+              AI auto-replies paused — Human Handoff Active.
+            </span>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flex: '1 1 280px', maxWidth: 480 }}>
+              <input
+                value={resolutionSummary}
+                onChange={(e) => setResolutionSummary(e.target.value)}
+                placeholder="Resolution note (e.g. Approved 8% discount / updated slot)..."
+                style={{ flex: 1, padding: '5px 8px', borderRadius: 6, border: '1px solid #f59e0b', fontSize: 12 }}
+              />
+              <button
+                type="button"
+                disabled={resolvingHandoff}
+                onClick={() => void handleResolveAndResume()}
+                style={{ padding: '5px 10px', borderRadius: 6, border: 'none', background: '#16a34a', color: '#fff', fontWeight: 700, fontSize: 12, cursor: 'pointer', whiteSpace: 'nowrap' }}
+              >
+                {resolvingHandoff ? 'Resuming...' : 'Resolve & Resume AI'}
+              </button>
+            </div>
           </div>
         )}
         {learnNotice && (

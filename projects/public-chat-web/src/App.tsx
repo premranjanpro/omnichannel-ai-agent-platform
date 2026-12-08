@@ -320,6 +320,7 @@ export default function App() {
           session_id: sessionId,
           conversation_id: conversationId,
           reply_to_message_id: replyTargetId,
+          campaign_code: campaignBanner?.short_code || new URLSearchParams(window.location.search).get('campaign') || undefined,
         }),
       });
       const data = await res.json();

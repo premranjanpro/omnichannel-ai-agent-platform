@@ -32,7 +32,7 @@ from app.database.models import (
     TenantEmailConfig,
     ToolExecution,
 )
-from app.domains.registry import validate_domain_payload
+from app.domains.registry import DOMAIN_ADAPTERS, validate_domain_payload
 from app.orchestration.context import TRUTH_PRECEDENCE_INSTRUCTION, fence_retrieved_rag_context
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -266,13 +266,17 @@ async def run_15_scenario_test_lab(
         f"Fee={split_calc['platform_fee_minor']} PartnerNet={split_calc['partner_net_minor']}",
     )
 
-    # 5. Missing required slot validation (Domain Adapter)
-    val_missing = validate_domain_payload("cab", {"pickup": "Delhi"})
+    # 5. Missing required slot validation (Domain Adapter — dynamically picked, zero industry hardcoding)
+    sample_adapter_key = next(
+        (k for k, v in DOMAIN_ADAPTERS.items() if len(getattr(v, "required_slots", ()) or ()) >= 2),
+        "general",
+    )
+    val_missing = validate_domain_payload(sample_adapter_key, {})
     _record(
         "missing_required_slot_validation",
         "domain_adapter",
         not val_missing["valid"] and len(val_missing["missing_fields"]) >= 1,
-        f"Detected missing slots: {val_missing['missing_fields']}",
+        f"Adapter '{sample_adapter_key}' detected missing slots: {val_missing['missing_fields']}",
     )
 
     # 6. Business rule evaluation engine

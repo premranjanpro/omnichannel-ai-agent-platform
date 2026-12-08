@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useState } from 'react';
-import { apiRequest } from './api';
+import { API_BASE, apiRequest } from './api';
 
 interface SocialChannelRow {
   id: string;
@@ -91,6 +91,14 @@ export default function GrowthSocialPanel({
   const [playUrl, setPlayUrl] = useState('');
   const [appUrl, setAppUrl] = useState('');
 
+  // Dispatch Broadcast Offer form
+  const [bcLeadId, setBcLeadId] = useState('');
+  const [bcTitle, setBcTitle] = useState('');
+  const [bcMasked, setBcMasked] = useState('');
+  const [bcPayoutInr, setBcPayoutInr] = useState('1000');
+  const [bcFeeInr, setBcFeeInr] = useState('100');
+  const [bcTargets, setBcTargets] = useState('');
+
   const loadAll = useCallback(async () => {
     if (!hasTenantContext) return;
     const [a, ch, cp, bo] = await Promise.all([
@@ -172,7 +180,39 @@ export default function GrowthSocialPanel({
     await loadAll();
   }
 
-  const webhookUrl = `${window.location.origin.replace(':5173', ':8000')}/api/v1/growth/webhooks/meta-leads/${tenantSlug || 'your-tenant'}`;
+  async function handleDispatchBroadcast(e: FormEvent) {
+    e.preventDefault();
+    if (!bcLeadId.trim() || !bcTitle.trim() || !bcTargets.trim()) return;
+    const targets = bcTargets
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((ident, idx) => ({ target_name: `Partner ${idx + 1}`, target_identifier: ident }));
+    if (targets.length === 0) return;
+    const res = await apiRequest<{ offers: Array<{ id: string }> }>(
+      '/api/v1/growth/broadcast-offers/dispatch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          lead_record_id: bcLeadId.trim(),
+          title: bcTitle.trim(),
+          summary_masked: bcMasked.trim() || 'Accept & pay claim fee to unlock full customer details.',
+          customer_payout_minor: Math.round(Number(bcPayoutInr || 0) * 100),
+          claim_fee_minor: Math.round(Number(bcFeeInr || 0) * 100),
+          currency: 'INR',
+          targets,
+        }),
+      },
+      token
+    );
+    setBcTitle('');
+    setBcMasked('');
+    setBcTargets('');
+    onNotice(`Dispatched ${res.offers.length} masked broadcast offer(s)!`);
+    await loadAll();
+  }
+
+  const webhookUrl = `${API_BASE}/api/v1/growth/webhooks/meta-leads/${tenantSlug || 'your-tenant'}`;
 
   return (
     <div className="card" style={{ marginBottom: 20 }}>
@@ -345,35 +385,57 @@ export default function GrowthSocialPanel({
       )}
 
       {subTab === 'broadcasts' && (
-        <div style={{ overflowX: 'auto' }}>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Offer</th>
-                <th>Partner</th>
-                <th>Payout / Claim Fee</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {offers.map((o) => (
-                <tr key={o.id}>
-                  <td>
-                    <div style={{ fontWeight: 600 }}>{o.title}</div>
-                    <div style={{ fontSize: 11, color: '#64748b' }}>{o.summary_masked}</div>
-                  </td>
-                  <td>{o.target_name} ({o.target_identifier})</td>
-                  <td>
-                    {o.currency} {(o.customer_payout_minor / 100).toFixed(0)} / Fee {(o.claim_fee_minor / 100).toFixed(0)}
-                  </td>
-                  <td><span className="badge">{o.status}</span></td>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(270px, 1fr) 1.5fr', gap: 16 }}>
+          <form onSubmit={handleDispatchBroadcast} style={{ display: 'grid', gap: 8, padding: 12, borderRadius: 10, border: '1px solid #e2e8f0', height: 'fit-content' }}>
+            <strong style={{ fontSize: 14 }}>Dispatch Masked Broadcast Offer</strong>
+            <input className="input" placeholder="Lead Record UUID" value={bcLeadId} onChange={(e) => setBcLeadId(e.target.value)} required />
+            <input className="input" placeholder="Job Title (e.g. Airport Drop ₹1000)" value={bcTitle} onChange={(e) => setBcTitle(e.target.value)} required />
+            <input className="input" placeholder="Masked Summary (hide phone/address)" value={bcMasked} onChange={(e) => setBcMasked(e.target.value)} />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <input className="input" type="number" placeholder="Payout INR" value={bcPayoutInr} onChange={(e) => setBcPayoutInr(e.target.value)} />
+              <input className="input" type="number" placeholder="Claim Fee INR" value={bcFeeInr} onChange={(e) => setBcFeeInr(e.target.value)} />
+            </div>
+            <textarea
+              className="input"
+              rows={2}
+              placeholder="Partner Phones / Emails (comma or newline separated)"
+              value={bcTargets}
+              onChange={(e) => setBcTargets(e.target.value)}
+              required
+            />
+            <button type="submit" className="btn btn-primary">Dispatch Broadcast Offers</button>
+          </form>
+
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Offer</th>
+                  <th>Partner</th>
+                  <th>Payout / Claim Fee</th>
+                  <th>Status</th>
                 </tr>
-              ))}
-              {offers.length === 0 && (
-                <tr><td colSpan={4} style={{ textAlign: 'center', color: '#64748b', padding: 16 }}>No broadcast offers dispatched yet.</td></tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {offers.map((o) => (
+                  <tr key={o.id}>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{o.title}</div>
+                      <div style={{ fontSize: 11, color: '#64748b' }}>{o.summary_masked}</div>
+                    </td>
+                    <td>{o.target_name} ({o.target_identifier})</td>
+                    <td>
+                      {o.currency} {(o.customer_payout_minor / 100).toFixed(0)} / Fee {(o.claim_fee_minor / 100).toFixed(0)}
+                    </td>
+                    <td><span className="badge">{o.status}</span></td>
+                  </tr>
+                ))}
+                {offers.length === 0 && (
+                  <tr><td colSpan={4} style={{ textAlign: 'center', color: '#64748b', padding: 16 }}>No broadcast offers dispatched yet.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>
