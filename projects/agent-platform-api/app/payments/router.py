@@ -19,8 +19,8 @@ from app.database.models import (
 from app.database.session import get_db
 from app.payments.contracts import PaymentGatewayError
 from app.payments.registry import (
-    SUPPORTED_PROVIDERS,
     create_gateway_order,
+    get_supported_providers,
     parse_gateway_webhook,
     verify_gateway_signature,
 )
@@ -30,7 +30,7 @@ from app.payments.service import (
     set_single_default_gateway,
 )
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import desc, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,11 +49,20 @@ def _get_webhook_lock(key: str) -> asyncio.Lock:
 
 class AddGatewayRequest(BaseModel):
     scope: str | None = Field(default=None, pattern=r"^(platform|tenant)$")
-    provider: str = Field(pattern=r"^(razorpay|stripe|cashfree|phonepe|payu|paypal)$")
+    provider: str = Field(min_length=2, max_length=32)
     display_name: str = Field(min_length=2, max_length=120)
     mode: str = Field(default="test", pattern=r"^(test|live)$")
     is_default: bool = False
     credentials: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("provider")
+    @classmethod
+    def _validate_provider(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        supported = get_supported_providers()
+        if normalized not in supported:
+            raise ValueError(f"Unsupported payment provider '{value}'. Supported: {', '.join(supported)}")
+        return normalized
 
 
 class UpdateGatewayModeRequest(BaseModel):
@@ -99,7 +108,7 @@ def _resolve_scope(auth: AuthContext, requested_scope: str | None) -> tuple[str,
 
 @router.get("/api/v1/payments/providers")
 async def list_supported_providers() -> list[str]:
-    return list(SUPPORTED_PROVIDERS)
+    return get_supported_providers()
 
 
 @router.post("/api/v1/payments/gateways", status_code=status.HTTP_201_CREATED)

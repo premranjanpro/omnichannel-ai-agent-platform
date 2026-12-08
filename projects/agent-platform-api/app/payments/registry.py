@@ -25,8 +25,6 @@ from app.payments.contracts import (
 )
 from app.payments.gateways.common import GATEWAY_ENDPOINTS, hmac_sha256_verify, is_mock_credentials
 
-SUPPORTED_PROVIDERS = ("razorpay", "stripe", "cashfree", "phonepe", "payu", "paypal", "ccavenue")
-
 
 def discover_and_register_payment_gateways() -> list[str]:
     """Auto-discover and register all PaymentProvider adapters under app/payments/gateways/*."""
@@ -49,6 +47,17 @@ def discover_and_register_payment_gateways() -> list[str]:
 
 # Connect all gateway folders at module import
 discover_and_register_payment_gateways()
+
+
+def get_supported_providers(*, include_mock: bool = False) -> list[str]:
+    """Return all registered payment gateway names discovered from app/payments/gateways/*."""
+    providers = discover_and_register_payment_gateways()
+    if include_mock:
+        return providers
+    return [p for p in providers if p != "mock"]
+
+
+SUPPORTED_PROVIDERS = tuple(get_supported_providers())
 
 
 def create_gateway_order(
@@ -139,6 +148,7 @@ __all__ = [
     "create_gateway_order",
     "discover_and_register_payment_gateways",
     "get_payment_provider",
+    "get_supported_providers",
     "list_payment_providers",
     "parse_gateway_webhook",
     "register_payment_provider",

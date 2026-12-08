@@ -511,3 +511,61 @@ async def test_quotation_human_approval_blocks_payment_and_invoice_until_approve
     assert wh_res.status_code == 200, wh_res.text
     assert wh_res.json()["status"] == "settled"
     assert len((await client.get("/api/v1/commerce/invoices", headers=headers)).json()) == 1
+
+
+@pytest.mark.asyncio
+async def test_ccavenue_and_registry_supported_providers_configurable_via_api(
+    client: AsyncClient,
+) -> None:
+    suffix = uuid4().hex[:6]
+    reg = await client.post(
+        "/api/v1/auth/register-tenant",
+        json={
+            "tenant_name": f"CCAv {suffix}",
+            "tenant_slug": f"ccav-{suffix}",
+            "full_name": "Owner",
+            "email": f"owner-{suffix}@ccav.in",
+            "password": "Password123!",
+            "industry": "ecommerce",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    prov_res = await client.get("/api/v1/payments/providers")
+    assert prov_res.status_code == 200
+    providers = prov_res.json()
+    assert "ccavenue" in providers
+    assert {"razorpay", "stripe", "cashfree", "phonepe", "payu", "paypal", "ccavenue"}.issubset(set(providers))
+
+    # CCAvenue must be configurable via POST /api/v1/payments/gateways
+    gw_res = await client.post(
+        "/api/v1/payments/gateways",
+        headers=headers,
+        json={
+            "provider": "ccavenue",
+            "display_name": "CCAvenue Test",
+            "mode": "test",
+            "is_default": True,
+            "credentials": {
+                "merchant_id": "mock_m_id",
+                "access_code": "mock_acc",
+                "working_key": "0123456789abcdef0123456789abcdef",
+            },
+        },
+    )
+    assert gw_res.status_code == 201, gw_res.text
+    assert gw_res.json()["provider"] == "ccavenue"
+
+    # Unknown provider must still be rejected by registry validation
+    bad_res = await client.post(
+        "/api/v1/payments/gateways",
+        headers=headers,
+        json={
+            "provider": "unknown_gw",
+            "display_name": "Invalid Gateway",
+            "mode": "test",
+            "credentials": {"api_key": "x"},
+        },
+    )
+    assert bad_res.status_code == 422
