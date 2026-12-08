@@ -359,9 +359,10 @@ async def test_complete_8_stage_e2e_business_workflow(client, test_session_facto
         pay_url = q_res.json()["payment_url"]
         short_code = pay_url.rsplit("/", 1)[-1]
 
+        orig_sync_client = httpx.Client
         monkeypatch.setattr(
-            "app.payments.adapters._http_client",
-            lambda _t=None: httpx.Client(
+            "httpx.Client",
+            lambda *a, **kw: orig_sync_client(
                 timeout=12.0,
                 transport=httpx.MockTransport(
                     lambda _r: httpx.Response(200, json={"id": "plink_e2e_1", "short_url": "https://rzp.io/i/e2e1"})

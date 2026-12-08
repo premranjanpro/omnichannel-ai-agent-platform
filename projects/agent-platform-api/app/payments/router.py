@@ -15,12 +15,12 @@ from app.database.models import (
     WalletAccount,
 )
 from app.database.session import get_db
-from app.payments.adapters import (
+from app.payments.contracts import PaymentGatewayError
+from app.payments.registry import (
     SUPPORTED_PROVIDERS,
     create_gateway_order,
     verify_gateway_signature,
 )
-from app.payments.contracts import PaymentGatewayError
 from app.payments.service import (
     create_dynamic_payment_link,
     credit_wallet,

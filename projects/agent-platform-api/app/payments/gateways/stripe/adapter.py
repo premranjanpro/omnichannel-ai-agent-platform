@@ -1,0 +1,168 @@
+"""Stripe PaymentProvider Adapter."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+from typing import Any
+
+import httpx
+from app.core.config import get_settings
+from app.payments.contracts import (
+    PaymentGatewayError,
+    PaymentOrderRequest,
+    PaymentOrderResult,
+    PaymentProvider,
+    PaymentRefundResult,
+    PaymentTransactionDetails,
+    PaymentVerificationResult,
+)
+from app.payments.gateways.common import GATEWAY_ENDPOINTS, http_client
+
+
+class StripeAdapter(PaymentProvider):
+    provider_name = "stripe"
+
+    @staticmethod
+    def _headers(credentials: dict[str, Any], idempotency_key: str | None = None) -> dict[str, str]:
+        api_key = str(credentials.get("api_key") or "").strip()
+        if not api_key:
+            raise PaymentGatewayError("Stripe requires api_key")
+        h = {"Authorization": f"Bearer {api_key}"}
+        if idempotency_key:
+            h["Idempotency-Key"] = idempotency_key
+        return h
+
+    def create_order(
+        self,
+        req: PaymentOrderRequest,
+        *,
+        credentials: dict[str, Any],
+        transport: httpx.BaseTransport | None = None,
+    ) -> PaymentOrderResult:
+        api_base = GATEWAY_ENDPOINTS["stripe"][req.mode]
+        web_base = get_settings().public_web_url.rstrip("/")
+        success_url = req.success_url or f"{web_base}/pay/{req.short_code}?status=paid"
+        cancel_url = req.cancel_url or f"{web_base}/pay/{req.short_code}?status=cancelled"
+        idem = req.idempotency_key or req.short_code
+        try:
+            with http_client(transport) as client:
+                resp = client.post(
+                    f"{api_base}/checkout/sessions",
+                    headers=self._headers(credentials, idempotency_key=idem),
+                    data={
+                        "mode": "payment",
+                        "success_url": success_url,
+                        "cancel_url": cancel_url,
+                        "line_items[0][price_data][currency]": req.currency.lower(),
+                        "line_items[0][price_data][unit_amount]": str(int(req.amount_minor)),
+                        "line_items[0][price_data][product_data][name]": req.description or f"Payment {req.short_code}",
+                        "line_items[0][quantity]": "1",
+                        "client_reference_id": req.short_code,
+                    },
+                )
+        except Exception as exc:
+            raise PaymentGatewayError(f"Stripe request failed: {exc}") from exc
+
+        if resp.status_code not in {200, 201}:
+            raise PaymentGatewayError(f"Stripe error ({resp.status_code}): {resp.text[:300]}")
+        data = resp.json()
+        return PaymentOrderResult(
+            provider="stripe",
+            mode=req.mode,
+            api_base=api_base,
+            provider_order_id=str(data.get("id") or f"cs_{req.short_code}"),
+            checkout_url=str(data.get("url") or ""),
+            is_mock=False,
+            idempotency_key=idem,
+            raw_response=data,
+        )
+
+    def verify_payment(
+        self,
+        provider_payment_id: str,
+        *,
+        mode: str,
+        credentials: dict[str, Any],
+        order_id: str | None = None,
+        signature: str | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> PaymentVerificationResult:
+        tx = self.fetch_transaction(
+            order_id or provider_payment_id, mode=mode, credentials=credentials, transport=transport
+        )
+        return PaymentVerificationResult(
+            verified=tx.status in {"paid", "complete", "succeeded"},
+            provider="stripe",
+            provider_payment_id=provider_payment_id,
+            status=tx.status,
+            amount_minor=tx.amount_minor,
+            currency=tx.currency,
+        )
+
+    def verify_webhook(self, *, raw_body: bytes, signature_header: str, webhook_secret: str) -> bool:
+        if not webhook_secret or not signature_header:
+            return False
+        sig = signature_header.strip()
+        if "v1=" in sig:
+            for part in sig.split(","):
+                if part.strip().startswith("v1="):
+                    sig = part.strip()[3:]
+                    break
+        expected = hmac.new(webhook_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected, sig)
+
+    def fetch_transaction(
+        self,
+        provider_order_id: str,
+        *,
+        mode: str,
+        credentials: dict[str, Any],
+        transport: httpx.BaseTransport | None = None,
+    ) -> PaymentTransactionDetails:
+        api_base = GATEWAY_ENDPOINTS["stripe"][mode]
+        with http_client(transport) as client:
+            resp = client.get(f"{api_base}/checkout/sessions/{provider_order_id}", headers=self._headers(credentials))
+        if resp.status_code != 200:
+            raise PaymentGatewayError(f"Stripe fetch_transaction failed ({resp.status_code})")
+        data = resp.json()
+        return PaymentTransactionDetails(
+            provider="stripe",
+            provider_order_id=provider_order_id,
+            status=str(data.get("payment_status") or data.get("status") or "unknown"),
+            amount_minor=data.get("amount_total"),
+            currency=data.get("currency"),
+            raw_response=data,
+        )
+
+    def refund(
+        self,
+        provider_payment_id: str,
+        *,
+        mode: str,
+        credentials: dict[str, Any],
+        amount_minor: int | None = None,
+        idempotency_key: str | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> PaymentRefundResult:
+        api_base = GATEWAY_ENDPOINTS["stripe"][mode]
+        form: dict[str, str] = {"payment_intent": provider_payment_id}
+        if amount_minor is not None:
+            form["amount"] = str(int(amount_minor))
+        with http_client(transport) as client:
+            resp = client.post(
+                f"{api_base}/refunds",
+                headers=self._headers(credentials, idempotency_key=idempotency_key),
+                data=form,
+            )
+        if resp.status_code not in {200, 201}:
+            raise PaymentGatewayError(f"Stripe refund failed ({resp.status_code}): {resp.text[:300]}")
+        data = resp.json()
+        return PaymentRefundResult(
+            provider="stripe",
+            refund_id=str(data.get("id") or ""),
+            provider_payment_id=provider_payment_id,
+            status=str(data.get("status") or "succeeded"),
+            amount_minor=data.get("amount"),
+            raw_response=data,
+        )

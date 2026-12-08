@@ -24,9 +24,10 @@ async def test_dual_scope_multi_gateway_wallets_and_ai_links(client, test_sessio
             return httpx.Response(200, json={"cf_order_id": "cf_test_27", "payment_link": "https://cf.test/pay"})
         return httpx.Response(200, json={"id": "plink_test_27", "short_url": "https://rzp.test/pay"})
 
+    orig_client = httpx.Client
     monkeypatch.setattr(
-        "app.payments.adapters._http_client",
-        lambda _transport=None: httpx.Client(timeout=12.0, transport=httpx.MockTransport(_mock_gw_http)),
+        "httpx.Client",
+        lambda *a, **kw: orig_client(timeout=12.0, transport=httpx.MockTransport(_mock_gw_http)),
     )
     settings = get_settings()
 

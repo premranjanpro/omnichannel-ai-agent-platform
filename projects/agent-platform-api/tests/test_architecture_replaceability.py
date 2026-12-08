@@ -982,7 +982,7 @@ def test_11_payment_adapters_all_providers_no_silent_fallback_and_mock_explicit(
     from app.payments.adapters import create_gateway_order
     from app.payments.contracts import PaymentGatewayError, get_payment_provider, list_payment_providers
 
-    for name in ("mock", "razorpay", "stripe", "cashfree", "phonepe", "payu", "paypal"):
+    for name in ("mock", "razorpay", "stripe", "cashfree", "phonepe", "payu", "paypal", "ccavenue"):
         assert name in list_payment_providers()
 
     # 1. Explicit mock is clearly identified as mock
@@ -1009,6 +1009,7 @@ def test_11_payment_adapters_all_providers_no_silent_fallback_and_mock_explicit(
         ("phonepe", {"api_key": "MERCHANT1", "api_secret": "salt_123"}),
         ("payu", {"api_key": "payu_key_1", "api_secret": "payu_salt_1"}),
         ("paypal", {"api_key": "pp_cid_1", "api_secret": "pp_sec_1"}),
+        ("ccavenue", {"merchant_id": "M_CCA_1", "working_key": "1234567890123456", "access_code": "AV_CCA_1"}),
     ):
         with pytest.raises(PaymentGatewayError):
             create_gateway_order(
@@ -1054,6 +1055,12 @@ def test_11_payment_adapters_all_providers_no_silent_fallback_and_mock_explicit(
             if request.method == "GET":
                 return httpx.Response(200, json={"status": "COMPLETED"})
             return httpx.Response(201, json={"id": "PPL-RF-1", "status": "COMPLETED"})
+        if "ccavenue" in url:
+            if "initiateTransaction" in url:
+                return httpx.Response(302, headers={"location": "https://secure.ccavenue.com/pay/cca1"})
+            if b"orderStatusTracker" in (request.content or b""):
+                return httpx.Response(200, json={"order_status": "Shipped"})
+            return httpx.Response(200, json={"refund_ref_no": "cca_rf_1", "refund_status": "SUCCESS"})
         if "stripe" in url:
             if request.method == "POST" and url.endswith("/checkout/sessions"):
                 assert request.headers.get("Idempotency-Key") == "idem-st-1"
@@ -1069,6 +1076,7 @@ def test_11_payment_adapters_all_providers_no_silent_fallback_and_mock_explicit(
         ("phonepe", {"api_key": "M1", "api_secret": "salt1"}, "idem-pp-1"),
         ("payu", {"api_key": "k1", "api_secret": "s1"}, "idem-payu-1"),
         ("paypal", {"api_key": "cid1", "api_secret": "sec1"}, "idem-ppl-1"),
+        ("ccavenue", {"merchant_id": "M_CCA_1", "working_key": "1234567890123456", "access_code": "AV_CCA_1"}, "idem-cca-1"),
         ("stripe", {"api_key": "sk_live_1"}, "idem-st-1"),
     ):
         out = create_gateway_order(
