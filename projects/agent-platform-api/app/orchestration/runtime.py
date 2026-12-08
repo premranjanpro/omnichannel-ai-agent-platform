@@ -475,17 +475,23 @@ async def _run_agent_turn_impl(
         audience_role=user_role,
         role_limits=role_limits,
     )
-    tool_specs = subsystems.tool_selection.select_tools(
-        msg.text,
-        tool_bindings,
-        top_k=7,
-        always_include_names={
+    selector_name = (agent.template_meta_json or {}).get("tool_selector")
+    select_kwargs: dict[str, Any] = {
+        "top_k": 7,
+        "always_include_names": {
             "create_dynamic_payment_link",
             "capture_lead_tool",
             "search_catalog_and_compare",
             "check_business_rule",
             "create_and_send_quotation",
         },
+    }
+    if selector_name and selector_name != "default":
+        select_kwargs["selector_name"] = selector_name
+    tool_specs = subsystems.tool_selection.select_tools(
+        msg.text,
+        tool_bindings,
+        **select_kwargs,
     )
     if len(tool_bindings) > 7:
         from app.llm.base import ToolSpec

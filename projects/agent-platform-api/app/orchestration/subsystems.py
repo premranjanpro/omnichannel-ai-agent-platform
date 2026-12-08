@@ -177,18 +177,26 @@ class DefaultToolSelectionPort:
         *,
         top_k: int = 7,
         always_include_names: set[str] | None = None,
+        selector_name: str | None = None,
     ) -> list[Any]:
         from app.orchestration.interfaces import resolve_tool_selector
         from app.tools.discovery import discover_relevant_tools
 
-        custom_selector = resolve_tool_selector()
+        custom_selector = resolve_tool_selector(selector_name)
         if custom_selector is not None:
             candidates = [
                 {"name": name, "description": b.spec.description, "binding": b}
                 for name, b in bindings.items()
             ]
             chosen = custom_selector(query=query, candidates=candidates, max_tools=top_k)
-            return [c["binding"].spec for c in chosen if "binding" in c]
+            specs: list[Any] = []
+            for item in chosen:
+                binding = item.get("binding") if isinstance(item, dict) else None
+                if binding is None and isinstance(item, dict) and item.get("name") in bindings:
+                    binding = bindings[item["name"]]
+                if binding is not None:
+                    specs.append(binding.spec)
+            return specs
 
         return discover_relevant_tools(
             query,

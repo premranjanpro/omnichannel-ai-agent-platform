@@ -37,8 +37,34 @@ async def authorize_capability_execution(
     approval_request_id: UUID | None = None,
     approval_payload_hash: str | None = None,
     dry_run: bool = False,
+    execution_scope: str = "agent",
+    agent_allowed_tools: set[str] | None = None,
+    workflow_allowed_capabilities: set[str] | None = None,
 ) -> AuthorizationOutcome:
-    """Validate rate limit, ApprovalRequest, policy/RBAC, and dry-run schema before execution."""
+    """Validate rate limit, scope permissions, ApprovalRequest, policy/RBAC, and dry-run schema."""
+    if execution_scope == "workflow":
+        if workflow_allowed_capabilities is not None and (
+            binding.raw_tool_name not in workflow_allowed_capabilities
+            and binding.spec.name not in workflow_allowed_capabilities
+        ):
+            return AuthorizationOutcome(
+                allowed=False,
+                early_response={
+                    "error": f"Workflow capability permission denied for '{binding.raw_tool_name}'"
+                },
+            )
+    else:
+        if agent_allowed_tools is not None and (
+            binding.raw_tool_name not in agent_allowed_tools
+            and binding.spec.name not in agent_allowed_tools
+        ):
+            return AuthorizationOutcome(
+                allowed=False,
+                early_response={
+                    "error": f"Agent tool permission denied for '{binding.raw_tool_name}'"
+                },
+            )
+
     if not check_scoped_rate_limit(
         scope="tool",
         identifier=f"{tenant_id}:{binding.raw_tool_name}",

@@ -1102,27 +1102,33 @@ async def create_quotation_endpoint(
     from app.commerce.quotation_service import create_or_revise_quotation
 
     assert auth.tenant is not None
-    result = await create_or_revise_quotation(
-        db,
-        tenant=auth.tenant,
-        domain_adapter=body.domain_adapter,
-        customer_name=body.customer_name,
-        customer_email=body.customer_email,
-        customer_phone=body.customer_phone,
-        buyer_state=body.buyer_state,
-        seller_state=body.seller_state,
-        items_input=body.items,
-        context=body.context,
-        requested_discount_pct=body.requested_discount_pct,
-        valid_hours=body.valid_hours,
-        terms_text=body.terms_text,
-        lead_record_id=body.lead_record_id,
-        customer_profile_id=body.customer_profile_id,
-        replaces_quotation_id=body.replaces_quotation_id,
-        create_payment_link_flag=body.create_payment_link,
-        send_email_flag=body.send_email,
-        actor_user_id=auth.user.id,
-    )
+    try:
+        result = await create_or_revise_quotation(
+            db,
+            tenant=auth.tenant,
+            domain_adapter=body.domain_adapter,
+            customer_name=body.customer_name,
+            customer_email=body.customer_email,
+            customer_phone=body.customer_phone,
+            buyer_state=body.buyer_state,
+            seller_state=body.seller_state,
+            items_input=body.items,
+            context=body.context,
+            requested_discount_pct=body.requested_discount_pct,
+            valid_hours=body.valid_hours,
+            terms_text=body.terms_text,
+            lead_record_id=body.lead_record_id,
+            customer_profile_id=body.customer_profile_id,
+            replaces_quotation_id=body.replaces_quotation_id,
+            create_payment_link_flag=body.create_payment_link,
+            send_email_flag=body.send_email,
+            actor_user_id=auth.user.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
     if result.get("blocked"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from app.commerce.pdf_renderer import render_invoice_pdf, render_quotation_pdf
 from app.commerce.rules_engine import calculate_line_totals, evaluate_business_rules
@@ -24,19 +27,43 @@ from app.database.models import (
 from app.email.dispatcher import dispatch_tenant_email
 from app.files.router import _sign_download_token
 from app.payments.service import create_dynamic_payment_link
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+_DOC_NUMBER_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+_DOC_LAST_SEQ: dict[str, int] = {}
+
+
+def _get_doc_lock(key: str) -> asyncio.Lock:
+    lock = _DOC_NUMBER_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _DOC_NUMBER_LOCKS[key] = lock
+    return lock
 
 
 async def _next_doc_number(db: AsyncSession, *, tenant_id: UUID, prefix: str, model_cls: type) -> str:
     ym = datetime.now(UTC).strftime("%Y%m")
-    cnt = int(
-        (
-            await db.execute(select(func.count(model_cls.id)).where(model_cls.tenant_id == tenant_id))
-        ).scalar_one()
-        or 0
-    )
-    return f"{prefix}-{ym}-{cnt + 1:04d}"
+    num_col = getattr(model_cls, "quote_number", None) or model_cls.invoice_number
+    like_prefix = f"{prefix}-{ym}-"
+    lock_key = f"{tenant_id}:{like_prefix}"
+    async with _get_doc_lock(lock_key):
+        rows = (
+            await db.execute(
+                select(num_col).where(
+                    model_cls.tenant_id == tenant_id,
+                    num_col.like(f"{like_prefix}%"),
+                )
+            )
+        ).scalars().all()
+        max_seq = 0
+        for val in rows:
+            tail = str(val).rsplit("-", 1)[-1]
+            if tail.isdigit():
+                max_seq = max(max_seq, int(tail))
+        next_seq = max(max_seq, _DOC_LAST_SEQ.get(lock_key, 0)) + 1
+        _DOC_LAST_SEQ[lock_key] = next_seq
+        return f"{like_prefix}{next_seq:04d}"
 
 
 def build_signed_file_url(*, file_id: UUID | None, tenant_id: UUID) -> str:
@@ -72,24 +99,60 @@ async def create_or_revise_quotation(
     ctx = dict(context or {})
     ctx["requested_discount_pct"] = float(requested_discount_pct or 0.0)
 
-    # 1. Resolve CatalogItems when sku_code or catalog_item_id is supplied
+    # 1. Resolve & strictly validate CatalogItems, SKUs, and quantities
+    if not items_input:
+        raise ValueError("Quotation must include at least one line item")
+
     resolved_lines: list[dict[str, Any]] = []
     primary_item_type = "all"
-    for raw in items_input:
+    for idx, raw in enumerate(items_input):
+        if not isinstance(raw, dict):
+            raise ValueError(f"Line item #{idx + 1} must be an object")
+
+        try:
+            qty = float(raw.get("qty", 1))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Line item #{idx + 1} has invalid quantity") from exc
+        if not math.isfinite(qty) or qty <= 0:
+            raise ValueError(f"Line item #{idx + 1} quantity must be greater than 0 (got {qty})")
+
         cat_item: CatalogItem | None = None
-        if raw.get("catalog_item_id"):
-            cat_item = await db.get(CatalogItem, UUID(str(raw["catalog_item_id"])))
-            if cat_item and cat_item.tenant_id != tenant.id:
-                cat_item = None
-        elif raw.get("sku_code"):
+        raw_cat_id = raw.get("catalog_item_id")
+        raw_sku = str(raw.get("sku_code") or "").strip()
+
+        if raw_cat_id:
+            try:
+                cat_uuid = UUID(str(raw_cat_id))
+            except ValueError as exc:
+                raise ValueError(f"Invalid catalog_item_id '{raw_cat_id}'") from exc
+            cat_item = await db.get(CatalogItem, cat_uuid)
+            if cat_item is None or cat_item.tenant_id != tenant.id or not getattr(cat_item, "is_active", True):
+                raise ValueError(f"Catalog item '{raw_cat_id}' not found or inactive")
+        elif raw_sku:
             cat_item = (
                 await db.execute(
                     select(CatalogItem).where(
                         CatalogItem.tenant_id == tenant.id,
-                        CatalogItem.sku_code == str(raw["sku_code"]).strip().upper(),
+                        CatalogItem.sku_code == raw_sku.upper(),
                     )
                 )
             ).scalar_one_or_none()
+            if cat_item is None or not getattr(cat_item, "is_active", True):
+                raise ValueError(f"Invalid or inactive SKU '{raw_sku}'")
+
+        unit_price_minor = int(
+            raw["unit_price_minor"]
+            if raw.get("unit_price_minor") is not None
+            else (cat_item.base_price_minor if cat_item else 0)
+        )
+        if unit_price_minor < 0:
+            raise ValueError(f"Line item #{idx + 1} unit_price_minor cannot be negative")
+        if cat_item is None and unit_price_minor <= 0:
+            raise ValueError(f"Line item #{idx + 1} requires a valid catalog product/SKU or positive unit_price_minor")
+
+        discount_minor = int(raw.get("discount_minor", 0))
+        if discount_minor < 0:
+            raise ValueError(f"Line item #{idx + 1} discount_minor cannot be negative")
 
         if cat_item is not None and primary_item_type == "all":
             primary_item_type = cat_item.item_type
@@ -97,16 +160,12 @@ async def create_or_revise_quotation(
         resolved_lines.append(
             {
                 "catalog_item_id": str(cat_item.id) if cat_item else None,
-                "sku_code": cat_item.sku_code if cat_item else str(raw.get("sku_code") or ""),
+                "sku_code": cat_item.sku_code if cat_item else raw_sku,
                 "title": str(raw.get("title") or (cat_item.name if cat_item else "Item")),
-                "qty": float(raw.get("qty", 1)),
+                "qty": qty,
                 "unit": str(raw.get("unit") or (cat_item.unit if cat_item else "unit")),
-                "unit_price_minor": int(
-                    raw["unit_price_minor"]
-                    if raw.get("unit_price_minor") is not None
-                    else (cat_item.base_price_minor if cat_item else 0)
-                ),
-                "discount_minor": int(raw.get("discount_minor", 0)),
+                "unit_price_minor": unit_price_minor,
+                "discount_minor": discount_minor,
                 "tax_rate_bps": int(
                     raw["tax_rate_bps"]
                     if raw.get("tax_rate_bps") is not None

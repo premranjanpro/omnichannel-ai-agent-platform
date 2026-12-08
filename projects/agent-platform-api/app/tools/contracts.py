@@ -56,6 +56,112 @@ class ToolExecutionContext:
     dry_run: bool = False
     transport: Any | None = None
     respect_agent_allowlist: bool = True
+    execution_scope: str = "agent"  # "agent" | "workflow"
+    workflow_allowed_capabilities: set[str] | None = None
+
+
+@dataclass
+class ToolExecutionResult:
+    """Standardized execution result returned across all ToolProviders."""
+
+    ok: bool
+    status: str  # "success" | "error" | "confirmation_required" | "dry_run" | "denied"
+    provider: str
+    tool_name: str
+    data: Any = None
+    error: str | None = None
+    requires_confirmation: bool = False
+    duration_ms: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        if isinstance(self.data, dict):
+            out.update(self.data)
+        out["ok"] = self.ok
+        out["status"] = self.status
+        out.setdefault("provider", self.provider)
+        out.setdefault("tool_name", self.tool_name)
+        out["data"] = self.data
+        out.setdefault("result", self.data)
+        out["requires_confirmation"] = self.requires_confirmation
+        if self.duration_ms is not None:
+            out["duration_ms"] = self.duration_ms
+        if self.error is not None:
+            out["error"] = self.error
+        else:
+            out.pop("error", None)
+        return out
+
+
+def normalize_tool_execution_result(
+    raw: Any,
+    *,
+    provider_kind: str,
+    tool_name: str,
+    duration_ms: int | None = None,
+) -> dict[str, Any]:
+    """Normalize any ToolProvider output into the standardized ToolExecutionResult contract."""
+    if isinstance(raw, ToolExecutionResult):
+        if raw.duration_ms is None and duration_ms is not None:
+            raw.duration_ms = duration_ms
+        return raw.to_dict()
+
+    if isinstance(raw, dict):
+        if raw.get("requires_confirmation") or raw.get("confirmation_required"):
+            return ToolExecutionResult(
+                ok=False,
+                status="confirmation_required",
+                provider=provider_kind,
+                tool_name=tool_name,
+                data=raw,
+                error=str(raw.get("error")) if raw.get("error") else None,
+                requires_confirmation=True,
+                duration_ms=duration_ms,
+            ).to_dict()
+        if raw.get("error") is not None:
+            return ToolExecutionResult(
+                ok=False,
+                status="error",
+                provider=provider_kind,
+                tool_name=tool_name,
+                data=raw,
+                error=str(raw["error"]),
+                requires_confirmation=False,
+                duration_ms=duration_ms,
+            ).to_dict()
+        if raw.get("ok") is False:
+            return ToolExecutionResult(
+                ok=False,
+                status=str(raw.get("status") or "error"),
+                provider=provider_kind,
+                tool_name=tool_name,
+                data=raw,
+                error=str(raw.get("message") or raw.get("detail") or "Tool execution failed"),
+                requires_confirmation=False,
+                duration_ms=duration_ms,
+            ).to_dict()
+        status = "dry_run" if raw.get("dry_run") else str(raw.get("status") or "success")
+        return ToolExecutionResult(
+            ok=True,
+            status=status,
+            provider=provider_kind,
+            tool_name=tool_name,
+            data=raw,
+            error=None,
+            requires_confirmation=False,
+            duration_ms=duration_ms,
+        ).to_dict()
+
+    return ToolExecutionResult(
+        ok=True,
+        status="success",
+        provider=provider_kind,
+        tool_name=tool_name,
+        data=raw,
+        error=None,
+        requires_confirmation=False,
+        duration_ms=duration_ms,
+    ).to_dict()
 
 
 class ToolProvider(ABC):

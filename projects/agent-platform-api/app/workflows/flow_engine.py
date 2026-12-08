@@ -148,6 +148,24 @@ async def _pause_for_status(
     return run
 
 
+def _resolve_workflow_allowed_capabilities(flow: Flow, cfg: dict[str, Any]) -> set[str] | None:
+    raw_caps = cfg.get("allowed_capabilities")
+    if raw_caps is None:
+        raw_def = getattr(flow, "definition_json", None)
+        if isinstance(raw_def, dict):
+            raw_caps = raw_def.get("allowed_capabilities")
+    if raw_caps is None:
+        for node in flow.nodes_json or []:
+            if isinstance(node, dict) and node.get("type") == "trigger":
+                node_data = node.get("data") or {}
+                if isinstance(node_data, dict) and "allowed_capabilities" in node_data:
+                    raw_caps = node_data.get("allowed_capabilities")
+                    break
+    if isinstance(raw_caps, list):
+        return {str(x).strip() for x in raw_caps if str(x).strip()}
+    return None
+
+
 async def _run_compensation_tools(
     db: AsyncSession,
     *,
@@ -177,6 +195,8 @@ async def _run_compensation_tools(
     if not comp_items:
         return
 
+    wf_allowed_caps = _resolve_workflow_allowed_capabilities(flow, cfg)
+
     results: list[dict[str, Any]] = []
     for idx, item in enumerate(comp_items):
         comp_name = str(item["tool_name"])
@@ -192,6 +212,30 @@ async def _run_compensation_tools(
         if c_binding is None:
             results.append({"tool_name": comp_name, "status": "skipped", "error": "Compensation tool not found or not permitted"})
             continue
+
+        http_method = (
+            str(getattr(c_binding.api_tool, "http_method", "") or "").upper()
+            if c_binding.api_tool is not None
+            else ""
+        )
+        if (
+            c_binding.requires_confirmation
+            or c_binding.risk_level in {"write_confirm", "sensitive", "restricted", "destructive"}
+            or http_method == "DELETE"
+        ):
+            msg = f"Automatic compensation blocked: '{comp_name}' requires explicit authorization and cannot auto-execute destructive operations"
+            results.append({"tool_name": comp_name, "status": "blocked_unauthorized", "error": msg})
+            trace.append(
+                {
+                    "node_id": current_id,
+                    "type": "compensation",
+                    "tool_name": comp_name,
+                    "status": "blocked_unauthorized",
+                    "error": msg,
+                }
+            )
+            continue
+
         c_out = await execute_unified_tool(
             db,
             tenant_id=flow.tenant_id,
@@ -200,10 +244,12 @@ async def _run_compensation_tools(
             binding=c_binding,
             arguments=comp_args,
             caller_role=flow.audience_role or "operator",
-            server_approved=True,
+            server_approved=False,
             idempotency_key=f"flow-comp:{run.id}:{current_id}:{idx}",
             transport=transport,
             respect_agent_allowlist=False,
+            execution_scope="workflow",
+            workflow_allowed_capabilities=wf_allowed_caps,
         )
         c_status = str(c_out.get("status") or ("error" if c_out.get("error") or c_out.get("is_error") else "success"))
         c_data = c_out.get("result", c_out)
@@ -463,6 +509,7 @@ async def _run_from_node(
                 # On subsequent retries within the same execution, the approval was already consumed on attempt 1.
                 cur_appr_id = verified_approval_id if attempts == 1 else None
                 cur_server_approved = False if attempts == 1 else (verified_approval_id is not None)
+                wf_allowed_caps = _resolve_workflow_allowed_capabilities(flow, cfg)
                 tool_out = await execute_unified_tool(
                     db,
                     tenant_id=flow.tenant_id,
@@ -477,6 +524,8 @@ async def _run_from_node(
                     idempotency_key=f"flow:{run.id}:{current_id}",
                     transport=transport,
                     respect_agent_allowlist=False,
+                    execution_scope="workflow",
+                    workflow_allowed_capabilities=wf_allowed_caps,
                 )
                 inner_res = tool_out.get("result") if isinstance(tool_out, dict) and "result" in tool_out else tool_out
                 if isinstance(tool_out, dict) and tool_out.get("confirmation_required"):

@@ -48,6 +48,8 @@ class CreateAgentRequest(BaseModel):
     heartbeat_interval_minutes: int = Field(default=0, ge=0, le=1440)
     runner_type: str = Field(default="internal", pattern=r"^(internal|external_webhook)$")
     external_webhook_url: str = Field(default="", max_length=500)
+    brain_engine: str = Field(default="default", max_length=64)
+    tool_selector: str = Field(default="default", max_length=64)
 
 
 class UpdateAgentRequest(BaseModel):
@@ -77,6 +79,8 @@ class UpdateAgentRequest(BaseModel):
     heartbeat_interval_minutes: int | None = Field(default=None, ge=0, le=1440)
     runner_type: str | None = Field(default=None, pattern=r"^(internal|external_webhook)$")
     external_webhook_url: str | None = Field(default=None, max_length=500)
+    brain_engine: str | None = Field(default=None, max_length=64)
+    tool_selector: str | None = Field(default=None, max_length=64)
 
 
 class AgentOut(BaseModel):
@@ -117,6 +121,8 @@ class AgentOut(BaseModel):
     heartbeat_interval_minutes: int = 0
     runner_type: str = "internal"
     external_webhook_url: str = ""
+    brain_engine: str = "default"
+    tool_selector: str = "default"
     created_at: datetime
 
 
@@ -186,6 +192,8 @@ def _to_out(a: Agent, cfg: AgentScheduleConfig | None = None) -> AgentOut:
         heartbeat_interval_minutes=cfg.heartbeat_interval_minutes if cfg else 0,
         runner_type=cfg.runner_type if cfg else "internal",
         external_webhook_url=cfg.external_webhook_url if cfg else "",
+        brain_engine=str((a.template_meta_json or {}).get("brain_engine") or "default"),
+        tool_selector=str((a.template_meta_json or {}).get("tool_selector") or "default"),
         created_at=a.created_at,
     )
 
@@ -266,6 +274,10 @@ async def create_agent(
         model_config_id=chosen_model_config_id,
         temperature=body.temperature,
         is_public=body.is_public,
+        template_meta_json={
+            "brain_engine": body.brain_engine.strip().lower() or "default",
+            "tool_selector": body.tool_selector.strip().lower() or "default",
+        },
         status="active",
     )
     db.add(agent)
@@ -646,6 +658,10 @@ async def update_agent(
     for field, value in body.model_dump(exclude_unset=True).items():
         if field == "allowed_tool_names":
             cfg.allowed_tool_names_json = list(value or [])
+        elif field in {"brain_engine", "tool_selector"}:
+            meta = dict(agent.template_meta_json or {})
+            meta[field] = str(value or "default").strip().lower() or "default"
+            agent.template_meta_json = meta
         elif field in cfg_fields:
             setattr(cfg, field, value)
         else:
@@ -890,7 +906,8 @@ async def playground_chat_with_agent(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Live agent test playground running the full omnichannel runtime (RAG + Tools + Memory)."""
-    from app.orchestration.runtime import CanonicalMessage, QuotaExceededError, run_agent_turn
+    from app.orchestration.interfaces import dispatch_agent_turn
+    from app.orchestration.runtime import CanonicalMessage, QuotaExceededError
 
     assert auth.tenant is not None
     agent = (
@@ -900,7 +917,7 @@ async def playground_chat_with_agent(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
 
     try:
-        res = await run_agent_turn(
+        res = await dispatch_agent_turn(
             db,
             CanonicalMessage(
                 tenant_id=auth.tenant.id,

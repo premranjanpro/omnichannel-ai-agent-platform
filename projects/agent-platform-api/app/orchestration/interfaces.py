@@ -59,8 +59,19 @@ async def dispatch_agent_turn(
     *,
     engine_name: str | None = None,
 ) -> Any:
-    """Route an agent turn through the chosen registered Brain engine (supports live hot-swapping)."""
-    runner = resolve_brain_engine(engine_name)
+    """Route an agent turn through the agent's configured (or requested) Brain engine."""
+    resolved_engine = engine_name
+    if not resolved_engine and isinstance(getattr(msg, "metadata", None), dict):
+        resolved_engine = msg.metadata.get("brain_engine")
+    if not resolved_engine and getattr(msg, "agent_id", None) is not None and db is not None:
+        from app.database.models import Agent
+
+        agent = await db.get(Agent, msg.agent_id)
+        if agent is not None:
+            meta = agent.template_meta_json or {}
+            resolved_engine = meta.get("brain_engine")
+
+    runner = resolve_brain_engine(resolved_engine)
     if runner is None:
         from app.orchestration.runtime import run_agent_turn
 

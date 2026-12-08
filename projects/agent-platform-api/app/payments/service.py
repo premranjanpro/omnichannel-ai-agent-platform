@@ -1,6 +1,8 @@
+import asyncio
 import secrets
 from typing import Any
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from app.database.models import (
     PaymentGatewayConfig,
@@ -9,7 +11,18 @@ from app.database.models import (
     WalletLedger,
 )
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+_WALLET_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def _get_wallet_lock(key: str) -> asyncio.Lock:
+    lock = _WALLET_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _WALLET_LOCKS[key] = lock
+    return lock
 
 
 async def get_default_gateway(
@@ -108,40 +121,75 @@ async def credit_wallet(
     reference_id: str,
     description: str,
 ) -> WalletAccount:
-    """Atomically credit a Tenant, Customer, or Driver wallet & append ledger row."""
-    conds = [
-        WalletAccount.owner_type == owner_type,
-        WalletAccount.owner_id == owner_id,
-        WalletAccount.currency == currency.upper(),
-    ]
-    if tenant_id is None:
-        conds.append(WalletAccount.tenant_id.is_(None))
-    else:
-        conds.append(WalletAccount.tenant_id == tenant_id)
+    """Atomically & idempotently credit a Tenant, Customer, or Driver wallet & append ledger row."""
+    if int(amount_minor) <= 0:
+        raise ValueError(f"credit_wallet amount_minor must be positive (got {amount_minor})")
 
-    res = await db.execute(select(WalletAccount).where(*conds))
-    wallet = res.scalar_one_or_none()
-    if wallet is None:
-        wallet = WalletAccount(
-            tenant_id=tenant_id,
-            owner_type=owner_type,
-            owner_id=owner_id,
-            currency=currency.upper(),
-            balance_minor=0,
+    norm_currency = currency.strip().upper()
+    norm_ref = (reference_id or "").strip()
+    lock_key = f"{tenant_id}:{owner_type}:{owner_id}:{norm_currency}"
+
+    async with _get_wallet_lock(lock_key):
+        conds = [
+            WalletAccount.owner_type == owner_type,
+            WalletAccount.owner_id == owner_id,
+            WalletAccount.currency == norm_currency,
+        ]
+        if tenant_id is None:
+            conds.append(WalletAccount.tenant_id.is_(None))
+        else:
+            conds.append(WalletAccount.tenant_id == tenant_id)
+
+        res = await db.execute(select(WalletAccount).where(*conds).with_for_update())
+        wallet = res.scalar_one_or_none()
+        if wallet is None:
+            wallet = WalletAccount(
+                tenant_id=tenant_id,
+                owner_type=owner_type,
+                owner_id=owner_id,
+                currency=norm_currency,
+                balance_minor=0,
+            )
+            try:
+                async with db.begin_nested():
+                    db.add(wallet)
+                    await db.flush()
+            except IntegrityError:
+                res = await db.execute(select(WalletAccount).where(*conds).with_for_update())
+                wallet = res.scalar_one()
+
+        # Idempotency check: never double-credit for the same non-empty reference_id + purpose
+        if norm_ref:
+            existing_ledger = (
+                await db.execute(
+                    select(WalletLedger.id).where(
+                        WalletLedger.wallet_id == wallet.id,
+                        WalletLedger.entry_type == "credit",
+                        WalletLedger.purpose == purpose,
+                        WalletLedger.reference_id == norm_ref,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_ledger is not None:
+                await db.refresh(wallet)
+                return wallet
+
+        # Atomic SQL increment avoids lost updates under concurrent sessions
+        await db.execute(
+            update(WalletAccount)
+            .where(WalletAccount.id == wallet.id)
+            .values(balance_minor=WalletAccount.balance_minor + int(amount_minor))
         )
-        db.add(wallet)
+        db.add(
+            WalletLedger(
+                wallet_id=wallet.id,
+                entry_type="credit",
+                amount_minor=int(amount_minor),
+                purpose=purpose,
+                reference_id=norm_ref,
+                description=description,
+            )
+        )
         await db.flush()
-
-    wallet.balance_minor += amount_minor
-    db.add(
-        WalletLedger(
-            wallet_id=wallet.id,
-            entry_type="credit",
-            amount_minor=amount_minor,
-            purpose=purpose,
-            reference_id=reference_id,
-            description=description,
-        )
-    )
-    await db.flush()
-    return wallet
+        await db.refresh(wallet)
+        return wallet
