@@ -142,6 +142,21 @@ async def get_preferred_model_for_tenant(
     return await get_default_public_global_model(db)
 
 
+async def resolve_default_agent_model(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID | None,
+) -> tuple[UUID | None, str, str]:
+    """Common model-resolution service for all agent creation paths (BYOK -> global public -> env fallback)."""
+    preferred = await get_preferred_model_for_tenant(db, tenant_id=tenant_id)
+    if preferred is not None:
+        return preferred.id, preferred.provider, preferred.model_id
+    settings = get_settings()
+    fallback_prov = (settings.llm_provider or "mock").strip() or "mock"
+    fallback_mod = (settings.llm_model or "").strip() or "mock-gpt-4o"
+    return None, fallback_prov, fallback_mod
+
+
 async def resolve_llm_from_config(
     db: AsyncSession,
     *,

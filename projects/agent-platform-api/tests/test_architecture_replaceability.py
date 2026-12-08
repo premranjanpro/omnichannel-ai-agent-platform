@@ -1097,3 +1097,83 @@ def test_11_payment_adapters_all_providers_no_silent_fallback_and_mock_explicit(
         assert ver.verified is True
         ref = adapter.refund(out["provider_order_id"], mode="test", credentials=creds, amount_minor=10000, transport=transport)
         assert ref.refund_id
+
+
+@pytest.mark.asyncio
+async def test_12_normal_and_autopilot_agent_creation_both_select_tenant_byok_model(
+    client, test_session_factory
+) -> None:
+    from uuid import UUID
+
+    from app.autopilot.actions.agents import CreateAgentPayload, create_agent_action
+    from app.autopilot.schemas import ActionContext
+    from app.core.vault import encrypt_secret_dict
+    from app.database.models import AIModelConfig, SecretVaultEntry
+
+    slug = f"byok-norm-{uuid4().hex[:6]}"
+    reg = await client.post(
+        "/api/v1/auth/register-tenant",
+        json={
+            "tenant_name": "BYOK Agents Biz",
+            "tenant_slug": slug,
+            "full_name": "Owner",
+            "email": f"owner@{slug}.com",
+            "password": "Password123!",
+        },
+    )
+    assert reg.status_code == 201
+    tenant_id = UUID(reg.json()["tenant_id"])
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    async with test_session_factory() as db:
+        vault = SecretVaultEntry(
+            tenant_id=tenant_id,
+            scope="model",
+            name="groq-key",
+            encrypted_blob=encrypt_secret_dict({"api_key": "gsk_normal_agent_123"}),
+        )
+        db.add(vault)
+        await db.flush()
+        byok_cfg = AIModelConfig(
+            tenant_id=tenant_id,
+            display_name="Tenant Groq",
+            provider="groq",
+            model_id="llama-3.3-70b-versatile",
+            vault_entry_id=vault.id,
+            is_active=True,
+            is_default=True,
+        )
+        db.add(byok_cfg)
+        await db.commit()
+        byok_id = str(byok_cfg.id)
+
+    # 1. Normal POST /api/v1/agents without specifying model_config_id MUST pick tenant's Groq BYOK
+    normal_res = await client.post(
+        "/api/v1/agents",
+        headers=headers,
+        json={
+            "name": "Normal Agent",
+            "slug": "normal-agent",
+            "system_prompt": "You are a helpful normal-created agent.",
+        },
+    )
+    assert normal_res.status_code == 201
+    assert normal_res.json()["model_config_id"] == byok_id
+    assert normal_res.json()["llm_provider"] == "groq"
+    assert normal_res.json()["llm_model"] == "llama-3.3-70b-versatile"
+
+    # 2. Autopilot create_agent_action MUST select the exact same tenant BYOK model
+    async with test_session_factory() as db:
+        ap_res = await create_agent_action(
+            ActionContext(db=db, tenant_id=tenant_id, actor_user_id=None),
+            CreateAgentPayload(
+                name="Autopilot Agent",
+                slug="autopilot-agent",
+                system_prompt="You are a helpful autopilot-created agent.",
+            ),
+        )
+        ap_agent = await db.get(Agent, UUID(str(ap_res.applied["agent_id"])))
+        assert ap_agent is not None
+        assert str(ap_agent.model_config_id) == byok_id
+        assert ap_agent.llm_provider == "groq"
+        assert ap_agent.llm_model == "llama-3.3-70b-versatile"

@@ -3,9 +3,8 @@ from uuid import UUID
 
 from app.autopilot.actions import register_action
 from app.autopilot.schemas import ActionContext, ActionResult, Reversibility
-from app.core.config import get_settings
 from app.database.models import Agent, AgentScheduleConfig, Conversation, Tenant
-from app.models_registry.router import get_preferred_model_for_tenant
+from app.llm.factory import resolve_default_agent_model
 from app.tools.effects import EffectClass
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
@@ -81,10 +80,7 @@ async def create_agent_action(ctx: ActionContext, p: CreateAgentPayload) -> Acti
 
     tenant = await ctx.db.get(Tenant, ctx.tenant_id)
     tenant_slug = tenant.slug if tenant else str(ctx.tenant_id)[:8]
-    preferred_model = await get_preferred_model_for_tenant(ctx.db, tenant_id=ctx.tenant_id)
-    settings = get_settings()
-    fallback_prov = (settings.llm_provider or "mock").strip() or "mock"
-    fallback_mod = (settings.llm_model or "").strip() or "mock-gpt-4o"
+    pref_id, pref_prov, pref_model = await resolve_default_agent_model(ctx.db, tenant_id=ctx.tenant_id)
 
     ag = Agent(
         tenant_id=ctx.tenant_id,
@@ -93,9 +89,9 @@ async def create_agent_action(ctx: ActionContext, p: CreateAgentPayload) -> Acti
         public_slug=f"{tenant_slug}-{slug}"[:140],
         industry=p.industry.strip() or "general",
         system_prompt=p.system_prompt.strip(),
-        llm_provider=preferred_model.provider if preferred_model else fallback_prov,
-        llm_model=preferred_model.model_id if preferred_model else fallback_mod,
-        model_config_id=preferred_model.id if preferred_model else None,
+        llm_provider=pref_prov,
+        llm_model=pref_model,
+        model_config_id=pref_id,
         is_public=False,  # Hard rule: publish only through publish_agent after eval
         status="active",
     )
@@ -109,8 +105,8 @@ async def create_agent_action(ctx: ActionContext, p: CreateAgentPayload) -> Acti
         persona_goal=p.persona_goal.strip(),
         guardrails=p.guardrails.strip(),
         allowed_tool_names_json=list(p.allowed_tool_names),
-        fast_model_id=preferred_model.id if preferred_model else None,
-        deep_model_id=preferred_model.id if preferred_model else None,
+        fast_model_id=pref_id,
+        deep_model_id=pref_id,
     )
     ctx.db.add(cfg)
     await ctx.db.flush()
