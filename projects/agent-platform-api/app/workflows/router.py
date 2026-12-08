@@ -1,8 +1,14 @@
+import base64
+import hashlib
+import hmac
+import json
+import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from app.auth.deps import AuthContext, require_permission, require_superadmin, require_tenant
+from app.core.config import get_settings
 from app.core.governance import mask_sensitive_payload
 from app.database.models import Agent, ApprovalRequest, AuditLog, EmailDraft, Flow, FlowRun
 from app.database.session import get_db
@@ -529,10 +535,133 @@ async def list_approvals(
             "payload": a.payload_json,
             "payload_hash": a.payload_hash,
             "idempotency_key": a.idempotency_key,
+            "one_tap_approve_url": (
+                f"/api/v1/approvals/one-tap/{sign_approval_action_token(a.id, a.tenant_id, 'approve')}"
+                if a.status == "pending" and a.tenant_id
+                else None
+            ),
+            "one_tap_reject_url": (
+                f"/api/v1/approvals/one-tap/{sign_approval_action_token(a.id, a.tenant_id, 'reject')}"
+                if a.status == "pending" and a.tenant_id
+                else None
+            ),
             "created_at": a.created_at.isoformat(),
         }
         for a in res.scalars().all()
     ]
+
+
+def sign_approval_action_token(
+    approval_id: UUID,
+    tenant_id: UUID,
+    decision: str,
+    *,
+    ttl_seconds: int = 86400,
+) -> str:
+    """Create an HMAC-signed, time-limited token for 1-tap WhatsApp/Email approval."""
+    payload = {
+        "aid": str(approval_id),
+        "tid": str(tenant_id),
+        "dec": decision,
+        "exp": int(time.time()) + max(60, int(ttl_seconds)),
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+    b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    secret = get_settings().jwt_secret_key.encode()
+    sig = hmac.new(secret, b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{b64}.{sig}"
+
+
+def verify_approval_action_token(token: str) -> tuple[UUID, UUID, str]:
+    """Verify a 1-tap approval token and return (approval_id, tenant_id, decision)."""
+    if "." not in token:
+        raise HTTPException(status_code=401, detail="Invalid approval token format")
+    b64, sig = token.split(".", 1)
+    secret = get_settings().jwt_secret_key.encode()
+    expected = hmac.new(secret, b64.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, sig):
+        raise HTTPException(status_code=401, detail="Invalid approval token signature")
+    padded = b64 + "=" * (-len(b64) % 4)
+    try:
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode())
+        aid = UUID(str(data["aid"]))
+        tid = UUID(str(data["tid"]))
+        dec = str(data["dec"])
+        exp = int(data["exp"])
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Malformed approval token") from exc
+    if dec not in {"approve", "reject"}:
+        raise HTTPException(status_code=401, detail="Invalid approval decision in token")
+    if time.time() > exp:
+        raise HTTPException(status_code=401, detail="Approval token expired")
+    return aid, tid, dec
+
+
+async def _apply_one_tap_decision(
+    db: AsyncSession,
+    *,
+    approval: ApprovalRequest,
+    decision: str,
+) -> dict[str, Any]:
+    if approval.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Approval request already {approval.status}",
+        )
+    if decision == "reject":
+        approval.status = "rejected"
+        approval.review_note = "Rejected via 1-tap link"
+        approval.reviewed_at = datetime.now(UTC)
+        extra_res: dict[str, Any] = {}
+        if approval.action_type == "quotation_discount_or_threshold":
+            from app.commerce.quotation_service import handle_quotation_approval_decision
+
+            extra_res = await handle_quotation_approval_decision(db, approval=approval, decision="reject")
+        else:
+            await db.commit()
+        return {"status": "rejected", "approval_id": str(approval.id), "via": "one_tap", **extra_res}
+
+    if approval.action_type == "email_send":
+        d_res = await db.execute(select(EmailDraft).where(EmailDraft.approval_request_id == approval.id))
+        draft = d_res.scalar_one_or_none()
+        if draft is None:
+            raise HTTPException(status_code=404, detail="Linked email draft not found")
+        exec_res = await execute_approved_email(
+            db,
+            approval=approval,
+            draft=draft,
+            reviewer_user_id=approval.tenant_id,
+        )
+        return {"status": approval.status, "approval_id": str(approval.id), "via": "one_tap", **exec_res}
+
+    approval.status = "approved"
+    approval.review_note = "Approved via 1-tap link"
+    approval.reviewed_at = datetime.now(UTC)
+    if approval.action_type == "quotation_discount_or_threshold":
+        from app.commerce.quotation_service import handle_quotation_approval_decision
+
+        quote_res = await handle_quotation_approval_decision(db, approval=approval, decision="approve")
+        return {"status": "approved", "approval_id": str(approval.id), "via": "one_tap", **quote_res}
+    await db.commit()
+    return {"status": "approved", "approval_id": str(approval.id), "via": "one_tap"}
+
+
+@router.get("/approvals/one-tap/{token}")
+@router.post("/approvals/one-tap/{token}")
+async def one_tap_decide_approval(
+    token: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Execute a 1-tap approval/rejection from a signed WhatsApp or Email action link."""
+    aid, tid, decision = verify_approval_action_token(token)
+    approval = (
+        await db.execute(
+            select(ApprovalRequest).where(ApprovalRequest.id == aid, ApprovalRequest.tenant_id == tid)
+        )
+    ).scalar_one_or_none()
+    if approval is None:
+        raise HTTPException(status_code=404, detail="Approval request not found")
+    return await _apply_one_tap_decision(db, approval=approval, decision=decision)
 
 
 @router.post("/approvals/{approval_id}/decide")

@@ -331,9 +331,13 @@ async def create_or_revise_quotation(
         )
 
     approval_req_id: str | None = None
+    one_tap_approve_url: str | None = None
+    one_tap_reject_url: str | None = None
     if requires_approval:
         import hashlib
         import json as _json
+
+        from app.workflows.router import sign_approval_action_token
 
         ap_payload = {
             "quotation_id": str(q.id),
@@ -353,6 +357,8 @@ async def create_or_revise_quotation(
         db.add(ap_req)
         await db.flush()
         approval_req_id = str(ap_req.id)
+        one_tap_approve_url = f"/api/v1/approvals/one-tap/{sign_approval_action_token(ap_req.id, tenant.id, 'approve')}"
+        one_tap_reject_url = f"/api/v1/approvals/one-tap/{sign_approval_action_token(ap_req.id, tenant.id, 'reject')}"
         q.metadata_json = {**(q.metadata_json or {}), "approval_request_id": approval_req_id}
         lead.workflow_stage = "pending_approval"
         lead.status = "pending_approval"
@@ -471,6 +477,8 @@ async def create_or_revise_quotation(
         "payment_url": payment_url,
         "approval_request_id": approval_req_id,
         "approval_status": "pending" if requires_approval else "not_required",
+        "one_tap_approve_url": one_tap_approve_url,
+        "one_tap_reject_url": one_tap_reject_url,
         "line_items": totals["line_items"],
         "rules_evaluation": rule_eval,
         "email_dispatch": email_result,

@@ -1285,3 +1285,387 @@ async def export_gst_invoices_csv(
     await db.refresh(gf)
     tok = _sign_download_token(file_id=gf.id, tenant_id=auth.tenant.id, ttl_seconds=3600)
     return {"filename": fname, "count": len(rows), "download_url": f"/api/v1/files/download/{tok}"}
+
+
+# --- Sprint B: Unified Deal Inbox & Customer Self-Service Deal Portal ---
+
+
+class DealHandoffRequest(BaseModel):
+    mode: str = Field(pattern=r"^(human_takeover|ai_active)$")
+    note: str = Field(default="", max_length=500)
+
+
+class PortalRevisionRequest(BaseModel):
+    note: str = Field(min_length=2, max_length=1000)
+    customer_name: str = Field(default="", max_length=255)
+
+
+@router.get("/deal-inbox")
+async def get_unified_deal_inbox(
+    stage: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Unified Operator Inbox aggregating Leads, Conversations, Quotations, Approvals, and Invoices."""
+    from app.commerce.quotation_service import build_signed_file_url
+    from app.database.models import (
+        ApprovalRequest,
+        BusinessInvoice,
+        Conversation,
+        LeadRecord,
+        Message,
+        PaymentLink,
+        Quotation,
+    )
+    from app.workflows.router import sign_approval_action_token
+
+    assert auth.tenant is not None
+    tid = auth.tenant.id
+    q = select(LeadRecord).where(LeadRecord.tenant_id == tid)
+    if stage:
+        q = q.where(LeadRecord.workflow_stage == stage)
+    leads = (await db.execute(q.order_by(desc(LeadRecord.updated_at)).limit(limit))).scalars().all()
+
+    inbox: list[dict[str, Any]] = []
+    for lead in leads:
+        quotes = (
+            await db.execute(
+                select(Quotation)
+                .where(Quotation.tenant_id == tid, Quotation.lead_record_id == lead.id)
+                .order_by(desc(Quotation.version), desc(Quotation.created_at))
+            )
+        ).scalars().all()
+        latest_q = quotes[0] if quotes else None
+
+        pending_approval: dict[str, Any] | None = None
+        if latest_q is not None:
+            ap = (
+                await db.execute(
+                    select(ApprovalRequest).where(
+                        ApprovalRequest.tenant_id == tid,
+                        ApprovalRequest.idempotency_key == f"quote_approval:{latest_q.id}",
+                    )
+                )
+            ).scalar_one_or_none()
+            if ap is not None:
+                pending_approval = {
+                    "id": str(ap.id),
+                    "status": ap.status,
+                    "reasons": (ap.payload_json or {}).get("reasons", []),
+                    "one_tap_approve_url": (
+                        f"/api/v1/approvals/one-tap/{sign_approval_action_token(ap.id, tid, 'approve')}"
+                        if ap.status == "pending"
+                        else None
+                    ),
+                    "one_tap_reject_url": (
+                        f"/api/v1/approvals/one-tap/{sign_approval_action_token(ap.id, tid, 'reject')}"
+                        if ap.status == "pending"
+                        else None
+                    ),
+                }
+
+        link = (
+            await db.get(PaymentLink, latest_q.payment_link_id)
+            if latest_q is not None and latest_q.payment_link_id
+            else None
+        )
+        invoice = (
+            (
+                await db.execute(
+                    select(BusinessInvoice)
+                    .where(BusinessInvoice.tenant_id == tid, BusinessInvoice.quotation_id == latest_q.id)
+                    .order_by(desc(BusinessInvoice.issued_at))
+                )
+            ).scalar_one_or_none()
+            if latest_q is not None
+            else None
+        )
+
+        conv = await db.get(Conversation, lead.conversation_id) if lead.conversation_id else None
+        recent_msgs: list[dict[str, Any]] = []
+        if conv is not None:
+            msgs = (
+                await db.execute(
+                    select(Message)
+                    .where(Message.conversation_id == conv.id)
+                    .order_by(desc(Message.created_at))
+                    .limit(5)
+                )
+            ).scalars().all()
+            recent_msgs = [
+                {"role": m.role, "content": m.content, "created_at": m.created_at.isoformat()}
+                for m in reversed(msgs)
+            ]
+
+        inbox.append(
+            {
+                "lead_id": str(lead.id),
+                "customer_name": lead.customer_name,
+                "contact_info": lead.contact_info,
+                "source_channel": lead.source_channel,
+                "workflow_stage": lead.workflow_stage,
+                "status": lead.status,
+                "amount_minor": lead.amount_minor,
+                "currency": lead.currency,
+                "conversation": (
+                    {
+                        "id": str(conv.id),
+                        "channel": conv.channel,
+                        "status": conv.status,
+                        "recent_messages": recent_msgs,
+                    }
+                    if conv
+                    else None
+                ),
+                "latest_quotation": (
+                    {
+                        "id": str(latest_q.id),
+                        "quote_number": latest_q.quote_number,
+                        "version": latest_q.version,
+                        "status": latest_q.status,
+                        "total_minor": latest_q.total_minor,
+                        "currency": latest_q.currency,
+                        "pdf_url": build_signed_file_url(file_id=latest_q.pdf_file_id, tenant_id=tid),
+                    }
+                    if latest_q
+                    else None
+                ),
+                "approval": pending_approval,
+                "payment": (
+                    {
+                        "short_code": link.short_code,
+                        "status": link.status,
+                        "portal_url": f"/api/v1/commerce/portal/{link.short_code}",
+                        "checkout_url": f"/pay/{link.short_code}",
+                    }
+                    if link
+                    else None
+                ),
+                "invoice": (
+                    {
+                        "id": str(invoice.id),
+                        "invoice_number": invoice.invoice_number,
+                        "status": invoice.status,
+                        "pdf_url": build_signed_file_url(file_id=invoice.pdf_file_id, tenant_id=tid),
+                    }
+                    if invoice
+                    else None
+                ),
+            }
+        )
+    return inbox
+
+
+@router.post("/deal-inbox/{lead_id}/handoff")
+async def toggle_deal_handoff(
+    lead_id: UUID,
+    body: DealHandoffRequest,
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Toggle human takeover vs AI-active mode on a deal's conversation."""
+    from app.database.models import AuditLog, Conversation, LeadRecord
+
+    assert auth.tenant is not None
+    lead = (
+        await db.execute(
+            select(LeadRecord).where(LeadRecord.id == lead_id, LeadRecord.tenant_id == auth.tenant.id)
+        )
+    ).scalar_one_or_none()
+    if lead is None:
+        raise HTTPException(status_code=404, detail="Deal/Lead not found")
+
+    conv = await db.get(Conversation, lead.conversation_id) if lead.conversation_id else None
+    if conv is not None:
+        conv.status = body.mode
+    if body.note:
+        payload = dict(lead.domain_payload_json or {})
+        payload["handoff_note"] = body.note
+        lead.domain_payload_json = payload
+
+    db.add(
+        AuditLog(
+            tenant_id=auth.tenant.id,
+            actor_user_id=auth.user.id,
+            action=f"deal.{body.mode}",
+            target_type="lead_record",
+            target_id=str(lead.id),
+            details_json={"mode": body.mode, "note": body.note},
+        )
+    )
+    await db.commit()
+    return {
+        "lead_id": str(lead.id),
+        "conversation_id": str(conv.id) if conv else None,
+        "mode": body.mode,
+    }
+
+
+@router.get("/portal/{short_code}")
+async def get_customer_deal_portal(
+    short_code: str,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Customer Self-Service Deal Portal showing Quote versions, PDF, Payment Gateways, and Invoice."""
+    from app.commerce.quotation_service import build_signed_file_url
+    from app.database.models import (
+        BusinessInvoice,
+        PaymentGatewayConfig,
+        PaymentLink,
+        Quotation,
+        QuotationLineItem,
+        Tenant,
+    )
+
+    link = (
+        await db.execute(select(PaymentLink).where(PaymentLink.short_code == short_code))
+    ).scalar_one_or_none()
+    if link is None:
+        raise HTTPException(status_code=404, detail="Deal portal link not found")
+
+    tenant = await db.get(Tenant, link.tenant_id) if link.tenant_id else None
+    meta = dict(link.metadata_json or {})
+    quote: Quotation | None = None
+    if meta.get("quotation_id"):
+        try:
+            quote = await db.get(Quotation, UUID(str(meta["quotation_id"])))
+        except ValueError:
+            quote = None
+    if quote is None and link.tenant_id is not None:
+        quote = (
+            await db.execute(
+                select(Quotation).where(
+                    Quotation.tenant_id == link.tenant_id,
+                    Quotation.payment_link_id == link.id,
+                )
+            )
+        ).scalar_one_or_none()
+
+    lines: list[dict[str, Any]] = []
+    invoice_data: dict[str, Any] | None = None
+    if quote is not None:
+        q_lines = (
+            await db.execute(select(QuotationLineItem).where(QuotationLineItem.quotation_id == quote.id))
+        ).scalars().all()
+        lines = [
+            {
+                "sku_code": ln.sku_code,
+                "title": ln.title,
+                "qty": ln.qty,
+                "unit": ln.unit,
+                "unit_price_minor": ln.unit_price_minor,
+                "discount_minor": ln.discount_minor,
+                "tax_minor": ln.tax_minor,
+                "line_total_minor": ln.line_total_minor,
+            }
+            for ln in q_lines
+        ]
+        inv = (
+            await db.execute(
+                select(BusinessInvoice).where(
+                    BusinessInvoice.tenant_id == quote.tenant_id,
+                    BusinessInvoice.quotation_id == quote.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if inv is not None:
+            invoice_data = {
+                "id": str(inv.id),
+                "invoice_number": inv.invoice_number,
+                "status": inv.status,
+                "total_minor": inv.total_minor,
+                "paid_minor": inv.paid_minor,
+                "balance_due_minor": inv.balance_due_minor,
+                "pdf_url": build_signed_file_url(file_id=inv.pdf_file_id, tenant_id=quote.tenant_id),
+            }
+
+    gw_conds = [PaymentGatewayConfig.scope == link.scope, PaymentGatewayConfig.is_active.is_(True)]
+    gw_conds.append(
+        PaymentGatewayConfig.tenant_id.is_(None)
+        if link.tenant_id is None
+        else PaymentGatewayConfig.tenant_id == link.tenant_id
+    )
+    gws = (await db.execute(select(PaymentGatewayConfig).where(*gw_conds))).scalars().all()
+
+    return {
+        "short_code": link.short_code,
+        "business_name": tenant.name if tenant else "Business",
+        "payment_status": link.status,
+        "amount_minor": link.amount_minor,
+        "currency": link.currency,
+        "checkout_pay_url": f"/api/v1/payments/checkout/{link.short_code}/pay",
+        "available_gateways": [
+            {"id": str(g.id), "provider": g.provider, "display_name": g.display_name, "mode": g.mode}
+            for g in gws
+        ],
+        "quotation": (
+            {
+                "id": str(quote.id),
+                "quote_number": quote.quote_number,
+                "version": quote.version,
+                "status": quote.status,
+                "customer_name": quote.customer_name,
+                "subtotal_minor": quote.subtotal_minor,
+                "discount_minor": quote.discount_minor,
+                "tax_minor": quote.tax_minor,
+                "total_minor": quote.total_minor,
+                "advance_due_minor": quote.advance_due_minor,
+                "valid_until": quote.valid_until.isoformat() if quote.valid_until else None,
+                "pdf_url": build_signed_file_url(file_id=quote.pdf_file_id, tenant_id=quote.tenant_id),
+                "line_items": lines,
+            }
+            if quote
+            else None
+        ),
+        "invoice": invoice_data,
+    }
+
+
+@router.post("/portal/{short_code}/request-revision")
+async def request_portal_quote_revision(
+    short_code: str,
+    body: PortalRevisionRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Allow a customer to request a quotation revision directly from the Self-Service Deal Portal."""
+    from app.database.models import AuditLog, LeadRecord, PaymentLink, Quotation
+
+    link = (
+        await db.execute(select(PaymentLink).where(PaymentLink.short_code == short_code))
+    ).scalar_one_or_none()
+    if link is None:
+        raise HTTPException(status_code=404, detail="Deal portal link not found")
+    if link.status == "paid":
+        raise HTTPException(status_code=409, detail="Paid deal cannot be revised")
+
+    meta = dict(link.metadata_json or {})
+    quote = await db.get(Quotation, UUID(str(meta["quotation_id"]))) if meta.get("quotation_id") else None
+    lead = await db.get(LeadRecord, quote.lead_record_id) if quote and quote.lead_record_id else None
+    if lead is not None:
+        lp = dict(lead.domain_payload_json or {})
+        lp["customer_revision_request"] = body.note.strip()
+        lead.domain_payload_json = lp
+        lead.workflow_stage = "revision_requested"
+
+    db.add(
+        AuditLog(
+            tenant_id=link.tenant_id,
+            action="portal.revision_requested",
+            target_type="payment_link",
+            target_id=str(link.id),
+            details_json={
+                "short_code": short_code,
+                "quotation_id": str(quote.id) if quote else None,
+                "customer_name": body.customer_name or link.payer_name,
+                "note": body.note.strip(),
+            },
+        )
+    )
+    await db.commit()
+    return {
+        "status": "revision_requested",
+        "short_code": short_code,
+        "quotation_id": str(quote.id) if quote else None,
+        "note": body.note.strip(),
+    }
