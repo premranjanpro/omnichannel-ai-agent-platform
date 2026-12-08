@@ -10,10 +10,7 @@ from app.database.models import (
 )
 from app.orchestration.contracts import CanonicalMessage
 from app.orchestration.interfaces import dispatch_agent_turn
-from app.tools.policy import (
-    compute_approval_payload_hash,
-    evaluate_tool_policy,
-)
+from app.tools.policy import compute_approval_payload_hash
 from app.tools.unified_registry import execute_unified_tool, resolve_tool_for_execution, resolve_tool_or_error
 from app.workflows.evaluator import (
     eval_condition as _eval_condition,
@@ -389,43 +386,24 @@ async def _run_from_node(
                 run.current_node_id = current_id
                 break
 
-            inferred_method = (
-                "POST"
-                if matched_binding.risk_level in {"write", "write_confirm", "sensitive", "restricted"}
-                else "GET"
-            )
-            policy = evaluate_tool_policy(
-                http_method=inferred_method,
-                tool_name=matched_binding.raw_tool_name,
-                risk_level=matched_binding.risk_level,
-                requires_confirmation=matched_binding.requires_confirmation,
-                approved=False,
-            )
-            needs_confirmation = (
-                matched_binding.risk_level != "restricted"
-                and (matched_binding.requires_confirmation or policy.requires_confirmation)
-            )
-
+            expected_hash = compute_approval_payload_hash(matched_binding.raw_tool_name, args)
             verified_approval_id: UUID | None = None
             approval_payload_hash: str | None = None
             approved_record: ApprovalRequest | None = None
 
-            if needs_confirmation:
-                expected_hash = compute_approval_payload_hash(matched_binding.raw_tool_name, args)
-                raw_appr_id = state.get("approval_request_id")
-                appr: ApprovalRequest | None = None
-                if raw_appr_id:
-                    try:
-                        appr = (
-                            await db.execute(
-                                select(ApprovalRequest).where(
-                                    ApprovalRequest.id == UUID(str(raw_appr_id)),
-                                    ApprovalRequest.tenant_id == flow.tenant_id,
-                                )
+            raw_appr_id = state.get("approval_request_id")
+            if raw_appr_id:
+                try:
+                    appr = (
+                        await db.execute(
+                            select(ApprovalRequest).where(
+                                ApprovalRequest.id == UUID(str(raw_appr_id)),
+                                ApprovalRequest.tenant_id == flow.tenant_id,
                             )
-                        ).scalar_one_or_none()
-                    except (ValueError, TypeError):
-                        appr = None
+                        )
+                    ).scalar_one_or_none()
+                except (ValueError, TypeError):
+                    appr = None
 
                 appr_matches = (
                     appr is not None
@@ -471,7 +449,37 @@ async def _run_from_node(
                             state=state,
                             trace=trace,
                         )
-                else:
+
+            max_retries = min(max(int(cfg.get("max_retries") or 0), 0), 3)
+            if max_retries == 0 and cfg.get("retry_policy") == "idempotent_get" and matched_binding.retry_policy == "idempotent_get":
+                max_retries = 1
+
+            attempts = 0
+            tool_out: dict[str, Any] = {}
+            tool_status = "error"
+            while attempts <= max_retries:
+                attempts += 1
+                # On attempt 1, pass approval_request_id so central boundary verifies and consumes it once.
+                # On subsequent retries within the same execution, the approval was already consumed on attempt 1.
+                cur_appr_id = verified_approval_id if attempts == 1 else None
+                cur_server_approved = False if attempts == 1 else (verified_approval_id is not None)
+                tool_out = await execute_unified_tool(
+                    db,
+                    tenant_id=flow.tenant_id,
+                    agent_id=flow.agent_id,
+                    conversation_id=run.conversation_id,
+                    binding=matched_binding,
+                    arguments=args if isinstance(args, dict) else {},
+                    caller_role=flow.audience_role or "operator",
+                    server_approved=cur_server_approved,
+                    approval_request_id=cur_appr_id,
+                    approval_payload_hash=approval_payload_hash,
+                    idempotency_key=f"flow:{run.id}:{current_id}",
+                    transport=transport,
+                    respect_agent_allowlist=False,
+                )
+                inner_res = tool_out.get("result") if isinstance(tool_out, dict) and "result" in tool_out else tool_out
+                if isinstance(tool_out, dict) and tool_out.get("confirmation_required"):
                     appr = ApprovalRequest(
                         tenant_id=flow.tenant_id,
                         agent_id=flow.agent_id,
@@ -507,36 +515,6 @@ async def _run_from_node(
                         state=state,
                         trace=trace,
                     )
-
-            max_retries = min(max(int(cfg.get("max_retries") or 0), 0), 3)
-            if max_retries == 0 and cfg.get("retry_policy") == "idempotent_get" and matched_binding.retry_policy == "idempotent_get":
-                max_retries = 1
-
-            attempts = 0
-            tool_out: dict[str, Any] = {}
-            tool_status = "error"
-            while attempts <= max_retries:
-                attempts += 1
-                # On attempt 1, pass approval_request_id so central boundary verifies and consumes it once.
-                # On subsequent retries within the same execution, the approval was already consumed on attempt 1.
-                cur_appr_id = verified_approval_id if attempts == 1 else None
-                cur_server_approved = False if attempts == 1 else (verified_approval_id is not None)
-                tool_out = await execute_unified_tool(
-                    db,
-                    tenant_id=flow.tenant_id,
-                    agent_id=flow.agent_id,
-                    conversation_id=run.conversation_id,
-                    binding=matched_binding,
-                    arguments=args if isinstance(args, dict) else {},
-                    caller_role=flow.audience_role or "operator",
-                    server_approved=cur_server_approved,
-                    approval_request_id=cur_appr_id,
-                    approval_payload_hash=approval_payload_hash,
-                    idempotency_key=f"flow:{run.id}:{current_id}",
-                    transport=transport,
-                    respect_agent_allowlist=False,
-                )
-                inner_res = tool_out.get("result") if isinstance(tool_out, dict) and "result" in tool_out else tool_out
                 is_err = bool(
                     isinstance(tool_out, dict)
                     and (

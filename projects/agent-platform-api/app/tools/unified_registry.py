@@ -776,24 +776,29 @@ async def authorize_and_execute_capability(
         effective_confirmed = True
         approval_payload_hash = appr.payload_hash
 
-    if binding.kind != "openapi":
-        inferred_method = "POST" if binding.risk_level in {"write", "write_confirm", "sensitive", "restricted"} else "GET"
-        decision = evaluate_tool_policy(
-            http_method=inferred_method,
-            tool_name=binding.raw_tool_name,
-            risk_level=binding.risk_level,
-            requires_confirmation=binding.requires_confirmation,
-            user_role=caller_role,
-            approved=effective_confirmed,
-        )
-        if not decision.allowed and decision.category in {"restricted", "rbac_denied"}:
-            return {"error": decision.reason}
-        if binding.requires_confirmation and not effective_confirmed:
-            return {
-                "confirmation_required": True,
-                "tool_name": binding.raw_tool_name,
-                "error": f"Capability '{binding.raw_tool_name}' requires server-verified approval",
-            }
+    http_method = (
+        str(getattr(binding.api_tool, "http_method", "") or "").upper()
+        if binding.api_tool is not None
+        else ("POST" if binding.risk_level in {"write", "write_confirm", "sensitive", "restricted"} else "GET")
+    )
+    decision = evaluate_tool_policy(
+        http_method=http_method,
+        tool_name=binding.raw_tool_name,
+        risk_level=binding.risk_level,
+        requires_confirmation=binding.requires_confirmation,
+        user_role=caller_role,
+        approved=effective_confirmed,
+    )
+    if not decision.allowed and decision.category in {"restricted", "rbac_denied"}:
+        return {"error": decision.reason}
+    if (
+        binding.requires_confirmation or (binding.api_tool is not None and decision.requires_confirmation)
+    ) and not effective_confirmed:
+        return {
+            "confirmation_required": True,
+            "tool_name": binding.raw_tool_name,
+            "error": f"Capability '{binding.raw_tool_name}' requires server-verified approval",
+        }
 
     if dry_run:
         schema = binding.spec.parameters_schema if getattr(binding, "spec", None) else None
