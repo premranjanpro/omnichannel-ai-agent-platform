@@ -384,3 +384,130 @@ async def test_stripe_timestamped_webhook_signature_tolerance_and_rejection(
     assert r_ok.status_code == 200, r_ok.text
     assert r_ok.json()["status"] == "settled"
     assert len((await client.get("/api/v1/commerce/invoices", headers=headers)).json()) == 1
+
+
+@pytest.mark.asyncio
+async def test_quotation_human_approval_blocks_payment_and_invoice_until_approved(
+    client: AsyncClient,
+    test_session_factory: async_sessionmaker,
+) -> None:
+    suffix = uuid4().hex[:6]
+    reg = await client.post(
+        "/api/v1/auth/register-tenant",
+        json={
+            "tenant_name": f"ApprGate {suffix}",
+            "tenant_slug": f"apprgate-{suffix}",
+            "full_name": "Owner",
+            "email": f"owner-{suffix}@apprgate.in",
+            "password": "Password123!",
+            "industry": "ecommerce",
+        },
+    )
+    assert reg.status_code == 201, reg.text
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    assert (
+        await client.post("/api/v1/commerce/catalog/seed-starter", headers=headers, json={"domain": "commerce"})
+    ).status_code == 201
+
+    wh_secret = "whsec_appr_gate"
+    gw_res = await client.post(
+        "/api/v1/payments/gateways",
+        headers=headers,
+        json={
+            "provider": "razorpay",
+            "display_name": "Rzp Gate",
+            "mode": "test",
+            "is_default": True,
+            "credentials": {"api_key": "mock_key", "api_secret": "mock_sec", "webhook_secret": wh_secret},
+        },
+    )
+    assert gw_res.status_code == 201
+    gw_id = gw_res.json()["id"]
+
+    # Create quotation requiring human approval (8% requested > 5% cap)
+    q_res = await client.post(
+        "/api/v1/commerce/quotations",
+        headers=headers,
+        json={
+            "domain_adapter": "commerce",
+            "customer_name": "Approval Buyer",
+            "customer_email": f"buyer-{suffix}@example.com",
+            "items": [{"sku_code": "SHOE-AIR-PRO", "qty": 10}],
+            "requested_discount_pct": 8.0,
+            "create_payment_link": True,
+            "send_email": False,
+        },
+    )
+    assert q_res.status_code == 201, q_res.text
+    q = q_res.json()
+    assert q["rules_evaluation"]["requires_human_approval"] is True
+    assert q["status"] == "pending_approval"
+    assert q["payment_link_id"] is None
+    assert q["payment_short_code"] is None
+    assert q["approval_request_id"]
+
+    # Manual settlement MUST be blocked while approval is pending
+    r_manual = await client.post(
+        f"/api/v1/commerce/quotations/{q['id']}/mark-paid",
+        headers=headers,
+        json={"reference_note": "bypass attempt"},
+    )
+    assert r_manual.status_code == 403
+
+    # Even if a rogue PaymentLink were attached directly in DB, checkout MUST reject (403)
+    rogue_link_res = await client.post(
+        "/api/v1/payments/links",
+        headers=headers,
+        json={
+            "purpose": "custom",
+            "entity_type": "customer",
+            "entity_id": "cust_1",
+            "amount_minor": q["total_minor"],
+            "currency": "INR",
+            "metadata_json": {"quotation_id": q["id"]},
+        },
+    )
+    assert rogue_link_res.status_code == 201
+    rogue_code = rogue_link_res.json()["short_code"]
+    r_chk_blocked = await client.post(f"/api/v1/payments/checkout/{rogue_code}/pay", json={})
+    assert r_chk_blocked.status_code == 403
+
+    # No invoices issued yet
+    assert len((await client.get("/api/v1/commerce/invoices", headers=headers)).json()) == 0
+
+    # Approve the ApprovalRequest -> PaymentLink is created and quotation moves to pending_payment
+    ap_res = await client.post(
+        f"/api/v1/approvals/{q['approval_request_id']}/decide",
+        headers=headers,
+        json={"decision": "approve", "note": "Approved"},
+    )
+    assert ap_res.status_code == 200, ap_res.text
+    ap_data = ap_res.json()
+    assert ap_data["quotation_status"] == "pending_payment"
+    short_code = ap_data["payment_short_code"]
+    assert short_code
+
+    # Now checkout & signed webhook succeed and issue the invoice
+    pay_init = await client.post(f"/api/v1/payments/checkout/{short_code}/pay", json={})
+    assert pay_init.status_code == 200, pay_init.text
+    order_id = pay_init.json()["provider_order_id"]
+
+    wh_body = json.dumps(
+        {
+            "event": "payment.captured",
+            "status": "captured",
+            "provider_order_id": order_id,
+            "provider_payment_id": f"pay_appr_{uuid4().hex[:8]}",
+            "amount_minor": q["total_minor"],
+            "currency": "INR",
+        }
+    ).encode()
+    wh_res = await client.post(
+        f"/webhooks/payments/razorpay/{gw_id}",
+        content=wh_body,
+        headers={"X-Razorpay-Signature": _hmac_hex(wh_body, wh_secret)},
+    )
+    assert wh_res.status_code == 200, wh_res.text
+    assert wh_res.json()["status"] == "settled"
+    assert len((await client.get("/api/v1/commerce/invoices", headers=headers)).json()) == 1

@@ -353,6 +353,13 @@ async def initiate_checkout_payment(
     if link.status == "paid":
         raise HTTPException(status_code=409, detail="Payment link already paid")
 
+    from app.commerce.quotation_service import ensure_payment_link_approved
+
+    try:
+        await ensure_payment_link_approved(db, link=link)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
     gw_id = body.gateway_config_id or link.default_gateway_id
     if gw_id is None:
         raise HTTPException(status_code=400, detail="No active payment gateway configured")
@@ -529,12 +536,19 @@ async def receive_payment_webhook(
                 detail=f"Payment currency mismatch: expected {tx.currency}, got {parsed.currency}",
             )
 
-        # 5. Verify link & order association
+        # 5. Verify link & order association (and enforce quotation approval gate)
         link = await db.get(PaymentLink, tx.payment_link_id)
         if link is None:
             raise HTTPException(status_code=404, detail="Associated payment link not found")
         if int(link.amount_minor) != int(tx.amount_minor) or link.currency.upper() != tx.currency.upper():
             raise HTTPException(status_code=422, detail="Payment link amount/currency mismatch with transaction")
+
+        from app.commerce.quotation_service import ensure_payment_link_approved
+
+        try:
+            await ensure_payment_link_approved(db, link=link)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
 
         # 6. Atomically claim transaction as paid (transactionally idempotent under concurrent deliveries)
         claim_res = await db.execute(

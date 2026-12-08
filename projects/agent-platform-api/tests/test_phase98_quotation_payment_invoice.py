@@ -120,10 +120,34 @@ async def test_phase2_quotation_pdf_payment_webhook_autoclose_and_tax_invoice(
     q2 = q2_res.json()
     assert q2["version"] == 2
     assert q2["rules_evaluation"]["requires_human_approval"] is True
+    assert q2["status"] == "pending_approval"
+    assert q2["payment_link_id"] is None
+    assert q2["approval_request_id"]
+
+    # Manual mark-paid MUST be blocked (403) while approval is pending
+    blocked_mark = await client.post(
+        f"/api/v1/commerce/quotations/{q2['id']}/mark-paid",
+        headers=headers,
+        json={"reference_note": "attempted bypass"},
+    )
+    assert blocked_mark.status_code == 403
+
+    # Human approves the quotation -> unlocks PaymentLink creation
+    ap_res = await client.post(
+        f"/api/v1/approvals/{q2['approval_request_id']}/decide",
+        headers=headers,
+        json={"decision": "approve", "note": "Approved 5% cap"},
+    )
+    assert ap_res.status_code == 200, ap_res.text
+    ap_body = ap_res.json()
+    assert ap_body["status"] == "approved"
+    assert ap_body["quotation_status"] == "pending_payment"
+    q2_short_code = ap_body["payment_short_code"]
+    assert q2_short_code
 
     # 4. Customer pays Quote v2 via checkout + signed Razorpay webhook -> auto-closes Lead, deducts stock, issues Tax Invoice!
     pay_init = await client.post(
-        f"/api/v1/payments/checkout/{q2['payment_short_code']}/pay",
+        f"/api/v1/payments/checkout/{q2_short_code}/pay",
         json={},
     )
     assert pay_init.status_code == 200, pay_init.text

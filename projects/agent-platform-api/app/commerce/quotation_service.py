@@ -213,6 +213,7 @@ async def create_or_revise_quotation(
             lead.status = "quoted"
 
     # 5. Create Quotation + Normalized Line Items
+    requires_approval = bool(rule_eval["requires_human_approval"])
     q = Quotation(
         tenant_id=tenant.id,
         lead_record_id=lead.id,
@@ -220,7 +221,7 @@ async def create_or_revise_quotation(
         quote_number=quote_number,
         version=version_num,
         domain_adapter=domain_adapter,
-        status="sent" if send_email_flag else "draft",
+        status="pending_approval" if requires_approval else ("sent" if send_email_flag else "draft"),
         customer_name=customer_name.strip(),
         customer_email=customer_email.strip().lower(),
         customer_phone=customer_phone.strip(),
@@ -235,7 +236,12 @@ async def create_or_revise_quotation(
         advance_due_minor=totals["advance_due_minor"],
         valid_until=valid_until,
         terms_text=terms_text.strip(),
-        metadata_json={"rules_evaluation": rule_eval, "context": ctx},
+        metadata_json={
+            "rules_evaluation": rule_eval,
+            "context": ctx,
+            "create_payment_link_on_approval": bool(create_payment_link_flag),
+            "send_email_on_approval": bool(send_email_flag),
+        },
     )
     db.add(q)
     await db.flush()
@@ -263,7 +269,8 @@ async def create_or_revise_quotation(
             )
         )
 
-    if rule_eval["requires_human_approval"]:
+    approval_req_id: str | None = None
+    if requires_approval:
         import hashlib
         import json as _json
 
@@ -274,21 +281,25 @@ async def create_or_revise_quotation(
             "requested_discount_pct": requested_discount_pct,
         }
         ap_hash = hashlib.sha256(_json.dumps(ap_payload, sort_keys=True).encode("utf-8")).hexdigest()
-        db.add(
-            ApprovalRequest(
-                tenant_id=tenant.id,
-                action_type="quotation_discount_or_threshold",
-                payload_json=ap_payload,
-                payload_hash=ap_hash,
-                idempotency_key=f"quote_approval:{q.id}",
-                status="pending",
-            )
+        ap_req = ApprovalRequest(
+            tenant_id=tenant.id,
+            action_type="quotation_discount_or_threshold",
+            payload_json=ap_payload,
+            payload_hash=ap_hash,
+            idempotency_key=f"quote_approval:{q.id}",
+            status="pending",
         )
+        db.add(ap_req)
+        await db.flush()
+        approval_req_id = str(ap_req.id)
+        q.metadata_json = {**(q.metadata_json or {}), "approval_request_id": approval_req_id}
+        lead.workflow_stage = "pending_approval"
+        lead.status = "pending_approval"
 
-    # 6. Optional PaymentLink tied directly to Quotation + LeadRecord
+    # 6. Optional PaymentLink tied directly to Quotation + LeadRecord (BLOCKED while approval is pending)
     payment_url = ""
     payment_link_obj: PaymentLink | None = None
-    if create_payment_link_flag and totals["advance_due_minor"] > 0:
+    if not requires_approval and create_payment_link_flag and totals["advance_due_minor"] > 0:
         payment_link_obj = await create_dynamic_payment_link(
             db,
             scope="tenant",
@@ -335,9 +346,9 @@ async def create_or_revise_quotation(
     )
     q.pdf_file_id = pdf_file.id
 
-    # 8. Optional Transactional Email Dispatch
+    # 8. Optional Transactional Email Dispatch (defer if human approval is required)
     email_result: dict[str, Any] | None = None
-    if send_email_flag and q.customer_email:
+    if not requires_approval and send_email_flag and q.customer_email:
         subj = f"Quotation {quote_number} from {tenant.name} ({q.currency} {q.total_minor / 100.0:,.2f})"
         body_text = (
             f"Hi {q.customer_name or 'Customer'},\n\n"
@@ -397,9 +408,178 @@ async def create_or_revise_quotation(
         "payment_link_id": str(payment_link_obj.id) if payment_link_obj else None,
         "payment_short_code": payment_link_obj.short_code if payment_link_obj else None,
         "payment_url": payment_url,
+        "approval_request_id": approval_req_id,
+        "approval_status": "pending" if requires_approval else "not_required",
         "line_items": totals["line_items"],
         "rules_evaluation": rule_eval,
         "email_dispatch": email_result,
+    }
+
+
+async def ensure_quotation_approved_for_payment(db: AsyncSession, *, quote: Quotation) -> None:
+    """Block payment or invoice settlement while a quotation's human approval is pending or rejected."""
+    if quote.status in {"pending_approval", "rejected"}:
+        raise PermissionError(f"Quotation {quote.quote_number} is {quote.status} and cannot be paid")
+    ap_row = (
+        await db.execute(
+            select(ApprovalRequest).where(
+                ApprovalRequest.tenant_id == quote.tenant_id,
+                ApprovalRequest.idempotency_key == f"quote_approval:{quote.id}",
+            )
+        )
+    ).scalar_one_or_none()
+    if ap_row is not None and ap_row.status not in {"approved", "executed"}:
+        raise PermissionError(
+            f"Quotation {quote.quote_number} requires human approval (current status: {ap_row.status})"
+        )
+
+
+async def ensure_payment_link_approved(db: AsyncSession, *, link: PaymentLink) -> None:
+    """If a PaymentLink belongs to a Quotation, enforce human approval before checkout or webhook settlement."""
+    if link.tenant_id is None:
+        return
+    meta = dict(link.metadata_json or {})
+    quote: Quotation | None = None
+    if meta.get("quotation_id"):
+        try:
+            quote = await db.get(Quotation, UUID(str(meta["quotation_id"])))
+        except ValueError:
+            quote = None
+    if quote is None and link.entity_type == "quotation" and link.entity_id:
+        try:
+            quote = await db.get(Quotation, UUID(link.entity_id))
+        except ValueError:
+            quote = None
+    if quote is None:
+        quote = (
+            await db.execute(
+                select(Quotation).where(
+                    Quotation.tenant_id == link.tenant_id,
+                    Quotation.payment_link_id == link.id,
+                )
+            )
+        ).scalar_one_or_none()
+    if quote is not None:
+        await ensure_quotation_approved_for_payment(db, quote=quote)
+
+
+async def handle_quotation_approval_decision(
+    db: AsyncSession,
+    *,
+    approval: ApprovalRequest,
+    decision: str,
+) -> dict[str, Any]:
+    """Unlock payment link creation upon quotation approval, or mark quotation rejected."""
+    raw_qid = (approval.payload_json or {}).get("quotation_id")
+    if not raw_qid:
+        return {}
+    quote = await db.get(Quotation, UUID(str(raw_qid)))
+    if quote is None:
+        return {}
+
+    lead = await db.get(LeadRecord, quote.lead_record_id) if quote.lead_record_id else None
+    meta = dict(quote.metadata_json or {})
+
+    if decision == "reject":
+        if quote.status != "paid":
+            quote.status = "rejected"
+        if quote.payment_link_id is not None:
+            existing_link = await db.get(PaymentLink, quote.payment_link_id)
+            if existing_link is not None and existing_link.status != "paid":
+                existing_link.status = "cancelled"
+        if lead is not None and lead.workflow_stage not in {"confirmed", "closed_won"}:
+            lead.workflow_stage = "rejected"
+            lead.status = "rejected"
+        db.add(
+            AuditLog(
+                tenant_id=quote.tenant_id,
+                action="quotation.rejected",
+                target_type="quotation",
+                target_id=str(quote.id),
+                details_json={"quote_number": quote.quote_number, "approval_id": str(approval.id)},
+            )
+        )
+        await db.commit()
+        return {"quotation_id": str(quote.id), "quotation_status": quote.status}
+
+    # Approved: create PaymentLink if requested and advance_due_minor > 0
+    create_link = bool(meta.get("create_payment_link_on_approval", True))
+    send_email_flag = bool(meta.get("send_email_on_approval", False))
+    payment_link_obj: PaymentLink | None = (
+        await db.get(PaymentLink, quote.payment_link_id) if quote.payment_link_id else None
+    )
+    payment_url = f"/pay/{payment_link_obj.short_code}" if payment_link_obj else ""
+
+    if create_link and payment_link_obj is None and quote.advance_due_minor > 0:
+        payment_link_obj = await create_dynamic_payment_link(
+            db,
+            scope="tenant",
+            tenant_id=quote.tenant_id,
+            purpose="quotation",
+            entity_type="quotation",
+            entity_id=str(quote.id),
+            amount_minor=quote.advance_due_minor,
+            currency=quote.currency,
+            description=f"Payment for {quote.quote_number} ({quote.customer_name or 'Customer'})",
+            payer_name=quote.customer_name,
+            payer_email=quote.customer_email,
+            payer_phone=quote.customer_phone,
+            created_by="commerce_approval",
+            metadata_json={
+                "quotation_id": str(quote.id),
+                "lead_record_id": str(lead.id) if lead else None,
+                "quote_number": quote.quote_number,
+            },
+        )
+        quote.payment_link_id = payment_link_obj.id
+        quote.status = "pending_payment"
+        payment_url = f"/pay/{payment_link_obj.short_code}"
+        if lead is not None and lead.workflow_stage not in {"confirmed", "closed_won"}:
+            lead.workflow_stage = "pending_payment"
+            lead.status = "quoted"
+    elif quote.status == "pending_approval":
+        quote.status = "approved"
+
+    if send_email_flag and quote.customer_email:
+        tenant = await db.get(Tenant, quote.tenant_id)
+        t_name = tenant.name if tenant else "Business"
+        pdf_url = build_signed_file_url(file_id=quote.pdf_file_id, tenant_id=quote.tenant_id) if quote.pdf_file_id else ""
+        subj = f"Approved Quotation {quote.quote_number} from {t_name}"
+        body_text = (
+            f"Hi {quote.customer_name or 'Customer'},\n\n"
+            f"Your quotation {quote.quote_number} (v{quote.version}) has been approved.\n"
+            f"Grand Total: {quote.currency} {quote.total_minor / 100.0:,.2f}\n"
+            f"Advance Payable Now: {quote.currency} {quote.advance_due_minor / 100.0:,.2f}\n"
+            + (f"Download Quote PDF: {pdf_url}\n" if pdf_url else "")
+            + (f"Accept & Pay Online: {payment_url}\n" if payment_url else "")
+        )
+        await dispatch_tenant_email(
+            db,
+            tenant_id=quote.tenant_id,
+            to_email=quote.customer_email,
+            subject=subj,
+            text_body=body_text,
+            event_type="quotation_sent",
+            recipient_role="customer",
+            idempotency_key=f"quote_email_approved:{quote.id}:v{quote.version}",
+        )
+
+    db.add(
+        AuditLog(
+            tenant_id=quote.tenant_id,
+            action="quotation.approved",
+            target_type="quotation",
+            target_id=str(quote.id),
+            details_json={"quote_number": quote.quote_number, "approval_id": str(approval.id)},
+        )
+    )
+    await db.commit()
+    return {
+        "quotation_id": str(quote.id),
+        "quotation_status": quote.status,
+        "payment_link_id": str(payment_link_obj.id) if payment_link_obj else None,
+        "payment_short_code": payment_link_obj.short_code if payment_link_obj else None,
+        "payment_url": payment_url,
     }
 
 
@@ -460,6 +640,8 @@ async def settle_commerce_payment_for_link(
 
     if quote is None and lead is None:
         return None
+    if quote is not None:
+        await ensure_quotation_approved_for_payment(db, quote=quote)
 
     tenant = await db.get(Tenant, link.tenant_id)
     tenant_name = tenant.name if tenant else "Business"

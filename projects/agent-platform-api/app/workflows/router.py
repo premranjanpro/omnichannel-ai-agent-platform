@@ -569,8 +569,14 @@ async def decide_approval(
         approval.review_note = body.note
         approval.reviewed_by_user_id = auth.user.id
         approval.reviewed_at = datetime.now(UTC)
-        await db.commit()
-        return {"status": "rejected", "approval_id": str(approval.id)}
+        extra_res: dict[str, Any] = {}
+        if approval.action_type == "quotation_discount_or_threshold":
+            from app.commerce.quotation_service import handle_quotation_approval_decision
+
+            extra_res = await handle_quotation_approval_decision(db, approval=approval, decision="reject")
+        else:
+            await db.commit()
+        return {"status": "rejected", "approval_id": str(approval.id), **extra_res}
 
     # Approve & execute if email_send
     if approval.action_type == "email_send":
@@ -593,7 +599,13 @@ async def decide_approval(
         }
 
     approval.status = "approved"
+    approval.review_note = body.note
     approval.reviewed_by_user_id = auth.user.id
     approval.reviewed_at = datetime.now(UTC)
+    if approval.action_type == "quotation_discount_or_threshold":
+        from app.commerce.quotation_service import handle_quotation_approval_decision
+
+        quote_res = await handle_quotation_approval_decision(db, approval=approval, decision="approve")
+        return {"status": "approved", "approval_id": str(approval.id), **quote_res}
     await db.commit()
     return {"status": "approved", "approval_id": str(approval.id)}

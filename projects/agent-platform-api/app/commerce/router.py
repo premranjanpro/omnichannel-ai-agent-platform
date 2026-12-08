@@ -1139,7 +1139,7 @@ async def mark_quotation_paid_manual(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Manually settle a quotation (cash/UPI/bank transfer) -> auto-closes Lead & issues Tax Invoice PDF."""
-    from app.commerce.quotation_service import settle_commerce_payment_for_link
+    from app.commerce.quotation_service import ensure_quotation_approved_for_payment, settle_commerce_payment_for_link
     from app.database.models import PaymentLink, Quotation
     from app.payments.service import create_dynamic_payment_link
 
@@ -1151,6 +1151,11 @@ async def mark_quotation_paid_manual(
     ).scalar_one_or_none()
     if q is None:
         raise HTTPException(status_code=404, detail="Quotation not found")
+
+    try:
+        await ensure_quotation_approved_for_payment(db, quote=q)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     link: PaymentLink | None = await db.get(PaymentLink, q.payment_link_id) if q.payment_link_id else None
     if link is None:
