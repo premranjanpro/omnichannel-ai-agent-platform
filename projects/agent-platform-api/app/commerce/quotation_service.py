@@ -83,6 +83,7 @@ async def create_or_revise_quotation(
     customer_phone: str = "",
     buyer_state: str = "",
     seller_state: str = "",
+    currency: str = "INR",
     items_input: list[dict[str, Any]],
     context: dict[str, Any] | None = None,
     requested_discount_pct: float = 0.0,
@@ -96,6 +97,7 @@ async def create_or_revise_quotation(
     actor_user_id: UUID | None = None,
 ) -> dict[str, Any]:
     """Deterministically build a multi-industry Quotation, apply rules/GST, render PDF, link payment & email."""
+    norm_currency = (currency or "INR").strip().upper() or "INR"
     ctx = dict(context or {})
     ctx["requested_discount_pct"] = float(requested_discount_pct or 0.0)
 
@@ -252,13 +254,13 @@ async def create_or_revise_quotation(
             intent_type="quote",
             ai_score="hot",
             ai_analysis_summary=f"Quotation {quote_number} generated ({len(resolved_lines)} item(s))",
-            budget_or_value=f"INR {totals['total_minor'] / 100.0:.2f}",
+            budget_or_value=f"{norm_currency} {totals['total_minor'] / 100.0:.2f}",
             status="quoted",
             reference_code=quote_number,
             workflow_stage="quoted",
             domain_adapter=domain_adapter,
             amount_minor=totals["total_minor"],
-            currency="INR",
+            currency=norm_currency,
             domain_payload_json=ctx,
         )
         db.add(lead)
@@ -286,7 +288,7 @@ async def create_or_revise_quotation(
         customer_phone=customer_phone.strip(),
         buyer_state=buyer_state.strip(),
         seller_state=seller_state.strip(),
-        currency="INR",
+        currency=norm_currency,
         subtotal_minor=totals["subtotal_minor"],
         discount_minor=totals["discount_minor"],
         tax_minor=totals["tax_minor"],

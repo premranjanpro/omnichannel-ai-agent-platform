@@ -18,8 +18,10 @@ from app.database.models import (
 )
 from app.database.session import get_db
 from app.payments.contracts import PaymentGatewayError
+from app.payments.gateways.common import is_mock_credentials
 from app.payments.registry import (
     create_gateway_order,
+    get_payment_provider,
     get_supported_providers,
     parse_gateway_webhook,
     verify_gateway_signature,
@@ -233,6 +235,94 @@ async def update_gateway_mode(
         gw.is_active = body.is_active
     await db.commit()
     return {"id": str(gw.id), "mode": gw.mode, "is_active": gw.is_active}
+
+
+@router.post("/api/v1/payments/gateways/{gateway_id}/verify")
+async def verify_payment_gateway_health(
+    gateway_id: UUID,
+    auth: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Verify configured payment gateway credentials against the provider adapter before going live."""
+    gw = await db.get(PaymentGatewayConfig, gateway_id)
+    if gw is None:
+        raise HTTPException(status_code=404, detail="Gateway not found")
+    if gw.scope == "platform" and not auth.user.is_superadmin:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    if gw.scope == "tenant" and (auth.tenant is None or gw.tenant_id != auth.tenant.id):
+        raise HTTPException(status_code=404, detail="Gateway not found")
+
+    vault = await db.get(SecretVaultEntry, gw.vault_entry_id)
+    creds = decrypt_secret_dict(vault.encrypted_blob) if vault else {}
+
+    if is_mock_credentials(creds):
+        return {
+            "id": str(gw.id),
+            "provider": gw.provider,
+            "mode": gw.mode,
+            "healthy": True,
+            "is_mock": True,
+            "status": "mock_ok",
+            "message": "Mock/demo credentials verified for local simulation",
+        }
+
+    adapter = get_payment_provider(gw.provider)
+    if adapter is None:
+        return {
+            "id": str(gw.id),
+            "provider": gw.provider,
+            "mode": gw.mode,
+            "healthy": False,
+            "is_mock": False,
+            "status": "unsupported_provider",
+            "message": f"Provider '{gw.provider}' is not registered",
+        }
+
+    healthy = True
+    health_status = "ok"
+    message = "Gateway credentials authenticated"
+    try:
+        adapter.fetch_transaction(
+            "healthcheck_probe_000",
+            mode=gw.mode,
+            credentials=creds,
+        )
+    except PaymentGatewayError as exc:
+        err_msg = str(exc)
+        # A 404 "not found" response on the probe ID proves auth succeeded; 401/403/missing key means invalid creds.
+        if "(404)" in err_msg or "not found" in err_msg.lower():
+            healthy = True
+            health_status = "ok"
+            message = "Gateway credentials authenticated"
+        else:
+            healthy = False
+            health_status = "auth_failed"
+            message = err_msg
+    except Exception as exc:
+        healthy = False
+        health_status = "unreachable"
+        message = str(exc)
+
+    db.add(
+        AuditLog(
+            tenant_id=gw.tenant_id,
+            actor_user_id=auth.user.id,
+            action="payment_gateway.verified",
+            target_type="payment_gateway",
+            target_id=str(gw.id),
+            details_json={"provider": gw.provider, "healthy": healthy, "status": health_status},
+        )
+    )
+    await db.commit()
+    return {
+        "id": str(gw.id),
+        "provider": gw.provider,
+        "mode": gw.mode,
+        "healthy": healthy,
+        "is_mock": False,
+        "status": health_status,
+        "message": message,
+    }
 
 
 @router.post("/api/v1/payments/links", status_code=status.HTTP_201_CREATED)

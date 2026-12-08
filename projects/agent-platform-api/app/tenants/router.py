@@ -1295,3 +1295,90 @@ async def get_onboarding_pipeline_status(
     if log is None:
         return {"has_run": False, "steps": []}
     return {"has_run": True, "recorded_at": log.created_at.isoformat(), **(log.details_json or {})}
+
+
+@router.get("/me/go-live-checklist")
+async def get_go_live_checklist(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Live Go-Live readiness checklist across Model, Catalog, Agent, Payment Gateway, and Email."""
+    from app.database.models import (
+        Agent,
+        AIModelConfig,
+        CatalogItem,
+        PaymentGatewayConfig,
+        TenantEmailConfig,
+    )
+    from sqlalchemy import func, or_
+
+    assert auth.tenant is not None
+    tid = auth.tenant.id
+
+    model_cnt = int(
+        (
+            await db.execute(
+                select(func.count(AIModelConfig.id)).where(
+                    AIModelConfig.is_active.is_(True),
+                    or_(AIModelConfig.tenant_id == tid, AIModelConfig.tenant_id.is_(None)),
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    agent_cnt = int(
+        (
+            await db.execute(
+                select(func.count(Agent.id)).where(Agent.tenant_id == tid, Agent.status == "active")
+            )
+        ).scalar_one()
+        or 0
+    )
+    catalog_cnt = int(
+        (
+            await db.execute(
+                select(func.count(CatalogItem.id)).where(
+                    CatalogItem.tenant_id == tid, CatalogItem.is_active.is_(True)
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    gw_cnt = int(
+        (
+            await db.execute(
+                select(func.count(PaymentGatewayConfig.id)).where(
+                    PaymentGatewayConfig.tenant_id == tid, PaymentGatewayConfig.is_active.is_(True)
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    email_cnt = int(
+        (
+            await db.execute(
+                select(func.count(TenantEmailConfig.id)).where(
+                    TenantEmailConfig.tenant_id == tid, TenantEmailConfig.is_active.is_(True)
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    steps = [
+        {"key": "ai_model", "label": "AI Model Configured", "done": model_cnt > 0, "count": model_cnt},
+        {"key": "catalog", "label": "Catalog / Products Added", "done": catalog_cnt > 0, "count": catalog_cnt},
+        {"key": "agent", "label": "Active AI Agent Created", "done": agent_cnt > 0, "count": agent_cnt},
+        {"key": "payment_gateway", "label": "Payment Gateway Connected", "done": gw_cnt > 0, "count": gw_cnt},
+        {"key": "business_email", "label": "Transactional Email Configured", "done": email_cnt > 0, "count": email_cnt},
+    ]
+    done_count = sum(1 for s in steps if s["done"])
+    completion_pct = int(round((done_count / len(steps)) * 100))
+    return {
+        "tenant_id": str(tid),
+        "ready_to_go_live": done_count == len(steps),
+        "completion_pct": completion_pct,
+        "completed_steps": done_count,
+        "total_steps": len(steps),
+        "steps": steps,
+    }

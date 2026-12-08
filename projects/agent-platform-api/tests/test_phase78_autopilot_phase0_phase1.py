@@ -268,7 +268,7 @@ async def test_runtime_llm_failover_recovers_turn_and_logs_incident(monkeypatch,
             (p_good, "llama-3.3-70b", "global"),
         ]
 
-    monkeypatch.setattr("app.orchestration.runtime.resolve_llm_with_failover", fake_chain)
+    monkeypatch.setattr("app.llm.factory.resolve_llm_with_failover", fake_chain)
 
     async with test_session_factory() as db:
         t = Tenant(name="FailoverT", slug=f"fo-{uuid4().hex[:6]}")

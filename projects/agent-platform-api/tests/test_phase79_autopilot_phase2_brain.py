@@ -216,7 +216,7 @@ async def test_api_less_tenant_gets_single_support_agent_and_runtime_honesty_gua
     async def fake_chain(db, **_kwargs):
         return [(hallucinating_llm, "mock-deep", "global")]
 
-    monkeypatch.setattr("app.orchestration.runtime.resolve_llm_with_failover", fake_chain)
+    monkeypatch.setattr("app.llm.factory.resolve_llm_with_failover", fake_chain)
 
     async with test_session_factory() as db:
         t = Tenant(name="DocsOnly Co", slug=f"docsonly-{uuid4().hex[:6]}")

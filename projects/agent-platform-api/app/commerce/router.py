@@ -1026,6 +1026,7 @@ class CreateQuotationRequest(BaseModel):
     customer_phone: str = Field(default="", max_length=64)
     buyer_state: str = Field(default="", max_length=64)
     seller_state: str = Field(default="", max_length=64)
+    currency: str = Field(default="INR", min_length=3, max_length=8)
     items: list[dict[str, Any]] = Field(min_length=1)
     context: dict[str, Any] = Field(default_factory=dict)
     requested_discount_pct: float = Field(default=0.0, ge=0.0, le=90.0)
@@ -1112,6 +1113,7 @@ async def create_quotation_endpoint(
             customer_phone=body.customer_phone,
             buyer_state=body.buyer_state,
             seller_state=body.seller_state,
+            currency=body.currency,
             items_input=body.items,
             context=body.context,
             requested_discount_pct=body.requested_discount_pct,
