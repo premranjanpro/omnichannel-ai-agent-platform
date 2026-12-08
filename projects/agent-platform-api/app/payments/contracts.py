@@ -86,6 +86,19 @@ class PaymentRefundResult:
     raw_response: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass
+class WebhookEventData:
+    provider: str
+    event_type: str
+    payment_status: str
+    is_success: bool
+    provider_order_id: str
+    provider_payment_id: str
+    amount_minor: int | None = None
+    currency: str | None = None
+    failure_reason: str = ""
+
+
 class PaymentProvider(ABC):
     """Contract implemented by all payment gateway adapters."""
 
@@ -148,6 +161,32 @@ class PaymentProvider(ABC):
         transport: httpx.BaseTransport | None = None,
     ) -> PaymentRefundResult:
         """Initiate a full or partial refund."""
+
+    def parse_webhook_event(self, payload: dict[str, Any]) -> WebhookEventData:
+        """Parse and validate provider-specific webhook event, status, amount, and currency."""
+        event_type = str(payload.get("event") or payload.get("type") or "").strip().lower()
+        payment_status = str(payload.get("status") or payload.get("payment_status") or "").strip().lower()
+        raw_amount = payload.get("amount_minor")
+        amount_minor = int(raw_amount) if raw_amount is not None else None
+        raw_cur = payload.get("currency")
+        currency = str(raw_cur).strip().upper() if raw_cur else None
+        is_success = event_type in {
+            "payment.captured",
+            "payment.succeeded",
+            "payment.paid",
+            "order.paid",
+        } and payment_status in {"paid", "captured", "succeeded", "success", "completed"}
+        return WebhookEventData(
+            provider=self.provider_name,
+            event_type=event_type,
+            payment_status=payment_status,
+            is_success=is_success,
+            provider_order_id=str(payload.get("provider_order_id") or "").strip(),
+            provider_payment_id=str(payload.get("provider_payment_id") or "").strip(),
+            amount_minor=amount_minor,
+            currency=currency,
+            failure_reason=str(payload.get("failure_reason") or payload.get("error_description") or ""),
+        )
 
 
 _PAYMENT_PROVIDERS: dict[str, PaymentProvider] = {}

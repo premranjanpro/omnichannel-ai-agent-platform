@@ -119,7 +119,16 @@ async def test_dual_scope_multi_gateway_wallets_and_ai_links(client, test_sessio
     assert sub_pay.status_code == 200
     sub_order_id = sub_pay.json()["provider_order_id"]
 
-    wh_sub_body = json.dumps({"provider_order_id": sub_order_id, "provider_payment_id": "pay_sub_27"}).encode("utf-8")
+    wh_sub_body = json.dumps(
+        {
+            "type": "checkout.session.completed",
+            "status": "paid",
+            "provider_order_id": sub_order_id,
+            "provider_payment_id": "pay_sub_27",
+            "amount_minor": 499900,
+            "currency": "INR",
+        }
+    ).encode("utf-8")
     wh_sub = await client.post(
         f"/webhooks/payments/stripe/{stripe_pgw_id}",
         content=wh_sub_body,
@@ -180,7 +189,16 @@ async def test_dual_scope_multi_gateway_wallets_and_ai_links(client, test_sessio
     assert pay_cf.json()["provider"] == "cashfree"
     cf_order = pay_cf.json()["provider_order_id"]
 
-    wh_cf_body = json.dumps({"provider_order_id": cf_order, "provider_payment_id": "pay_cf_99"}).encode("utf-8")
+    wh_cf_body = json.dumps(
+        {
+            "type": "PAYMENT_SUCCESS_WEBHOOK",
+            "status": "SUCCESS",
+            "provider_order_id": cf_order,
+            "provider_payment_id": "pay_cf_99",
+            "amount_minor": 50000,
+            "currency": "INR",
+        }
+    ).encode("utf-8")
     wh_cf = await client.post(
         f"/webhooks/payments/cashfree/{tgw_ids['cashfree']}",
         content=wh_cf_body,

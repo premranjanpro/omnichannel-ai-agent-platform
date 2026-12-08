@@ -1,6 +1,8 @@
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
+from weakref import WeakValueDictionary
 
 from app.auth.deps import AuthContext, get_current_auth
 from app.core.vault import decrypt_secret_dict, encrypt_secret_dict
@@ -19,6 +21,7 @@ from app.payments.contracts import PaymentGatewayError
 from app.payments.registry import (
     SUPPORTED_PROVIDERS,
     create_gateway_order,
+    parse_gateway_webhook,
     verify_gateway_signature,
 )
 from app.payments.service import (
@@ -28,10 +31,20 @@ from app.payments.service import (
 )
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(tags=["payments-and-wallets"])
+_WEBHOOK_ORDER_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def _get_webhook_lock(key: str) -> asyncio.Lock:
+    lock = _WEBHOOK_ORDER_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _WEBHOOK_ORDER_LOCKS[key] = lock
+    return lock
 
 
 class AddGatewayRequest(BaseModel):
@@ -420,48 +433,138 @@ async def receive_payment_webhook(
     ):
         raise HTTPException(status_code=401, detail="Invalid payment webhook signature")
 
-    payload = await request.json()
-    provider_order_id = str(payload.get("provider_order_id") or "")
-    provider_payment_id = str(payload.get("provider_payment_id") or "")
-    # Support native Razorpay & Stripe webhook payload structures seamlessly
-    if not provider_order_id or not provider_payment_id:
-        rzp_pay = (payload.get("payload") or {}).get("payment", {}).get("entity") or {}
-        rzp_plink = (payload.get("payload") or {}).get("payment_link", {}).get("entity") or {}
-        stripe_obj = (payload.get("data") or {}).get("object") or {}
-        provider_order_id = provider_order_id or str(
-            rzp_plink.get("id") or rzp_pay.get("order_id") or stripe_obj.get("id") or ""
-        )
-        provider_payment_id = provider_payment_id or str(
-            rzp_pay.get("id") or stripe_obj.get("payment_intent") or stripe_obj.get("id") or ""
-        )
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON webhook payload") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Webhook payload must be a JSON object")
+
+    try:
+        parsed = parse_gateway_webhook(provider=provider, payload=payload)
+    except PaymentGatewayError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    provider_order_id = parsed.provider_order_id
+    provider_payment_id = parsed.provider_payment_id
     if not provider_order_id or not provider_payment_id:
         raise HTTPException(status_code=400, detail="Missing provider_order_id or provider_payment_id")
 
-    # Idempotency check
-    dup_res = await db.execute(
-        select(PaymentTransaction).where(PaymentTransaction.provider_payment_id == provider_payment_id)
-    )
-    if dup_res.scalar_one_or_none() is not None:
-        return {"status": "already_processed", "provider_payment_id": provider_payment_id}
-
-    tx_res = await db.execute(
-        select(PaymentTransaction).where(
-            PaymentTransaction.provider_order_id == provider_order_id,
-            PaymentTransaction.gateway_config_id == gw.id,
+    lock = _get_webhook_lock(f"{gw.id}:{provider_order_id}")
+    async with lock:
+        tx_res = await db.execute(
+            select(PaymentTransaction)
+            .where(
+                PaymentTransaction.provider_order_id == provider_order_id,
+                PaymentTransaction.gateway_config_id == gw.id,
+                PaymentTransaction.provider == provider,
+            )
+            .with_for_update()
         )
-    )
-    tx = tx_res.scalar_one_or_none()
-    if tx is None:
-        raise HTTPException(status_code=404, detail="Transaction order not found")
+        tx = tx_res.scalar_one_or_none()
+        if tx is None:
+            raise HTTPException(status_code=404, detail="Transaction order not found")
 
-    tx.provider_payment_id = provider_payment_id
-    tx.status = "paid"
-    tx.raw_webhook_json = payload
-    tx.paid_at = datetime.now(UTC)
+        # Idempotency check (both by provider_payment_id and transaction status)
+        dup_res = await db.execute(
+            select(PaymentTransaction).where(PaymentTransaction.provider_payment_id == provider_payment_id)
+        )
+        dup_tx = dup_res.scalar_one_or_none()
+        if dup_tx is not None:
+            if dup_tx.id != tx.id:
+                raise HTTPException(status_code=409, detail="Payment ID already associated with another transaction")
+            if dup_tx.status == "paid":
+                return {"status": "already_processed", "provider_payment_id": provider_payment_id}
+        if tx.status == "paid":
+            return {"status": "already_processed", "provider_payment_id": tx.provider_payment_id or provider_payment_id}
 
-    link = await db.get(PaymentLink, tx.payment_link_id)
-    if link is not None:
-        link.status = "paid"
+        # 1 & 2. Validate provider-specific event type and successful/captured payment status
+        if not parsed.is_success:
+            if tx.status != "paid" and parsed.payment_status in {
+                "failed",
+                "cancelled",
+                "canceled",
+                "expired",
+                "aborted",
+                "declined",
+                "payment_error",
+            }:
+                await db.execute(
+                    update(PaymentTransaction)
+                    .where(PaymentTransaction.id == tx.id, PaymentTransaction.status != "paid")
+                    .values(status="failed", raw_webhook_json=payload)
+                )
+                link_for_audit = await db.get(PaymentLink, tx.payment_link_id)
+                db.add(
+                    AuditLog(
+                        tenant_id=link_for_audit.tenant_id if link_for_audit else gw.tenant_id,
+                        action="payment.failed",
+                        target_type="payment_transaction",
+                        target_id=str(tx.id),
+                        details_json={
+                            "provider": provider,
+                            "event_type": parsed.event_type,
+                            "payment_status": parsed.payment_status,
+                            "failure_reason": parsed.failure_reason,
+                        },
+                    )
+                )
+                await db.commit()
+            return {
+                "status": "payment_not_captured",
+                "event_type": parsed.event_type,
+                "payment_status": parsed.payment_status,
+                "provider_payment_id": provider_payment_id,
+            }
+
+        # 3 & 4. Verify paid amount and currency match the expected transaction
+        if parsed.amount_minor is None or int(parsed.amount_minor) != int(tx.amount_minor):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Payment amount mismatch: expected {tx.amount_minor}, got {parsed.amount_minor}",
+            )
+        if not parsed.currency or parsed.currency.upper() != tx.currency.upper():
+            raise HTTPException(
+                status_code=422,
+                detail=f"Payment currency mismatch: expected {tx.currency}, got {parsed.currency}",
+            )
+
+        # 5. Verify link & order association
+        link = await db.get(PaymentLink, tx.payment_link_id)
+        if link is None:
+            raise HTTPException(status_code=404, detail="Associated payment link not found")
+        if int(link.amount_minor) != int(tx.amount_minor) or link.currency.upper() != tx.currency.upper():
+            raise HTTPException(status_code=422, detail="Payment link amount/currency mismatch with transaction")
+
+        # 6. Atomically claim transaction as paid (transactionally idempotent under concurrent deliveries)
+        claim_res = await db.execute(
+            update(PaymentTransaction)
+            .where(
+                PaymentTransaction.id == tx.id,
+                PaymentTransaction.status != "paid",
+            )
+            .values(
+                provider_payment_id=provider_payment_id,
+                status="paid",
+                raw_webhook_json=payload,
+                paid_at=datetime.now(UTC),
+            )
+        )
+        if claim_res.rowcount == 0:
+            return {"status": "already_processed", "provider_payment_id": provider_payment_id}
+        await db.refresh(tx)
+
+        # 7. Atomically mark link paid and settle quotation/wallet/subscription/offer
+        link_claim = await db.execute(
+            update(PaymentLink)
+            .where(PaymentLink.id == link.id, PaymentLink.status != "paid")
+            .values(status="paid")
+        )
+        if link_claim.rowcount == 0:
+            await db.rollback()
+            return {"status": "already_processed", "provider_payment_id": provider_payment_id}
+        await db.refresh(link)
+
         if link.purpose == "wallet_recharge":
             await credit_wallet(
                 db,
@@ -514,8 +617,12 @@ async def receive_payment_webhook(
             )
         )
 
-    await db.commit()
-    return {"status": "settled", "provider_payment_id": provider_payment_id}
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            return {"status": "already_processed", "provider_payment_id": provider_payment_id}
+        return {"status": "settled", "provider_payment_id": provider_payment_id}
 
 
 @router.get("/api/v1/payments/wallets")

@@ -14,8 +14,9 @@ from app.payments.contracts import (
     PaymentRefundResult,
     PaymentTransactionDetails,
     PaymentVerificationResult,
+    WebhookEventData,
 )
-from app.payments.gateways.common import GATEWAY_ENDPOINTS, hmac_sha256_verify, http_client
+from app.payments.gateways.common import GATEWAY_ENDPOINTS, hmac_sha256_verify, http_client, parse_amount_minor
 
 
 class CashfreeAdapter(PaymentProvider):
@@ -162,4 +163,41 @@ class CashfreeAdapter(PaymentProvider):
             status=str(data.get("refund_status") or "PENDING"),
             amount_minor=amount_minor,
             raw_response=data,
+        )
+
+    def parse_webhook_event(self, payload: dict[str, Any]) -> WebhookEventData:
+        event_type = str(payload.get("type") or payload.get("event") or "").strip().lower()
+        data = payload.get("data") or {}
+        order = data.get("order") or {}
+        payment = data.get("payment") or {}
+        provider_order_id = str(payload.get("provider_order_id") or order.get("order_id") or "").strip()
+        provider_payment_id = str(payload.get("provider_payment_id") or payment.get("cf_payment_id") or "").strip()
+        payment_status = str(
+            payment.get("payment_status") or order.get("order_status") or payload.get("status") or ""
+        ).strip().lower()
+        amount_minor = parse_amount_minor(
+            minor_val=payload.get("amount_minor"),
+            major_val=(
+                payment.get("payment_amount")
+                if payment.get("payment_amount") is not None
+                else order.get("order_amount")
+            ),
+        )
+        raw_cur = payment.get("payment_currency") or order.get("order_currency") or payload.get("currency")
+        currency = str(raw_cur).strip().upper() if raw_cur else None
+        is_success = event_type in {
+            "payment_success_webhook",
+            "payment.success",
+            "order.paid",
+        } and payment_status in {"success", "paid", "captured"}
+        return WebhookEventData(
+            provider=self.provider_name,
+            event_type=event_type,
+            payment_status=payment_status,
+            is_success=is_success,
+            provider_order_id=provider_order_id,
+            provider_payment_id=provider_payment_id,
+            amount_minor=amount_minor,
+            currency=currency,
+            failure_reason=str(payment.get("payment_message") or payload.get("failure_reason") or ""),
         )

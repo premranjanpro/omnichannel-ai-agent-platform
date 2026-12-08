@@ -16,8 +16,9 @@ from app.payments.contracts import (
     PaymentRefundResult,
     PaymentTransactionDetails,
     PaymentVerificationResult,
+    WebhookEventData,
 )
-from app.payments.gateways.common import GATEWAY_ENDPOINTS, http_client
+from app.payments.gateways.common import GATEWAY_ENDPOINTS, http_client, parse_amount_minor
 
 
 class StripeAdapter(PaymentProvider):
@@ -165,4 +166,45 @@ class StripeAdapter(PaymentProvider):
             status=str(data.get("status") or "succeeded"),
             amount_minor=data.get("amount"),
             raw_response=data,
+        )
+
+    def parse_webhook_event(self, payload: dict[str, Any]) -> WebhookEventData:
+        event_type = str(payload.get("type") or payload.get("event") or "").strip().lower()
+        obj = (payload.get("data") or {}).get("object") or {}
+        provider_order_id = str(payload.get("provider_order_id") or obj.get("id") or "").strip()
+        provider_payment_id = str(
+            payload.get("provider_payment_id") or obj.get("payment_intent") or obj.get("id") or ""
+        ).strip()
+        payment_status = str(
+            obj.get("payment_status") or obj.get("status") or payload.get("status") or ""
+        ).strip().lower()
+        minor_raw = (
+            obj.get("amount_received")
+            if obj.get("amount_received") is not None
+            else (
+                obj.get("amount_total")
+                if obj.get("amount_total") is not None
+                else (obj.get("amount") if obj.get("amount") is not None else payload.get("amount_minor"))
+            )
+        )
+        amount_minor = parse_amount_minor(minor_val=minor_raw)
+        raw_cur = obj.get("currency") or payload.get("currency")
+        currency = str(raw_cur).strip().upper() if raw_cur else None
+        is_success = event_type in {
+            "checkout.session.completed",
+            "checkout.session.async_payment_succeeded",
+            "payment_intent.succeeded",
+            "charge.succeeded",
+        } and payment_status in {"paid", "succeeded", "complete"}
+        last_err = (obj.get("last_payment_error") or {}).get("message") or ""
+        return WebhookEventData(
+            provider=self.provider_name,
+            event_type=event_type,
+            payment_status=payment_status,
+            is_success=is_success,
+            provider_order_id=provider_order_id,
+            provider_payment_id=provider_payment_id,
+            amount_minor=amount_minor,
+            currency=currency,
+            failure_reason=str(last_err or payload.get("failure_reason") or ""),
         )

@@ -15,8 +15,9 @@ from app.payments.contracts import (
     PaymentRefundResult,
     PaymentTransactionDetails,
     PaymentVerificationResult,
+    WebhookEventData,
 )
-from app.payments.gateways.common import GATEWAY_ENDPOINTS, hmac_sha256_verify, http_client
+from app.payments.gateways.common import GATEWAY_ENDPOINTS, hmac_sha256_verify, http_client, parse_amount_minor
 
 
 class RazorpayAdapter(PaymentProvider):
@@ -174,4 +175,76 @@ class RazorpayAdapter(PaymentProvider):
             status=str(data.get("status") or "processed"),
             amount_minor=data.get("amount"),
             raw_response=data,
+        )
+
+    def parse_webhook_event(self, payload: dict[str, Any]) -> WebhookEventData:
+        event_type = str(payload.get("event") or "").strip().lower()
+        p_obj = payload.get("payload") or {}
+        pay_ent = (p_obj.get("payment") or {}).get("entity") or {}
+        plink_ent = (p_obj.get("payment_link") or {}).get("entity") or {}
+        order_ent = (p_obj.get("order") or {}).get("entity") or {}
+
+        provider_order_id = str(
+            payload.get("provider_order_id")
+            or plink_ent.get("id")
+            or pay_ent.get("order_id")
+            or order_ent.get("id")
+            or ""
+        ).strip()
+        provider_payment_id = str(
+            payload.get("provider_payment_id") or pay_ent.get("id") or ""
+        ).strip()
+        payment_status = str(
+            pay_ent.get("status")
+            or plink_ent.get("status")
+            or order_ent.get("status")
+            or payload.get("status")
+            or ""
+        ).strip().lower()
+
+        amount_minor = parse_amount_minor(
+            minor_val=(
+                pay_ent.get("amount")
+                if pay_ent.get("amount") is not None
+                else (
+                    plink_ent.get("amount_paid")
+                    if plink_ent.get("amount_paid") is not None
+                    else (
+                        plink_ent.get("amount")
+                        if plink_ent.get("amount") is not None
+                        else (
+                            order_ent.get("amount_paid")
+                            if order_ent.get("amount_paid") is not None
+                            else (
+                                order_ent.get("amount")
+                                if order_ent.get("amount") is not None
+                                else payload.get("amount_minor")
+                            )
+                        )
+                    )
+                )
+            )
+        )
+        raw_cur = (
+            pay_ent.get("currency")
+            or plink_ent.get("currency")
+            or order_ent.get("currency")
+            or payload.get("currency")
+        )
+        currency = str(raw_cur).strip().upper() if raw_cur else None
+        is_success = event_type in {
+            "payment.captured",
+            "payment_link.paid",
+            "order.paid",
+        } and payment_status in {"captured", "paid"}
+        return WebhookEventData(
+            provider=self.provider_name,
+            event_type=event_type,
+            payment_status=payment_status,
+            is_success=is_success,
+            provider_order_id=provider_order_id,
+            provider_payment_id=provider_payment_id,
+            amount_minor=amount_minor,
+            currency=currency,
+            failure_reason=str(pay_ent.get("error_description") or payload.get("failure_reason") or ""),
         )

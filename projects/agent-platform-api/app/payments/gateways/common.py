@@ -41,3 +41,12 @@ def hmac_sha256_verify(raw_body: bytes, signature_header: str, webhook_secret: s
 
 def http_client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
     return httpx.Client(timeout=12.0, transport=transport)
+
+
+def parse_amount_minor(minor_val: Any = None, major_val: Any = None) -> int | None:
+    """Parse minor integer units directly or convert major decimal units (e.g. '499.00') to minor."""
+    if minor_val is not None:
+        return int(minor_val)
+    if major_val is not None:
+        return int(round(float(major_val) * 100))
+    return None

@@ -18,8 +18,9 @@ from app.payments.contracts import (
     PaymentRefundResult,
     PaymentTransactionDetails,
     PaymentVerificationResult,
+    WebhookEventData,
 )
-from app.payments.gateways.common import GATEWAY_ENDPOINTS, hmac_sha256_verify, http_client
+from app.payments.gateways.common import GATEWAY_ENDPOINTS, hmac_sha256_verify, http_client, parse_amount_minor
 
 
 class PhonePeAdapter(PaymentProvider):
@@ -175,4 +176,38 @@ class PhonePeAdapter(PaymentProvider):
             status=str(data.get("code") or "PAYMENT_PENDING"),
             amount_minor=amount_minor,
             raw_response=data,
+        )
+
+    def parse_webhook_event(self, payload: dict[str, Any]) -> WebhookEventData:
+        event_type = str(payload.get("event") or payload.get("type") or "").strip().lower()
+        data = payload.get("data") or {}
+        provider_order_id = str(
+            payload.get("provider_order_id") or data.get("merchantTransactionId") or ""
+        ).strip()
+        provider_payment_id = str(
+            payload.get("provider_payment_id") or data.get("transactionId") or ""
+        ).strip()
+        payment_status = str(
+            data.get("state") or payload.get("code") or payload.get("status") or ""
+        ).strip().lower()
+        amount_minor = parse_amount_minor(
+            minor_val=data.get("amount") if data.get("amount") is not None else payload.get("amount_minor")
+        )
+        raw_cur = data.get("currency") or payload.get("currency")
+        currency = str(raw_cur).strip().upper() if raw_cur else None
+        is_success = event_type in {
+            "pg.order.completed",
+            "payment.success",
+            "checkout.order.completed",
+        } and payment_status in {"completed", "success", "paid", "payment_success"}
+        return WebhookEventData(
+            provider=self.provider_name,
+            event_type=event_type,
+            payment_status=payment_status,
+            is_success=is_success,
+            provider_order_id=provider_order_id,
+            provider_payment_id=provider_payment_id,
+            amount_minor=amount_minor,
+            currency=currency,
+            failure_reason=str(payload.get("message") or payload.get("failure_reason") or ""),
         )

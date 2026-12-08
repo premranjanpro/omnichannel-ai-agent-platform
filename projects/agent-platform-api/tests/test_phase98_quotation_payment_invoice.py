@@ -130,8 +130,12 @@ async def test_phase2_quotation_pdf_payment_webhook_autoclose_and_tax_invoice(
     provider_order_id = pay_init.json()["provider_order_id"]
 
     webhook_payload = {
+        "event": "payment.captured",
+        "status": "captured",
         "provider_order_id": provider_order_id,
         "provider_payment_id": f"pay_rzp_{suffix}",
+        "amount_minor": q2["total_minor"],
+        "currency": "INR",
     }
     raw_body = json.dumps(webhook_payload).encode("utf-8")
     sig = hmac.new(webhook_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()

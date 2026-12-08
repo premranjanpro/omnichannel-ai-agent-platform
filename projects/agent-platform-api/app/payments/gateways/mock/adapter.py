@@ -13,6 +13,7 @@ from app.payments.contracts import (
     PaymentRefundResult,
     PaymentTransactionDetails,
     PaymentVerificationResult,
+    WebhookEventData,
 )
 from app.payments.gateways.common import hmac_sha256_verify
 
@@ -93,4 +94,27 @@ class MockPaymentAdapter(PaymentProvider):
             status="processed",
             amount_minor=amount_minor,
             raw_response={"mock": True},
+        )
+
+    def parse_webhook_event(self, payload: dict[str, Any]) -> WebhookEventData:
+        event_type = str(payload.get("event") or payload.get("type") or "").strip().lower()
+        payment_status = str(payload.get("status") or payload.get("payment_status") or "").strip().lower()
+        raw_amt = payload.get("amount_minor")
+        raw_cur = payload.get("currency")
+        return WebhookEventData(
+            provider=self.provider_name,
+            event_type=event_type,
+            payment_status=payment_status,
+            is_success=event_type in {
+                "payment.captured",
+                "payment.succeeded",
+                "payment.paid",
+                "mock.payment.succeeded",
+            }
+            and payment_status in {"paid", "captured", "succeeded", "success"},
+            provider_order_id=str(payload.get("provider_order_id") or "").strip(),
+            provider_payment_id=str(payload.get("provider_payment_id") or "").strip(),
+            amount_minor=int(raw_amt) if raw_amt is not None else None,
+            currency=str(raw_cur).strip().upper() if raw_cur else None,
+            failure_reason=str(payload.get("failure_reason") or ""),
         )

@@ -374,7 +374,16 @@ async def test_complete_8_stage_e2e_business_workflow(client, test_session_facto
         assert chk.json()["is_mock"] == "False"
         order_id = chk.json()["provider_order_id"]
 
-        wh_body = json.dumps({"provider_order_id": order_id, "provider_payment_id": "pay_e2e_1"}).encode("utf-8")
+        wh_body = json.dumps(
+            {
+                "event": "payment_link.paid",
+                "status": "paid",
+                "provider_order_id": order_id,
+                "provider_payment_id": "pay_e2e_1",
+                "amount_minor": q_res.json()["total_minor"],
+                "currency": "INR",
+            }
+        ).encode("utf-8")
         wh_headers = {"X-Razorpay-Signature": _hmac_hex(wh_body, "wh_e2e_sec")}
         wh1 = await client.post(f"/webhooks/payments/razorpay/{gw_id}", content=wh_body, headers=wh_headers)
         assert wh1.status_code == 200

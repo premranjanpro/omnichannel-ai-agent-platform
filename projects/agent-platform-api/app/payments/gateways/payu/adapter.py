@@ -16,8 +16,9 @@ from app.payments.contracts import (
     PaymentRefundResult,
     PaymentTransactionDetails,
     PaymentVerificationResult,
+    WebhookEventData,
 )
-from app.payments.gateways.common import GATEWAY_ENDPOINTS, hmac_sha256_verify, http_client
+from app.payments.gateways.common import GATEWAY_ENDPOINTS, hmac_sha256_verify, http_client, parse_amount_minor
 
 
 class PayUAdapter(PaymentProvider):
@@ -170,4 +171,32 @@ class PayUAdapter(PaymentProvider):
             status="queued" if data.get("status") == 1 else "failed",
             amount_minor=amount_minor,
             raw_response=data,
+        )
+
+    def parse_webhook_event(self, payload: dict[str, Any]) -> WebhookEventData:
+        event_type = str(payload.get("event") or payload.get("type") or "").strip().lower()
+        provider_order_id = str(payload.get("provider_order_id") or payload.get("txnid") or "").strip()
+        provider_payment_id = str(payload.get("provider_payment_id") or payload.get("mihpayid") or "").strip()
+        payment_status = str(payload.get("status") or "").strip().lower()
+        amount_minor = parse_amount_minor(
+            minor_val=payload.get("amount_minor"),
+            major_val=payload.get("amount"),
+        )
+        raw_cur = payload.get("currency")
+        currency = str(raw_cur).strip().upper() if raw_cur else None
+        is_success = event_type in {
+            "payment.success",
+            "payu.success",
+            "sale.success",
+        } and payment_status in {"success", "captured", "paid"}
+        return WebhookEventData(
+            provider=self.provider_name,
+            event_type=event_type,
+            payment_status=payment_status,
+            is_success=is_success,
+            provider_order_id=provider_order_id,
+            provider_payment_id=provider_payment_id,
+            amount_minor=amount_minor,
+            currency=currency,
+            failure_reason=str(payload.get("error_Message") or payload.get("failure_reason") or ""),
         )

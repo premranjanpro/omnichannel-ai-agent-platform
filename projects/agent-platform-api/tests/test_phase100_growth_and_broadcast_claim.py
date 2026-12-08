@@ -232,8 +232,12 @@ async def test_growth_smart_router_social_post_lead_ads_and_broadcast_claim_lock
 
     wh_body = json.dumps(
         {
+            "event": "payment.captured",
+            "status": "captured",
             "provider_order_id": order_id,
             "provider_payment_id": f"pay_{uuid.uuid4().hex[:10]}",
+            "amount_minor": 10000,
+            "currency": "INR",
         }
     ).encode("utf-8")
     sig = hmac.new(b"whsec_growth", wh_body, hashlib.sha256).hexdigest()

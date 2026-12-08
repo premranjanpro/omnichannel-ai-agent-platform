@@ -17,6 +17,7 @@ from app.payments.contracts import (
     PaymentGatewayError,
     PaymentOrderRequest,
     PaymentProvider,
+    WebhookEventData,
     get_payment_provider,
     list_payment_providers,
     register_payment_provider,
@@ -119,6 +120,19 @@ def verify_gateway_signature(
     return hmac_sha256_verify(raw_body, signature_header, webhook_secret)
 
 
+def parse_gateway_webhook(
+    *,
+    provider: str,
+    payload: dict[str, Any],
+) -> WebhookEventData:
+    """Parse and validate a provider-specific webhook payload."""
+    discover_and_register_payment_gateways()
+    adapter = get_payment_provider(provider)
+    if adapter is None:
+        raise PaymentGatewayError(f"Unsupported payment provider '{provider}'")
+    return adapter.parse_webhook_event(payload)
+
+
 __all__ = [
     "GATEWAY_ENDPOINTS",
     "SUPPORTED_PROVIDERS",
@@ -126,6 +140,7 @@ __all__ = [
     "discover_and_register_payment_gateways",
     "get_payment_provider",
     "list_payment_providers",
+    "parse_gateway_webhook",
     "register_payment_provider",
     "reset_payment_providers",
     "verify_gateway_signature",
