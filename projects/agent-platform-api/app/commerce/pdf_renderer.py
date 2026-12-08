@@ -175,3 +175,37 @@ async def render_invoice_pdf(
         title=doc_title,
         lines=lines,
     )
+
+
+async def render_credit_note_pdf(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    seller_name: str,
+    credit_note_number: str,
+    original_invoice_number: str,
+    buyer_details: dict[str, Any],
+    currency: str,
+    refund_amount_minor: int,
+    refund_id: str,
+    reason: str,
+    issued_at: datetime,
+) -> tuple[GeneratedFile, str]:
+    doc_title = f"{seller_name} - Credit Note ({credit_note_number})"
+    lines: list[str] = [
+        f"Credit Note No: {credit_note_number}   |   Date: {issued_at.strftime('%Y-%m-%d %H:%M UTC')}",
+        f"Original Invoice: {original_invoice_number}   |   Gateway Refund Ref: {refund_id or 'manual'}",
+        f"Buyer: {buyer_details.get('name') or 'Customer'}   |   Email: {buyer_details.get('email') or '-'}",
+        "-" * 88,
+        f"Refund Amount: {_fmt_money(refund_amount_minor, currency)}",
+        f"Reason: {reason or 'Customer refund / order cancellation'}",
+        "-" * 88,
+        "This credit note confirms the refund against the referenced Tax Invoice.",
+    ]
+    return await generate_and_store_pdf(
+        db,
+        tenant_id=tenant_id,
+        filename=f"{credit_note_number}.pdf",
+        title=doc_title,
+        lines=lines,
+    )

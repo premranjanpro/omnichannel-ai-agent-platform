@@ -9,7 +9,7 @@ from typing import Any
 from uuid import UUID
 from weakref import WeakValueDictionary
 
-from app.commerce.pdf_renderer import render_invoice_pdf, render_quotation_pdf
+from app.commerce.pdf_renderer import render_credit_note_pdf, render_invoice_pdf, render_quotation_pdf
 from app.commerce.rules_engine import calculate_line_totals, evaluate_business_rules
 from app.database.models import (
     ApprovalRequest,
@@ -27,7 +27,7 @@ from app.database.models import (
 from app.email.dispatcher import dispatch_tenant_email
 from app.files.router import _sign_download_token
 from app.payments.service import create_dynamic_payment_link
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 _DOC_NUMBER_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -765,7 +765,6 @@ async def settle_commerce_payment_for_link(
     balance_due = max(0, total_minor - total_paid_so_far)
     inv_status = "paid" if balance_due == 0 else "partially_paid"
     inv_type = "tax_invoice" if balance_due == 0 else "receipt"
-    inv_number = await _next_doc_number(db, tenant_id=link.tenant_id, prefix="INV", model_cls=BusinessInvoice)
     now = datetime.now(UTC)
 
     seller_details = {"name": tenant_name, "gstin": "", "state": quote.seller_state if quote else ""}
@@ -777,30 +776,51 @@ async def settle_commerce_payment_for_link(
     }
     domain_adapter = quote.domain_adapter if quote else (lead.domain_adapter if lead else "general")
 
-    inv = BusinessInvoice(
-        tenant_id=link.tenant_id,
-        lead_record_id=lead.id if lead else None,
-        quotation_id=quote.id if quote else None,
-        payment_transaction_id=tx.id if tx else None,
-        customer_profile_id=quote.customer_profile_id if quote else (lead.customer_profile_id if lead else None),
-        invoice_number=inv_number,
-        invoice_type=inv_type,
-        domain_adapter=domain_adapter,
-        seller_details_json=seller_details,
-        buyer_details_json=buyer_details,
-        line_items_snapshot_json=snapshot_items or [{"title": link.description or "Payment", "qty": 1, "unit": "unit", "unit_price_minor": amount_paid, "tax_minor": 0, "line_total_minor": amount_paid}],
-        currency=link.currency,
-        subtotal_minor=quote.subtotal_minor if quote else amount_paid,
-        discount_minor=quote.discount_minor if quote else 0,
-        tax_minor=quote.tax_minor if quote else 0,
-        tax_breakup_json=quote.tax_breakup_json if quote else {"cgst_minor": 0, "sgst_minor": 0, "igst_minor": 0},
-        total_minor=total_minor,
-        paid_minor=total_paid_so_far,
-        balance_due_minor=balance_due,
-        status=inv_status,
-        issued_at=now,
-    )
-    db.add(inv)
+    # Balance payment against an existing partial invoice updates it instead of creating a duplicate
+    inv: BusinessInvoice | None = None
+    if meta.get("invoice_id"):
+        try:
+            cand_inv = await db.get(BusinessInvoice, UUID(str(meta["invoice_id"])))
+            if cand_inv is not None and cand_inv.tenant_id == link.tenant_id:
+                inv = cand_inv
+        except ValueError:
+            inv = None
+
+    if inv is not None:
+        inv.paid_minor = int(inv.paid_minor or 0) + amount_paid
+        inv.balance_due_minor = max(0, int(inv.total_minor) - inv.paid_minor)
+        inv.status = "paid" if inv.balance_due_minor == 0 else "partially_paid"
+        inv.invoice_type = "tax_invoice" if inv.balance_due_minor == 0 else inv.invoice_type
+        inv_number = inv.invoice_number
+        inv_type = inv.invoice_type
+        seller_details = dict(inv.seller_details_json or seller_details)
+        buyer_details = dict(inv.buyer_details_json or buyer_details)
+    else:
+        inv_number = await _next_doc_number(db, tenant_id=link.tenant_id, prefix="INV", model_cls=BusinessInvoice)
+        inv = BusinessInvoice(
+            tenant_id=link.tenant_id,
+            lead_record_id=lead.id if lead else None,
+            quotation_id=quote.id if quote else None,
+            payment_transaction_id=tx.id if tx else None,
+            customer_profile_id=quote.customer_profile_id if quote else (lead.customer_profile_id if lead else None),
+            invoice_number=inv_number,
+            invoice_type=inv_type,
+            domain_adapter=domain_adapter,
+            seller_details_json=seller_details,
+            buyer_details_json=buyer_details,
+            line_items_snapshot_json=snapshot_items or [{"title": link.description or "Payment", "qty": 1, "unit": "unit", "unit_price_minor": amount_paid, "tax_minor": 0, "line_total_minor": amount_paid}],
+            currency=link.currency,
+            subtotal_minor=quote.subtotal_minor if quote else amount_paid,
+            discount_minor=quote.discount_minor if quote else 0,
+            tax_minor=quote.tax_minor if quote else 0,
+            tax_breakup_json=quote.tax_breakup_json if quote else {"cgst_minor": 0, "sgst_minor": 0, "igst_minor": 0},
+            total_minor=total_minor,
+            paid_minor=total_paid_so_far,
+            balance_due_minor=balance_due,
+            status=inv_status,
+            issued_at=now,
+        )
+        db.add(inv)
     await db.flush()
 
     pdf_file, pdf_url = await render_invoice_pdf(
@@ -891,6 +911,320 @@ async def settle_commerce_payment_for_link(
         "invoice_number": inv.invoice_number,
         "invoice_type": inv.invoice_type,
         "status": inv.status,
+        "paid_minor": inv.paid_minor,
+        "balance_due_minor": inv.balance_due_minor,
         "lead_stage": lead.workflow_stage if lead else None,
         "pdf_url": pdf_url,
+    }
+
+
+async def create_invoice_balance_payment_link(
+    db: AsyncSession,
+    *,
+    invoice: BusinessInvoice,
+    amount_minor: int | None = None,
+) -> dict[str, Any]:
+    """Create a PaymentLink for the remaining balance (or custom installment) on a partial invoice."""
+    due = int(invoice.balance_due_minor or 0)
+    if due <= 0:
+        raise ValueError("Invoice has no remaining balance due")
+    pay_amt = int(amount_minor) if amount_minor is not None else due
+    if pay_amt <= 0 or pay_amt > due:
+        raise ValueError(f"Balance payment amount must be between 1 and {due} (got {pay_amt})")
+
+    buyer = dict(invoice.buyer_details_json or {})
+    link = await create_dynamic_payment_link(
+        db,
+        scope="tenant",
+        tenant_id=invoice.tenant_id,
+        purpose="invoice_balance",
+        entity_type="business_invoice",
+        entity_id=str(invoice.id),
+        amount_minor=pay_amt,
+        currency=invoice.currency,
+        description=f"Balance payment for {invoice.invoice_number}",
+        payer_name=str(buyer.get("name") or "Customer"),
+        payer_email=str(buyer.get("email") or ""),
+        payer_phone=str(buyer.get("phone") or ""),
+        created_by="commerce_balance",
+        metadata_json={
+            "invoice_id": str(invoice.id),
+            "quotation_id": str(invoice.quotation_id) if invoice.quotation_id else None,
+            "lead_record_id": str(invoice.lead_record_id) if invoice.lead_record_id else None,
+        },
+    )
+    return {
+        "invoice_id": str(invoice.id),
+        "invoice_number": invoice.invoice_number,
+        "payment_link_id": str(link.id),
+        "short_code": link.short_code,
+        "checkout_url": f"/pay/{link.short_code}",
+        "portal_url": f"/api/v1/commerce/portal/{link.short_code}",
+        "amount_minor": link.amount_minor,
+        "currency": link.currency,
+    }
+
+
+async def refund_business_invoice(
+    db: AsyncSession,
+    *,
+    invoice: BusinessInvoice,
+    refund_amount_minor: int | None = None,
+    reason: str = "Customer refund",
+    restock: bool = True,
+    actor_user_id: UUID | None = None,
+) -> dict[str, Any]:
+    """Execute gateway refund (if online tx), restock inventory, update invoice, and issue Credit Note PDF."""
+    from app.core.vault import decrypt_secret_dict
+    from app.database.models import PaymentGatewayConfig, SecretVaultEntry
+    from app.payments.gateways.common import is_mock_credentials
+    from app.payments.registry import get_payment_provider
+
+    paid = int(invoice.paid_minor or 0)
+    if paid <= 0:
+        raise ValueError("Invoice has no refundable paid balance")
+    amt = int(refund_amount_minor) if refund_amount_minor is not None else paid
+    if amt <= 0 or amt > paid:
+        raise ValueError(f"Refund amount must be between 1 and {paid} (got {amt})")
+
+    refund_id = f"manual_rfnd_{invoice.invoice_number}"
+    if invoice.payment_transaction_id is not None:
+        tx = await db.get(PaymentTransaction, invoice.payment_transaction_id)
+        if tx is not None and tx.provider_payment_id:
+            gw = await db.get(PaymentGatewayConfig, tx.gateway_config_id)
+            vault = await db.get(SecretVaultEntry, gw.vault_entry_id) if gw else None
+            creds = decrypt_secret_dict(vault.encrypted_blob) if vault else {}
+            provider_key = "mock" if (tx.provider == "mock" or is_mock_credentials(creds)) else tx.provider
+            adapter = get_payment_provider(provider_key)
+            if adapter is not None:
+                rfnd = adapter.refund(
+                    tx.provider_payment_id,
+                    mode=tx.mode,
+                    credentials=creds,
+                    amount_minor=amt,
+                    idempotency_key=f"inv_rfnd:{invoice.id}:{amt}",
+                )
+                refund_id = rfnd.refund_id or refund_id
+                if amt >= paid:
+                    tx.status = "refunded"
+
+    # Restock catalog items on full refund when requested
+    if restock and amt >= paid and invoice.quotation_id is not None:
+        quote = await db.get(Quotation, invoice.quotation_id)
+        if quote is not None:
+            q_meta = dict(quote.metadata_json or {})
+            if q_meta.get("stock_deducted") and not q_meta.get("stock_restocked"):
+                q_lines = (
+                    await db.execute(select(QuotationLineItem).where(QuotationLineItem.quotation_id == quote.id))
+                ).scalars().all()
+                for ql in q_lines:
+                    if ql.catalog_item_id is not None:
+                        cat = await db.get(CatalogItem, ql.catalog_item_id)
+                        if cat is not None and cat.stock_qty is not None:
+                            cat.stock_qty = int(cat.stock_qty) + int(round(ql.qty))
+                q_meta["stock_restocked"] = True
+                quote.metadata_json = q_meta
+            if amt >= paid:
+                quote.status = "refunded"
+
+    invoice.paid_minor = paid - amt
+    invoice.balance_due_minor = max(0, int(invoice.total_minor) - invoice.paid_minor)
+    invoice.status = "refunded" if invoice.paid_minor == 0 else "partially_refunded"
+
+    cn_seq = int(
+        (
+            await db.execute(
+                select(func.count(AuditLog.id)).where(
+                    AuditLog.tenant_id == invoice.tenant_id,
+                    AuditLog.action == "invoice.refunded",
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    cn_number = f"CN-{datetime.now(UTC).strftime('%Y%m')}-{cn_seq + 1:04d}"
+    now = datetime.now(UTC)
+    seller_name = str((invoice.seller_details_json or {}).get("name") or "Business")
+    buyer_details = dict(invoice.buyer_details_json or {})
+
+    cn_file, cn_pdf_url = await render_credit_note_pdf(
+        db,
+        tenant_id=invoice.tenant_id,
+        seller_name=seller_name,
+        credit_note_number=cn_number,
+        original_invoice_number=invoice.invoice_number,
+        buyer_details=buyer_details,
+        currency=invoice.currency,
+        refund_amount_minor=amt,
+        refund_id=refund_id,
+        reason=reason,
+        issued_at=now,
+    )
+
+    tb = dict(invoice.tax_breakup_json or {})
+    tb["credit_note_number"] = cn_number
+    tb["credit_note_file_id"] = str(cn_file.id)
+    tb["refund_id"] = refund_id
+    tb["refunded_minor"] = int(tb.get("refunded_minor", 0)) + amt
+    invoice.tax_breakup_json = tb
+
+    buyer_email = str(buyer_details.get("email") or "").strip()
+    if buyer_email:
+        await dispatch_tenant_email(
+            db,
+            tenant_id=invoice.tenant_id,
+            to_email=buyer_email,
+            subject=f"Credit Note {cn_number} for Invoice {invoice.invoice_number}",
+            text_body=(
+                f"Hi {buyer_details.get('name') or 'Customer'},\n\n"
+                f"A refund of {invoice.currency} {amt / 100.0:,.2f} has been processed for {invoice.invoice_number}.\n"
+                f"Credit Note: {cn_number} (Ref: {refund_id})\n"
+                f"Download Credit Note PDF: {cn_pdf_url}\n"
+            ),
+            event_type="credit_note_issued",
+            recipient_role="customer",
+            idempotency_key=f"cn_email:{invoice.id}:{cn_number}",
+        )
+
+    db.add(
+        AuditLog(
+            tenant_id=invoice.tenant_id,
+            actor_user_id=actor_user_id,
+            action="invoice.refunded",
+            target_type="business_invoice",
+            target_id=str(invoice.id),
+            details_json={
+                "invoice_number": invoice.invoice_number,
+                "credit_note_number": cn_number,
+                "refund_id": refund_id,
+                "refund_amount_minor": amt,
+                "status": invoice.status,
+            },
+        )
+    )
+    await db.commit()
+    return {
+        "invoice_id": str(invoice.id),
+        "invoice_number": invoice.invoice_number,
+        "status": invoice.status,
+        "refund_id": refund_id,
+        "refund_amount_minor": amt,
+        "paid_minor": invoice.paid_minor,
+        "credit_note_number": cn_number,
+        "credit_note_pdf_url": cn_pdf_url,
+    }
+
+
+async def recover_abandoned_quotations(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    min_age_hours: int = 24,
+) -> dict[str, Any]:
+    """Send polite idempotent recovery reminders for unpaid pending_payment quotations."""
+    cutoff = datetime.now(UTC) - timedelta(hours=max(0, int(min_age_hours)))
+    quotes = (
+        await db.execute(
+            select(Quotation).where(
+                Quotation.tenant_id == tenant_id,
+                Quotation.status == "pending_payment",
+                Quotation.created_at <= cutoff,
+            )
+        )
+    ).scalars().all()
+
+    tenant = await db.get(Tenant, tenant_id)
+    t_name = tenant.name if tenant else "Business"
+    recovered: list[dict[str, Any]] = []
+
+    for q in quotes:
+        if not q.payment_link_id or not q.customer_email:
+            continue
+        link = await db.get(PaymentLink, q.payment_link_id)
+        if link is None or link.status == "paid":
+            continue
+        q_meta = dict(q.metadata_json or {})
+        if q_meta.get("recovery_sent"):
+            continue
+        portal_url = f"/api/v1/commerce/portal/{link.short_code}"
+        email_res = await dispatch_tenant_email(
+            db,
+            tenant_id=tenant_id,
+            to_email=q.customer_email,
+            subject=f"Reminder: Complete your quotation {q.quote_number} with {t_name}",
+            text_body=(
+                f"Hi {q.customer_name or 'Customer'},\n\n"
+                f"Your quotation {q.quote_number} ({q.currency} {q.total_minor / 100.0:,.2f}) is awaiting payment.\n"
+                f"View Quote & Pay Online: {portal_url}\n"
+            ),
+            event_type="quotation_recovery",
+            recipient_role="customer",
+            idempotency_key=f"quote_recovery:{q.id}",
+        )
+        q_meta["recovery_sent"] = True
+        q.metadata_json = q_meta
+        recovered.append(
+            {
+                "quotation_id": str(q.id),
+                "quote_number": q.quote_number,
+                "email": q.customer_email,
+                "email_status": email_res.get("status"),
+            }
+        )
+    await db.commit()
+    return {"recovered_count": len(recovered), "quotations": recovered}
+
+
+async def compute_funnel_roi_analytics(db: AsyncSession, *, tenant_id: UUID) -> dict[str, Any]:
+    """Compute real business funnel conversion and revenue ROI metrics for a tenant."""
+    from app.database.models import Conversation
+
+    conversations_count = int(
+        (await db.execute(select(func.count(Conversation.id)).where(Conversation.tenant_id == tenant_id))).scalar_one()
+        or 0
+    )
+    leads_count = int(
+        (await db.execute(select(func.count(LeadRecord.id)).where(LeadRecord.tenant_id == tenant_id))).scalar_one() or 0
+    )
+    quotes = (await db.execute(select(Quotation).where(Quotation.tenant_id == tenant_id))).scalars().all()
+    invoices = (await db.execute(select(BusinessInvoice).where(BusinessInvoice.tenant_id == tenant_id))).scalars().all()
+
+    quotations_count = len(quotes)
+    pending_approval_count = sum(1 for q in quotes if q.status == "pending_approval")
+    pending_payment_count = sum(1 for q in quotes if q.status == "pending_payment")
+    paid_quotes_count = sum(1 for q in quotes if q.status == "paid")
+
+    invoices_count = len(invoices)
+    paid_invoices_count = sum(1 for inv in invoices if inv.status in {"paid", "partially_paid"})
+    gross_billed_minor = sum(int(inv.total_minor or 0) for inv in invoices)
+    collected_revenue_minor = sum(int(inv.paid_minor or 0) for inv in invoices)
+    outstanding_balance_minor = sum(int(inv.balance_due_minor or 0) for inv in invoices)
+    refunded_minor = sum(int((inv.tax_breakup_json or {}).get("refunded_minor", 0)) for inv in invoices)
+
+    quote_to_paid_pct = round((paid_quotes_count / quotations_count) * 100.0, 2) if quotations_count > 0 else 0.0
+    avg_invoice_minor = int(round(collected_revenue_minor / invoices_count)) if invoices_count > 0 else 0
+
+    return {
+        "tenant_id": str(tenant_id),
+        "funnel": {
+            "conversations_count": conversations_count,
+            "leads_count": leads_count,
+            "quotations_count": quotations_count,
+            "pending_approval_count": pending_approval_count,
+            "pending_payment_count": pending_payment_count,
+            "paid_quotations_count": paid_quotes_count,
+            "invoices_count": invoices_count,
+            "paid_invoices_count": paid_invoices_count,
+        },
+        "revenue": {
+            "gross_billed_minor": gross_billed_minor,
+            "collected_revenue_minor": collected_revenue_minor,
+            "outstanding_balance_minor": outstanding_balance_minor,
+            "refunded_minor": refunded_minor,
+            "net_revenue_minor": collected_revenue_minor,
+            "avg_invoice_value_minor": avg_invoice_minor,
+        },
+        "conversion": {
+            "quote_to_paid_conversion_pct": quote_to_paid_pct,
+        },
     }

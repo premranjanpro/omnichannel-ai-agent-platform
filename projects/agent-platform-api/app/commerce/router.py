@@ -1669,3 +1669,112 @@ async def request_portal_quote_revision(
         "quotation_id": str(quote.id) if quote else None,
         "note": body.note.strip(),
     }
+
+
+# --- Sprint C: Balance Payments, Refunds & Credit Notes, Abandoned Quote Recovery, Funnel ROI ---
+
+
+class BalanceLinkRequest(BaseModel):
+    amount_minor: int | None = Field(default=None, gt=0)
+
+
+class InvoiceRefundRequest(BaseModel):
+    refund_amount_minor: int | None = Field(default=None, gt=0)
+    reason: str = Field(default="Customer refund", max_length=500)
+    restock: bool = True
+
+
+class RecoverAbandonedRequest(BaseModel):
+    min_age_hours: int = Field(default=24, ge=0, le=720)
+
+
+@router.post("/invoices/{invoice_id}/balance-payment-link")
+async def create_balance_payment_link_endpoint(
+    invoice_id: UUID,
+    body: BalanceLinkRequest,
+    auth: AuthContext = Depends(require_permission("catalog", "edit")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Create a PaymentLink for the remaining balance due on a partially paid BusinessInvoice."""
+    from app.commerce.quotation_service import create_invoice_balance_payment_link
+    from app.database.models import BusinessInvoice
+
+    assert auth.tenant is not None
+    inv = (
+        await db.execute(
+            select(BusinessInvoice).where(
+                BusinessInvoice.id == invoice_id,
+                BusinessInvoice.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if inv is None:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    try:
+        return await create_invoice_balance_payment_link(db, invoice=inv, amount_minor=body.amount_minor)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/invoices/{invoice_id}/refund")
+async def refund_invoice_endpoint(
+    invoice_id: UUID,
+    body: InvoiceRefundRequest,
+    auth: AuthContext = Depends(require_permission("catalog", "edit")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Refund a paid/partial BusinessInvoice via gateway, restock inventory, and issue Credit Note PDF."""
+    from app.commerce.quotation_service import refund_business_invoice
+    from app.database.models import BusinessInvoice
+
+    assert auth.tenant is not None
+    inv = (
+        await db.execute(
+            select(BusinessInvoice).where(
+                BusinessInvoice.id == invoice_id,
+                BusinessInvoice.tenant_id == auth.tenant.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if inv is None:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    try:
+        return await refund_business_invoice(
+            db,
+            invoice=inv,
+            refund_amount_minor=body.refund_amount_minor,
+            reason=body.reason,
+            restock=body.restock,
+            actor_user_id=auth.user.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/quotations/recover-abandoned")
+async def recover_abandoned_quotations_endpoint(
+    body: RecoverAbandonedRequest,
+    auth: AuthContext = Depends(require_permission("catalog", "edit")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Send idempotent recovery reminders for unpaid pending_payment quotations."""
+    from app.commerce.quotation_service import recover_abandoned_quotations
+
+    assert auth.tenant is not None
+    return await recover_abandoned_quotations(
+        db,
+        tenant_id=auth.tenant.id,
+        min_age_hours=body.min_age_hours,
+    )
+
+
+@router.get("/analytics/funnel-roi")
+async def get_funnel_roi_analytics(
+    auth: AuthContext = Depends(require_tenant),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return Conversations -> Leads -> Quotes -> Paid Invoices -> Net Revenue ROI analytics."""
+    from app.commerce.quotation_service import compute_funnel_roi_analytics
+
+    assert auth.tenant is not None
+    return await compute_funnel_roi_analytics(db, tenant_id=auth.tenant.id)
