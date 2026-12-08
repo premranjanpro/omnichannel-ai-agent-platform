@@ -205,17 +205,24 @@ class OpenAPIToolProvider(ToolProvider):
         existing_bindings: dict[str, RegisteredToolBinding] | None = None,
     ) -> dict[str, RegisteredToolBinding]:
         bindings: dict[str, RegisteredToolBinding] = {}
-        api_res = await db.execute(
+        stmt = (
             select(ApiTool, ApiConnection)
-            .join(AgentTool, AgentTool.tool_id == ApiTool.id)
             .join(ApiConnection, ApiConnection.id == ApiTool.connection_id)
             .where(
-                AgentTool.agent_id == agent_id,
                 ApiTool.tenant_id == tenant_id,
                 ApiTool.status == "approved",
                 ApiTool.audience_role.in_(["all", audience_role]),
             )
         )
+        if respect_agent_allowlist:
+            stmt = stmt.join(AgentTool, AgentTool.tool_id == ApiTool.id).where(AgentTool.agent_id == agent_id)
+        else:
+            assigned_ids = (
+                await db.execute(select(AgentTool.tool_id).where(AgentTool.agent_id == agent_id))
+            ).scalars().all()
+            if assigned_ids:
+                stmt = stmt.where(ApiTool.id.in_(set(assigned_ids)))
+        api_res = await db.execute(stmt)
         for api_tool, api_conn in api_res.all():
             bindings[api_tool.name] = RegisteredToolBinding(
                 spec=ToolSpec(
@@ -255,6 +262,7 @@ class OpenAPIToolProvider(ToolProvider):
             agent_id=ctx.agent_id,
             conversation_id=ctx.conversation_id,
             confirmed=ctx.server_approved,
+            approval_payload_hash=ctx.approval_payload_hash,
             idempotency_key=ctx.idempotency_key,
             caller_role=ctx.caller_role,
             transport=ctx.transport,
@@ -281,6 +289,37 @@ class OpenAPIToolProvider(ToolProvider):
             "event_notifications": event_out.get("dispatched", []),
             "ai_reaction_instruction": event_out.get("ai_reaction", ""),
         }
+
+    async def diagnose_unavailable(
+        self,
+        db: AsyncSession,
+        *,
+        tenant_id: UUID,
+        agent_id: UUID | None,
+        tool_name: str,
+        audience_role: str = "all",
+    ) -> str | None:
+        """Return a specific permission/assignment reason if an approved OpenAPI tool exists but is unavailable to this agent."""
+        api_tool = (
+            await db.execute(
+                select(ApiTool).where(
+                    ApiTool.tenant_id == tenant_id,
+                    ApiTool.name == tool_name,
+                    ApiTool.status == "approved",
+                )
+            )
+        ).scalar_one_or_none()
+        if api_tool is None:
+            return None
+        if audience_role != "all" and api_tool.audience_role not in {"all", audience_role}:
+            return f"Tool '{api_tool.name}' is not permitted for audience role '{audience_role}'"
+        if agent_id is not None:
+            assigned_ids = (
+                await db.execute(select(AgentTool.tool_id).where(AgentTool.agent_id == agent_id))
+            ).scalars().all()
+            if assigned_ids and api_tool.id not in set(assigned_ids):
+                return f"Tool '{api_tool.name}' is not assigned to this agent"
+        return None
 
 
 class BuiltinPaymentToolProvider(ToolProvider):
@@ -587,10 +626,12 @@ def ensure_default_tool_providers() -> None:
         pass
 
     try:
-        from app.workflows.tool_provider import WorkflowActionToolProvider
+        from app.workflows.tool_provider import RegisteredFlowActionToolProvider, WorkflowActionToolProvider
 
         if get_tool_provider("workflow_action") is None:
             register_tool_provider(WorkflowActionToolProvider())
+        if get_tool_provider("flow_action") is None:
+            register_tool_provider(RegisteredFlowActionToolProvider())
     except ImportError:
         pass
 
@@ -689,6 +730,7 @@ async def authorize_and_execute_capability(
     caller_role: str = "operator",
     server_approved: bool = False,
     approval_request_id: UUID | None = None,
+    approval_payload_hash: str | None = None,
     idempotency_key: str | None = None,
     dry_run: bool = False,
     transport: Any | None = None,
@@ -778,6 +820,7 @@ async def authorize_and_execute_capability(
         caller_role=caller_role,
         server_approved=effective_confirmed,
         approval_request_id=approval_request_id,
+        approval_payload_hash=approval_payload_hash,
         idempotency_key=idempotency_key,
         dry_run=dry_run,
         transport=transport,
@@ -798,6 +841,7 @@ async def execute_unified_tool(
     caller_role: str = "operator",
     server_approved: bool = False,
     approval_request_id: UUID | None = None,
+    approval_payload_hash: str | None = None,
     idempotency_key: str | None = None,
     dry_run: bool = False,
     transport: Any | None = None,
@@ -814,6 +858,7 @@ async def execute_unified_tool(
         caller_role=caller_role,
         server_approved=server_approved,
         approval_request_id=approval_request_id,
+        approval_payload_hash=approval_payload_hash,
         idempotency_key=idempotency_key,
         dry_run=dry_run,
         transport=transport,
@@ -825,6 +870,101 @@ def mcp_fq_tool_name(server_id: UUID | str, tool_name: str) -> str:
     """Collision-free federated tool identifier format (kept for backward compatibility)."""
     short_id = str(server_id).replace("-", "")[:8]
     return f"mcp__{short_id}__{tool_name}"
+
+
+async def resolve_tool_for_execution(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    agent_id: UUID | None,
+    tool_name: str,
+    tool_source: str = "",
+    audience_role: str = "all",
+    respect_agent_allowlist: bool = False,
+) -> RegisteredToolBinding | None:
+    """Resolve a single tool binding across all registered ToolProviders (for Workflow / Runtime callers)."""
+    ensure_default_tool_providers()
+    clean_name = tool_name.split(":", 1)[1] if tool_name.startswith("mcp:") else tool_name
+
+    # Check registered flow_action provider (e.g. 'commerce:*', 'growth:*')
+    flow_action_prov = get_tool_provider("flow_action")
+    if (
+        (not tool_source or tool_source == "flow_action")
+        and flow_action_prov is not None
+        and getattr(flow_action_prov, "matches_action", lambda _n: False)(tool_name)
+    ):
+        return RegisteredToolBinding(
+            spec=ToolSpec(name=tool_name, description=f"Registered flow action '{tool_name}'", parameters_schema={}),
+            kind="flow_action",
+            raw_tool_name=tool_name,
+        )
+
+    if agent_id is None:
+        return None
+
+    all_bindings = await collect_agent_tools(
+        db,
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        audience_role=audience_role,
+        respect_agent_allowlist=respect_agent_allowlist,
+    )
+    src = tool_source.strip().lower()
+    return next(
+        (
+            b
+            for b_key, b in all_bindings.items()
+            if (not src or b.kind == src)
+            and (
+                b_key == tool_name
+                or b_key == clean_name
+                or b.raw_tool_name == tool_name
+                or b.raw_tool_name == clean_name
+            )
+        ),
+        None,
+    )
+
+
+async def resolve_tool_or_error(
+    db: AsyncSession,
+    *,
+    tenant_id: UUID,
+    agent_id: UUID | None,
+    tool_name: str,
+    tool_source: str = "",
+    audience_role: str = "all",
+    respect_agent_allowlist: bool = False,
+) -> tuple[RegisteredToolBinding | None, str | None]:
+    """Resolve a tool binding or return a diagnostic error reason from registered ToolProviders."""
+    binding = await resolve_tool_for_execution(
+        db,
+        tenant_id=tenant_id,
+        agent_id=agent_id,
+        tool_name=tool_name,
+        tool_source=tool_source,
+        audience_role=audience_role,
+        respect_agent_allowlist=respect_agent_allowlist,
+    )
+    if binding is not None:
+        return binding, None
+
+    src = tool_source.strip().lower()
+    if not src or src == "openapi":
+        oa_prov = get_tool_provider("openapi")
+        diag = getattr(oa_prov, "diagnose_unavailable", None)
+        if diag is not None:
+            reason = await diag(
+                db,
+                tenant_id=tenant_id,
+                agent_id=agent_id,
+                tool_name=tool_name,
+                audience_role=audience_role,
+            )
+            if reason:
+                return None, reason
+
+    return None, "Approved tool not found"
 
 
 __all__ = [
@@ -845,5 +985,7 @@ __all__ = [
     "list_tool_providers",
     "mcp_fq_tool_name",
     "register_tool_provider",
+    "resolve_tool_for_execution",
+    "resolve_tool_or_error",
     "unregister_tool_provider",
 ]

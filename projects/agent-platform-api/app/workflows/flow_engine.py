@@ -4,22 +4,17 @@ from uuid import UUID, uuid4
 
 import httpx
 from app.database.models import (
-    AgentScheduleConfig,
-    AgentTool,
-    ApiConnection,
-    ApiTool,
     ApprovalRequest,
     Flow,
     FlowRun,
 )
 from app.orchestration.contracts import CanonicalMessage
 from app.orchestration.interfaces import dispatch_agent_turn
-from app.tools.executor import execute_api_tool
 from app.tools.policy import (
     compute_approval_payload_hash,
     evaluate_tool_policy,
-    requires_tool_confirmation,
 )
+from app.tools.unified_registry import execute_unified_tool, resolve_tool_for_execution, resolve_tool_or_error
 from app.workflows.evaluator import (
     eval_condition as _eval_condition,
 )
@@ -156,38 +151,6 @@ async def _pause_for_status(
     return run
 
 
-async def _check_agent_tool_permission(
-    db: AsyncSession,
-    *,
-    flow: Flow,
-    api_tool: ApiTool,
-) -> str | None:
-    """Enforce agent-level permissions and audience_role for API tools invoked inside a flow."""
-    if flow.audience_role != "all" and api_tool.audience_role not in {"all", flow.audience_role}:
-        return f"Tool '{api_tool.name}' is not permitted for audience role '{flow.audience_role}'"
-
-    allowed_raw = (
-        await db.execute(
-            select(AgentScheduleConfig.allowed_tool_names_json).where(
-                AgentScheduleConfig.agent_id == flow.agent_id,
-                AgentScheduleConfig.tenant_id == flow.tenant_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if allowed_raw:
-        allowed_set = {str(x) for x in allowed_raw if x}
-        if allowed_set and api_tool.name not in allowed_set:
-            return f"Tool '{api_tool.name}' is not in agent's allowed tool list"
-
-    assigned_ids = (
-        await db.execute(select(AgentTool.tool_id).where(AgentTool.agent_id == flow.agent_id))
-    ).scalars().all()
-    if assigned_ids and api_tool.id not in set(assigned_ids):
-        return f"Tool '{api_tool.name}' is not assigned to this agent"
-
-    return None
-
-
 async def _run_compensation_tools(
     db: AsyncSession,
     *,
@@ -199,7 +162,7 @@ async def _run_compensation_tools(
     cfg: dict[str, Any],
     transport: httpx.AsyncBaseTransport | None,
 ) -> None:
-    """Execute configured compensation tool(s) when a call_tool node fails."""
+    """Execute configured compensation tool(s) via unified ToolExecutionService when a call_tool node fails."""
     if cfg.get("run_compensations_on_failure", True) is False:
         return
     comp_items: list[dict[str, Any]] = []
@@ -221,43 +184,39 @@ async def _run_compensation_tools(
     for idx, item in enumerate(comp_items):
         comp_name = str(item["tool_name"])
         comp_args = _interpolate(dict(item.get("arguments") or {}), state)
-        c_row = (
-            await db.execute(
-                select(ApiTool, ApiConnection)
-                .join(ApiConnection, ApiConnection.id == ApiTool.connection_id)
-                .where(
-                    ApiTool.tenant_id == flow.tenant_id,
-                    ApiTool.name == comp_name,
-                    ApiTool.status == "approved",
-                )
-            )
-        ).first()
-        if c_row is None:
-            results.append({"tool_name": comp_name, "status": "skipped", "error": "Compensation tool not found"})
-            continue
-        c_tool, c_conn = c_row
-        if await _check_agent_tool_permission(db, flow=flow, api_tool=c_tool) is not None:
-            results.append({"tool_name": comp_name, "status": "skipped", "error": "Compensation tool not permitted"})
-            continue
-        c_res = await execute_api_tool(
+        c_binding = await resolve_tool_for_execution(
             db,
             tenant_id=flow.tenant_id,
-            tool=c_tool,
-            connection=c_conn,
-            arguments=comp_args,
+            agent_id=flow.agent_id,
+            tool_name=comp_name,
+            audience_role=flow.audience_role or "all",
+            respect_agent_allowlist=False,
+        )
+        if c_binding is None:
+            results.append({"tool_name": comp_name, "status": "skipped", "error": "Compensation tool not found or not permitted"})
+            continue
+        c_out = await execute_unified_tool(
+            db,
+            tenant_id=flow.tenant_id,
             agent_id=flow.agent_id,
             conversation_id=run.conversation_id,
-            confirmed=True,
+            binding=c_binding,
+            arguments=comp_args,
+            caller_role=flow.audience_role or "operator",
+            server_approved=True,
             idempotency_key=f"flow-comp:{run.id}:{current_id}:{idx}",
             transport=transport,
+            respect_agent_allowlist=False,
         )
-        results.append({"tool_name": comp_name, "status": c_res.status, "data": c_res.data})
+        c_status = str(c_out.get("status") or ("error" if c_out.get("error") or c_out.get("is_error") else "success"))
+        c_data = c_out.get("result", c_out)
+        results.append({"tool_name": comp_name, "status": c_status, "data": c_data})
         trace.append(
             {
                 "node_id": current_id,
                 "type": "compensation",
                 "tool_name": comp_name,
-                "status": c_res.status,
+                "status": c_status,
             }
         )
     state["compensation_results"] = results
@@ -403,245 +362,48 @@ async def _run_from_node(
             tool_source = str(cfg.get("tool_source") or "").lower()
             args = _interpolate(dict(cfg.get("arguments") or {}), state)
 
-            # 0. Check Pluggable Workflow Action Registry (commerce:*, growth:*, or custom registered actions)
-            from app.workflows.action_registry import dispatch_registered_flow_action
-
-            if flow.tenant_id is not None:
-                reg_out = await dispatch_registered_flow_action(
+            matched_binding, resolve_err = (
+                await resolve_tool_or_error(
                     db,
                     tenant_id=flow.tenant_id,
-                    action_name=tool_name,
-                    arguments=args,
+                    agent_id=flow.agent_id,
+                    tool_name=tool_name,
+                    tool_source=tool_source,
+                    audience_role=flow.audience_role or "all",
+                    respect_agent_allowlist=False,
                 )
-                if reg_out is not None:
-                    out_var = str(cfg.get("output_var") or "tool_result")
-                    state[out_var] = reg_out
-                    trace.append(
-                        {
-                            "node_id": current_id,
-                            "type": "call_tool",
-                            "tool": tool_name,
-                            "source": "action_registry",
-                            "status": "ok",
-                            "duration_ms": int((time.perf_counter() - step_t0) * 1000),
-                        }
-                    )
-                    current_id = _next_node_id(edges, current_id, None)
-                    continue
-
-            row = None
-            if tool_source != "mcp":
-                t_res = await db.execute(
-                    select(ApiTool, ApiConnection)
-                    .join(ApiConnection, ApiConnection.id == ApiTool.connection_id)
-                    .where(
-                        ApiTool.tenant_id == flow.tenant_id,
-                        ApiTool.name == tool_name,
-                        ApiTool.status == "approved",
-                    )
-                )
-                row = t_res.first()
-
-            if row is None:
-                # Resolve via the unified ToolExecutionService contract (MCP, Plugin, Builtin, or custom ToolProviders)
-                from app.tools.unified_registry import collect_agent_tools, execute_unified_tool
-
-                clean_tool_name = tool_name.split(":", 1)[1] if tool_name.startswith("mcp:") else tool_name
-                all_bindings = (
-                    await collect_agent_tools(
-                        db,
-                        tenant_id=flow.tenant_id,
-                        agent_id=flow.agent_id,
-                        audience_role=flow.audience_role or "all",
-                        respect_agent_allowlist=False,
-                    )
-                    if flow.tenant_id and flow.agent_id
-                    else {}
-                )
-                matched_binding = next(
-                    (
-                        b
-                        for b_key, b in all_bindings.items()
-                        if (not tool_source or b.kind == tool_source)
-                        and (
-                            b_key == tool_name
-                            or b_key == clean_tool_name
-                            or b.raw_tool_name == tool_name
-                            or b.raw_tool_name == clean_tool_name
-                        )
-                    ),
-                    None,
-                )
-                if matched_binding is not None:
-                    is_confirmed = bool(state.get("approval_request_id"))
-                    tool_out = await execute_unified_tool(
-                        db,
-                        tenant_id=flow.tenant_id,
-                        agent_id=flow.agent_id,
-                        conversation_id=run.conversation_id,
-                        binding=matched_binding,
-                        arguments=args if isinstance(args, dict) else {},
-                        caller_role=flow.audience_role or "operator",
-                        server_approved=is_confirmed,
-                        idempotency_key=f"flow:{run.id}:{current_id}",
-                        transport=transport,
-                        respect_agent_allowlist=False,
-                    )
-                    if isinstance(tool_out, dict) and tool_out.get("confirmation_required"):
-                        p_hash = compute_approval_payload_hash(matched_binding.raw_tool_name, args)
-                        appr = ApprovalRequest(
-                            tenant_id=flow.tenant_id,
-                            agent_id=flow.agent_id,
-                            conversation_id=run.conversation_id,
-                            flow_run_id=run.id,
-                            action_type="tool_call",
-                            payload_json={
-                                "tool_name": matched_binding.raw_tool_name,
-                                "arguments": args,
-                                "node_id": current_id,
-                            },
-                            payload_hash=p_hash,
-                            idempotency_key=f"flow-tool:{run.id}:{current_id}:{uuid4().hex[:8]}",
-                            status="pending",
-                        )
-                        db.add(appr)
-                        await db.flush()
-                        state["approval_request_id"] = str(appr.id)
-                        trace.append(
-                            {
-                                "node_id": current_id,
-                                "type": "call_tool",
-                                "tool_name": matched_binding.raw_tool_name,
-                                "tool_source": matched_binding.kind,
-                                "approval_request_id": str(appr.id),
-                                "status": "waiting_approval",
-                            }
-                        )
-                        return await _pause_for_status(
-                            db,
-                            run=run,
-                            status_value="waiting_approval",
-                            current_id=current_id,
-                            state=state,
-                            trace=trace,
-                        )
-
-                    inner_res = tool_out.get("result") if isinstance(tool_out, dict) else tool_out
-                    is_tool_err = bool(
-                        isinstance(tool_out, dict)
-                        and (
-                            tool_out.get("is_error")
-                            or tool_out.get("error")
-                            or (isinstance(inner_res, dict) and inner_res.get("is_error"))
-                        )
-                    )
-                    tool_data = (
-                        inner_res.get("structuredContent") or inner_res.get("result") or inner_res
-                        if isinstance(inner_res, dict)
-                        else (inner_res if inner_res is not None else tool_out)
-                    )
-                    state["last_tool_result"] = tool_data
-                    if cfg.get("save_as"):
-                        state[str(cfg["save_as"])] = tool_data
-                    trace.append(
-                        {
-                            "node_id": current_id,
-                            "type": "call_tool",
-                            "tool_name": matched_binding.raw_tool_name,
-                            "tool_source": matched_binding.kind,
-                            "status": "error" if is_tool_err else "success",
-                            "attempts": 1,
-                            "duration_ms": int((time.perf_counter() - step_t0) * 1000),
-                            "output_preview": str(tool_data)[:160],
-                            **(
-                                {
-                                    "error": str(
-                                        (tool_out.get("error") if isinstance(tool_out, dict) else None)
-                                        or (inner_res.get("error") if isinstance(inner_res, dict) else None)
-                                        or "Tool execution failed"
-                                    )
-                                }
-                                if is_tool_err
-                                else {}
-                            ),
-                        }
-                    )
-                    if not is_tool_err:
-                        current_id = _next_node_id(edges, current_id, next_edge_label)
-                        run.current_node_id = current_id
-                        run.state_json = dict(state)
-                        run.steps_trace_json = list(trace)
-                        flag_modified(run, "state_json")
-                        flag_modified(run, "steps_trace_json")
-                        continue
-                    error_edge = next(
-                        (
-                            e
-                            for e in edges
-                            if e.get("source") == current_id and str(e.get("label", "")).lower() == "error"
-                        ),
-                        None,
-                    )
-                    if error_edge is not None and cfg.get("on_error") == "branch":
-                        next_edge_label = "error"
-                        current_id = _next_node_id(edges, current_id, next_edge_label)
-                        run.current_node_id = current_id
-                        run.state_json = dict(state)
-                        run.steps_trace_json = list(trace)
-                        flag_modified(run, "state_json")
-                        flag_modified(run, "steps_trace_json")
-                        continue
-                    await _run_compensation_tools(
-                        db,
-                        flow=flow,
-                        run=run,
-                        current_id=current_id,
-                        state=state,
-                        trace=trace,
-                        cfg=cfg,
-                        transport=transport,
-                    )
-                    run.status = "failed"
-                    run.current_node_id = current_id
-                    break
-
+                if flow.tenant_id is not None
+                else (None, "Approved tool not found")
+            )
+            if matched_binding is None:
                 trace.append(
                     {
                         "node_id": current_id,
                         "type": "call_tool",
                         "tool_name": tool_name,
                         "status": "error",
-                        "error": "Approved tool not found",
+                        "error": resolve_err or "Approved tool not found",
                     }
                 )
                 run.status = "failed"
                 run.current_node_id = current_id
                 break
-            api_tool, api_conn = row
-            perm_err = await _check_agent_tool_permission(db, flow=flow, api_tool=api_tool)
-            if perm_err is not None:
-                trace.append(
-                    {
-                        "node_id": current_id,
-                        "type": "call_tool",
-                        "tool_name": tool_name,
-                        "status": "error",
-                        "error": perm_err,
-                    }
-                )
-                run.status = "failed"
-                run.current_node_id = current_id
-                break
+
+            inferred_method = (
+                "POST"
+                if matched_binding.risk_level in {"write", "write_confirm", "sensitive", "restricted"}
+                else "GET"
+            )
             policy = evaluate_tool_policy(
-                http_method=api_tool.http_method,
-                tool_name=api_tool.name,
-                risk_level=api_tool.risk_level,
-                requires_confirmation=api_tool.requires_confirmation,
+                http_method=inferred_method,
+                tool_name=matched_binding.raw_tool_name,
+                risk_level=matched_binding.risk_level,
+                requires_confirmation=matched_binding.requires_confirmation,
                 approved=False,
             )
             needs_confirmation = (
-                api_tool.risk_level != "restricted"
-                and (requires_tool_confirmation(api_tool) or policy.requires_confirmation)
+                matched_binding.risk_level != "restricted"
+                and (matched_binding.requires_confirmation or policy.requires_confirmation)
             )
 
             is_confirmed = False
@@ -649,7 +411,7 @@ async def _run_from_node(
             approved_record: ApprovalRequest | None = None
 
             if needs_confirmation:
-                expected_hash = compute_approval_payload_hash(api_tool.name, args)
+                expected_hash = compute_approval_payload_hash(matched_binding.raw_tool_name, args)
                 raw_appr_id = state.get("approval_request_id")
                 appr: ApprovalRequest | None = None
                 if raw_appr_id:
@@ -671,7 +433,7 @@ async def _run_from_node(
                             {
                                 "node_id": current_id,
                                 "type": "call_tool",
-                                "tool_name": tool_name,
+                                "tool_name": matched_binding.raw_tool_name,
                                 "approval_request_id": str(appr.id),
                                 "status": "rejected",
                             }
@@ -688,7 +450,7 @@ async def _run_from_node(
                             {
                                 "node_id": current_id,
                                 "type": "call_tool",
-                                "tool_name": tool_name,
+                                "tool_name": matched_binding.raw_tool_name,
                                 "approval_request_id": str(appr.id),
                                 "status": "waiting_approval",
                             }
@@ -709,7 +471,7 @@ async def _run_from_node(
                         flow_run_id=run.id,
                         action_type="tool_call",
                         payload_json={
-                            "tool_name": api_tool.name,
+                            "tool_name": matched_binding.raw_tool_name,
                             "arguments": args,
                             "node_id": current_id,
                         },
@@ -724,7 +486,7 @@ async def _run_from_node(
                         {
                             "node_id": current_id,
                             "type": "call_tool",
-                            "tool_name": tool_name,
+                            "tool_name": matched_binding.raw_tool_name,
                             "approval_request_id": str(appr.id),
                             "status": "waiting_approval",
                         }
@@ -739,51 +501,91 @@ async def _run_from_node(
                     )
 
             max_retries = min(max(int(cfg.get("max_retries") or 0), 0), 3)
-            if max_retries == 0 and cfg.get("retry_policy") == "idempotent_get" and api_tool.http_method == "GET":
+            if max_retries == 0 and cfg.get("retry_policy") == "idempotent_get" and matched_binding.retry_policy == "idempotent_get":
                 max_retries = 1
 
             attempts = 0
-            tool_res = None
+            tool_out: dict[str, Any] = {}
+            tool_status = "error"
             while attempts <= max_retries:
                 attempts += 1
-                tool_res = await execute_api_tool(
+                tool_out = await execute_unified_tool(
                     db,
                     tenant_id=flow.tenant_id,
-                    tool=api_tool,
-                    connection=api_conn,
-                    arguments=args,
                     agent_id=flow.agent_id,
                     conversation_id=run.conversation_id,
-                    confirmed=is_confirmed,
+                    binding=matched_binding,
+                    arguments=args if isinstance(args, dict) else {},
+                    caller_role=flow.audience_role or "operator",
+                    server_approved=is_confirmed,
                     approval_payload_hash=approval_payload_hash,
                     idempotency_key=f"flow:{run.id}:{current_id}",
                     transport=transport,
+                    respect_agent_allowlist=False,
                 )
-                if tool_res.status == "success" or tool_res.status not in _RETRYABLE_TOOL_STATUSES:
+                inner_res = tool_out.get("result") if isinstance(tool_out, dict) and "result" in tool_out else tool_out
+                is_err = bool(
+                    isinstance(tool_out, dict)
+                    and (
+                        tool_out.get("is_error")
+                        or tool_out.get("error")
+                        or (isinstance(inner_res, dict) and inner_res.get("is_error"))
+                    )
+                )
+                raw_status = str(tool_out.get("status") or "") if isinstance(tool_out, dict) else ""
+                if raw_status in {"success", "ok"} and not is_err:
+                    tool_status = "success"
+                    break
+                if is_err:
+                    tool_status = "error"
+                elif raw_status:
+                    tool_status = raw_status
+                else:
+                    tool_status = "success"
+                    break
+                if tool_status not in _RETRYABLE_TOOL_STATUSES:
                     break
 
-            assert tool_res is not None
-            if approved_record is not None and tool_res.status == "success":
+            inner_res = tool_out.get("result") if isinstance(tool_out, dict) and "result" in tool_out else tool_out
+            if isinstance(inner_res, dict) and ("structuredContent" in inner_res or "result" in inner_res):
+                tool_data = inner_res.get("structuredContent") or inner_res.get("result") or inner_res
+            else:
+                tool_data = inner_res
+
+            if approved_record is not None and tool_status == "success":
                 approved_record.status = "executed"
                 approved_record.result_json = {
-                    "status": tool_res.status,
-                    "http_status": tool_res.http_status,
+                    "status": tool_status,
+                    "http_status": tool_out.get("http_status") if isinstance(tool_out, dict) else None,
                 }
-            state["last_tool_result"] = tool_res.data
+
+            state["last_tool_result"] = tool_data
             if cfg.get("save_as"):
-                state[str(cfg["save_as"])] = tool_res.data
+                state[str(cfg["save_as"])] = tool_data
+            if matched_binding.kind == "flow_action" or cfg.get("output_var"):
+                state[str(cfg.get("output_var") or "tool_result")] = tool_data
+
+            err_msg = None
+            if tool_status != "success":
+                err_msg = (
+                    (tool_out.get("error") if isinstance(tool_out, dict) else None)
+                    or (inner_res.get("error") if isinstance(inner_res, dict) else None)
+                )
+
             trace.append(
                 {
                     "node_id": current_id,
                     "type": "call_tool",
-                    "tool_name": tool_name,
-                    "status": tool_res.status,
+                    "tool_name": matched_binding.raw_tool_name,
+                    "tool_source": matched_binding.kind,
+                    "status": tool_status,
                     "attempts": attempts,
                     "duration_ms": int((time.perf_counter() - step_t0) * 1000),
-                    "output_preview": str(tool_res.data)[:160] if tool_res.data is not None else "",
+                    "output_preview": str(tool_data)[:160] if tool_data is not None else "",
+                    **({"error": str(err_msg)} if err_msg else {}),
                 }
             )
-            if tool_res.status == "success":
+            if tool_status == "success":
                 if cfg.get("compensation_tool_name"):
                     comp_stack = list(state.get("_compensation_stack") or [])
                     comp_stack.append(

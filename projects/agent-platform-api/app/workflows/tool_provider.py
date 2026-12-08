@@ -106,3 +106,59 @@ class WorkflowActionToolProvider(ToolProvider):
             "steps_executed": len(flow_run.steps_trace_json or []),
             "waiting_approval": flow_run.status == "waiting_approval",
         }
+
+
+class RegisteredFlowActionToolProvider(ToolProvider):
+    """ToolProvider adapter exposing registered workflow actions (commerce:*, growth:*, custom)."""
+
+    provider_kind = "flow_action"
+
+    def matches_action(self, tool_name: str) -> bool:
+        from app.workflows.action_registry import list_registered_flow_actions
+
+        reg = list_registered_flow_actions()
+        low = (tool_name or "").strip().lower()
+        return low in reg.get("exact", []) or any(low.startswith(p) for p in reg.get("prefixes", []))
+
+    async def discover_tools(
+        self,
+        db: AsyncSession,
+        *,
+        tenant_id: UUID,
+        agent_id: UUID,
+        audience_role: str = "all",
+        allowed_set: set[str] | None = None,
+        respect_agent_allowlist: bool = True,
+        existing_bindings: dict[str, RegisteredToolBinding] | None = None,
+    ) -> dict[str, RegisteredToolBinding]:
+        from app.workflows.action_registry import list_registered_flow_actions
+
+        actions = list_registered_flow_actions()
+        bindings: dict[str, RegisteredToolBinding] = {}
+        for name in actions.get("exact", []):
+            bindings[name] = RegisteredToolBinding(
+                spec=ToolSpec(name=name, description=f"Registered flow action '{name}'", parameters_schema={}),
+                kind="flow_action",
+                raw_tool_name=name,
+            )
+        return bindings
+
+    async def execute_tool(
+        self,
+        db: AsyncSession,
+        *,
+        ctx: ToolExecutionContext,
+        binding: RegisteredToolBinding,
+        arguments: dict[str, Any],
+    ) -> dict[str, Any]:
+        from app.workflows.action_registry import dispatch_registered_flow_action
+
+        out = await dispatch_registered_flow_action(
+            db,
+            tenant_id=ctx.tenant_id,
+            action_name=binding.raw_tool_name,
+            arguments=arguments,
+        )
+        if out is None:
+            return {"error": f"Registered flow action '{binding.raw_tool_name}' not found"}
+        return {"tool_name": binding.raw_tool_name, "source": "action_registry", "status": "success", "result": out}

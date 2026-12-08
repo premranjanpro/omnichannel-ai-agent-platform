@@ -51,6 +51,7 @@ class ToolExecutionContext:
     caller_role: str = "operator"
     server_approved: bool = False
     approval_request_id: UUID | None = None
+    approval_payload_hash: str | None = None
     idempotency_key: str | None = None
     dry_run: bool = False
     transport: Any | None = None
